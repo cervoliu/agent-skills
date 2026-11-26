@@ -1,6 +1,6 @@
 # Prompt Templates for the De-Entropy Loop
 
-以下模板源自实际多轮降熵闭环实践（如 `teagle` 的架构深化与模块精简循环），在各阶段派生子代理或调用 Codex 时按当前项目上下文填充 `<...>` 占位符即可。
+在各阶段派生子代理或调用 Codex 时，按当前项目上下文填充 `<...>` 占位符即可。
 
 ---
 
@@ -10,7 +10,7 @@
 
 ```text
 You are the fresh-context explorer for round <N> of a First-Principles Entropy-Reduction (第一性原理降熵) loop on <PROJECT_NAME> (<ONE_LINE_PROJECT_DESCRIPTION>).
-Work READ-ONLY in <WORKDIR_PATH> (branch <BRANCH_NAME>). Do not edit files, do not commit, and do not run heavy corpus/benchmark suites (<HEAVY_SUITE_NOTE>). You may run fast targeted tests (<FAST_TEST_CMD>) to verify hypotheses.
+Work READ-ONLY in <WORKDIR_PATH> (branch <BRANCH_NAME>). Do not edit files, do not commit, and do not run slow end-to-end benchmark suites (<HEAVY_SUITE_NOTE>). You may run fast targeted tests (<FAST_TEST_CMD>) to verify hypotheses.
 
 SCOPE:
 <SPECIFY_DIRECTORIES_MODULES_OR_GIT_DIFF_RANGE>
@@ -20,17 +20,17 @@ FIRST-PRINCIPLES MODEL:
 
 GOAL:
 Find concrete, high-confidence entropy and deepening opportunities in the scope:
-1. Dead or unreachable code (branches no caller can reach, write-only fields, leftovers from earlier refactors).
-2. Redundant checks already guaranteed by an upstream boundary (parser, verifier, loader, type constructor — verify the upstream guarantee in code before proposing removal).
-3. Dual representations or mutable global state that can drift across runs.
+1. Dead or unreachable code (branches no caller can reach, write-only fields, unused variables/parameters, leftovers from earlier refactors).
+2. Redundant checks already guaranteed by an upstream boundary (parser, validator, loader, type constructor — verify the upstream guarantee in code before proposing removal).
+3. Dual representations, duplicated helpers/constants across modules, or mutable global state that can drift across runs.
 4. Duplicated logic or parallel branches that belong in one table or shared normal form.
 5. Shallow modules (interface nearly as complex as implementation), pass-through fields/hooks used in only one place, or leaky seams. Apply the deletion test: does deleting it concentrate complexity or just move it? Use the codebase-design vocabulary: module, interface, depth, seam, adapter, leverage, locality.
-6. Docstrings, README, CLAUDE.md, or ADR statements that have drifted from the code, or tests that test past the interface.
-7. Soundness or correctness regressions introduced by recent changes in scope.
+6. Docstrings, README, CLAUDE.md/AGENTS.md, or ADR statements that have drifted from the code, or tests that test past the interface.
+7. Correctness or contract regressions introduced by recent changes in scope.
 
 PROJECT RULES & INVARIANTS:
-- Read CLAUDE.md (and relevant docs/adr/) first.
-- Soundness / core invariants are non-negotiable: <KEY_INVARIANTS>.
+- Read CLAUDE.md / AGENTS.md (and relevant docs/adr/) first.
+- Core correctness and public interface invariants are non-negotiable: <KEY_INVARIANTS>.
 - Prefer deleting entities over adding helpers ("如无必要，勿增实体"); a new helper must eliminate >= 2 real copies.
 - Amend existing docs in place; add no history narration.
 
@@ -60,16 +60,16 @@ OUTPUT (your final message is the report):
 
 ```text
 Implement round <N> of the first-principles entropy-reduction loop on <PROJECT_NAME> in <WORKDIR_PATH> (branch <BRANCH_NAME>, starting at tag <PREV_TAG>).
-Never push, never use bare `git stash`, never touch other worktrees/branches, and do not run heavy benchmark suites (<HEAVY_SUITE_CMD>).
-Follow CLAUDE.md rules (<KEY_PROJECT_RULES>).
+Never push, never use bare `git stash`, never touch other worktrees/branches, and do not run slow end-to-end benchmark suites (<HEAVY_SUITE_CMD>).
+Follow project rules (<KEY_PROJECT_RULES>).
 
 CANDIDATES TO PROCESS:
 <NUMBERED_CANDIDATE_LIST>
 
 PROTOCOL FOR EACH ITEM:
-1. Verify the claim in code first. If the premise is false or breaks a soundness/boundary invariant, skip the item and record the exact reason.
+1. Verify the claim in code first. If the premise is false or breaks a correctness/boundary/persistence invariant, skip the item and record the exact reason.
 2. Implement the minimal, cleanest change ("如无必要，勿增实体").
-3. Run the fast check gate (`<FAST_CHECK_CMD>`, e.g. pytest + ruff / `make check`) and ensure 100% pass.
+3. Run the fast check gate (`<FAST_CHECK_CMD>`) and ensure 100% pass.
 4. Create ONE atomic commit per item. The commit message must state what was removed/simplified and WHY it is safe (e.g., which upstream invariant guarantees it, or which duplicate it unified).
 
 Return a concise summary of: (a) each commit created (hash + title + net lines), and (b) any candidate skipped with its technical reason.
@@ -79,16 +79,16 @@ Return a concise summary of: (a) each commit created (hash + title + net lines),
 
 ## 3. Codex Adversarial Review Prompt（Phase 3 对抗式审查）
 
-每轮提交完成后，调用 `codex:codex-rescue` 子代理、`codex-companion.mjs adversarial-review` 或 `codex exec -s read-only`（注：在非交互式 SSH 或子 shell 中调用 standalone `codex` 时，确保 `export PATH="$HOME/.local/bin:$PATH"`）：
+每轮提交完成后，调用 `codex:codex-rescue` 子代理、`codex-companion.mjs adversarial-review` 或 `codex exec -s read-only`（注：在非交互式子 shell 中调用 `codex` 时，确保 `$HOME/.local/bin` 在 `PATH` 中）：
 
 ```text
 Review-only: do not edit files and do not commit.
 Repository / worktree: <WORKDIR_PATH>, branch <BRANCH_NAME>.
-Review the commits in `git log <PREV_TAG>..HEAD` (round <N> of a first-principles entropy-reduction loop on <PROJECT_NAME>). Read CLAUDE.md for project rules and non-negotiable invariants.
+Review the commits in `git log <PREV_TAG>..HEAD` (round <N> of a first-principles entropy-reduction loop on <PROJECT_NAME>). Read CLAUDE.md / AGENTS.md for project rules and non-negotiable invariants.
 
 Check rigorously for:
-1. Soundness or correctness regressions: any necessary condition dropped or weakened, any previously rejected invalid input now silently accepted, any raw exception escaping a public boundary, or any aliasing/naming collision introduced by the simplification.
-2. Incomplete cleanup: leftover dead helpers, unused parameters/fields, callers or tests left out of sync, or docstrings/CLAUDE.md statements rendered false by these commits.
+1. Correctness or contract regressions: any necessary condition dropped or weakened, any public API / CLI / persisted-schema / cache-key compatibility broken, any raw exception escaping a public boundary, or any cache/metadata race introduced by the simplification.
+2. Incomplete cleanup: leftover dead helpers, unused parameters/fields, callers or tests left out of sync, or docstrings/docs statements rendered false by these commits.
 3. Focus areas for this round's commits:
    <BULLET_LIST_OF_THIS_ROUNDS_KEY_CHANGES_AND_SPECIFIC_QUESTIONS>
 
@@ -102,7 +102,7 @@ Give per-item reasoning with `file:line`. If everything is sound and clean, stat
 当希望让 Codex 直接作为独立视角扫描某模块或全仓残留冗余时使用：
 
 ```text
-You are reviewing <PROJECT_NAME> (read CLAUDE.md for its architecture and invariants).
+You are reviewing <PROJECT_NAME> (read CLAUDE.md / AGENTS.md for its architecture and invariants).
 Task: first-principles simplification audit of <SCOPE_PATHS> as of HEAD.
 
 Essential responsibility of this scope:
@@ -112,8 +112,8 @@ Previous commits (<PREV_COMMITS_SUMMARY>) already handled <DONE_SUMMARY>.
 Deliberately kept (do NOT re-propose): <DELIBERATELY_KEPT_LIST>.
 
 Find concrete, high-confidence simplifications that remain:
-- Dead code (branches/fields no caller can reach)
-- Checks already guaranteed by an upstream verifier/loader/type boundary
+- Dead code (branches/fields/variables no caller can reach)
+- Checks already guaranteed by an upstream validator/loader/type boundary
 - Duplicated logic or parallel dispatch that can be unified into one table/helper
 - Needless generality, pass-through indirection, or shallow modules failing the deletion test
 
