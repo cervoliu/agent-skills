@@ -16,6 +16,11 @@ op7418/humanizer-zh humanizer-zh
 Kiterlin/anti-defensive-writing anti-defensive-writing
 zarazhangrui/frontend-slides frontend-slides
 
+# Frontend design, UI taste & craft
+leonxlnx/taste-skill design-taste-frontend
+pbakaus/impeccable impeccable
+emilkowalski/skills apple-design
+
 # Concise communication & review
 juliusbrussee/caveman caveman cavecrew caveman-commit caveman-compress caveman-discover caveman-review safe-refactor
 
