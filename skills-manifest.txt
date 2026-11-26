@@ -1,0 +1,24 @@
+# Curated Third-Party Agent Skills Manifest
+# Format: <github-owner>/<repo> [skill1 skill2 ...]
+# If no specific skill names are listed, all skills in the repository are installed.
+
+# Personal self-authored skills
+cervoliu/agent-skills de-entropy visual-lesson suggest-reviewers
+
+# Skill discovery
+vercel-labs/skills find-skills
+
+# Interactive diagrams & one-page explainers
+tt-a1i/archify archify
+
+# Writing & presentation
+op7418/humanizer-zh humanizer-zh
+Kiterlin/anti-defensive-writing anti-defensive-writing
+zarazhangrui/frontend-slides frontend-slides
+
+# Concise communication & review
+juliusbrussee/caveman caveman cavecrew caveman-commit caveman-compress caveman-discover caveman-review safe-refactor
+
+# Software architecture, domain modeling & Socratic thinking
+mattpocock/skills codebase-design domain-modeling improve-codebase-architecture grill-me grill-with-docs grilling teach tdd diagnosing-bugs code-review
+janestreet/agent_skills socratic-tutor

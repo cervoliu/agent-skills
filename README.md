@@ -1,8 +1,8 @@
 # cervoliu/agent-skills
 
-Personal collection of Agent Skills for Claude Code, Codex, and Cursor, managed with [`npx skills`](https://skills.sh/).
+Personal collection of Agent Skills and curated third-party skills manifest for Claude Code, Codex, and Cursor, managed with [`npx skills`](https://skills.sh/).
 
-## Included Skills
+## 1. Self-Authored Skills (`skills/`)
 
 | Skill | Description |
 | :--- | :--- |
@@ -10,23 +10,46 @@ Personal collection of Agent Skills for Claude Code, Codex, and Cursor, managed 
 | **[`visual-lesson`](skills/visual-lesson/SKILL.md)** | Interactive HTML technical lesson builder with a reversible predict-then-reveal stepper, expandable content tree nodes, 3Blue1Brown-like visuals, and prerequisite DAG per course. |
 | **[`suggest-reviewers`](skills/suggest-reviewers/SKILL.md)** | Suggest a priority-ranked list of reviewers for a GitLab MR or Git branch based on `git log` recency, `git blame` ownership, and historical MR approvals. |
 
-## Quick Start (`npx skills`)
-
-### Install all skills globally
+### Install self-authored skills only
 
 ```bash
 npx skills add cervoliu/agent-skills -g -y
 ```
 
-### Install a specific skill
+---
+
+## 2. Curated Third-Party Skills Manifest ([`skills-manifest.txt`](skills-manifest.txt))
+
+In addition to the self-authored skills above, [`skills-manifest.txt`](skills-manifest.txt) tracks the curated set of third-party open-source skills used across machines:
+
+| Source Repo | Selected Skills | Purpose |
+| :--- | :--- | :--- |
+| **[`vercel-labs/skills`](https://github.com/vercel-labs/skills)** | `find-skills` | Search and discover installable Agent Skills |
+| **[`tt-a1i/archify`](https://github.com/tt-a1i/archify)** | `archify` | Interactive HTML/SVG architecture diagrams, sequence/data-flow diagrams, and one-page explainers |
+| **[`op7418/humanizer-zh`](https://github.com/op7418/humanizer-zh)** | `humanizer-zh` | Remove AI-isms and template phrasing in Chinese writing |
+| **[`Kiterlin/anti-defensive-writing`](https://github.com/Kiterlin/anti-defensive-writing)** | `anti-defensive-writing` | Strip unnecessary caveats, hedges, and defensive framing in technical/academic writing |
+| **[`zarazhangrui/frontend-slides`](https://github.com/zarazhangrui/frontend-slides)** | `frontend-slides` | Create animation-rich HTML presentations or convert PPT/PPTX to web |
+| **[`juliusbrussee/caveman`](https://github.com/juliusbrussee/caveman)** | `caveman`, `cavecrew`, `caveman-commit`, `caveman-compress`, `caveman-discover`, `caveman-review`, `safe-refactor` | Ultra-concise communication, context compression, and safe refactoring |
+| **[`mattpocock/skills`](https://github.com/mattpocock/skills)** | `codebase-design`, `domain-modeling`, `improve-codebase-architecture`, `grill-me`, `grill-with-docs`, `grilling`, `teach`, `tdd`, `diagnosing-bugs`, `code-review` | Deep-module software design, domain modeling, architecture improvement, and relentless plan grilling |
+| **[`janestreet/agent_skills`](https://github.com/janestreet/agent_skills)** | `socratic-tutor` | Structured Socratic tutoring with diagnostic placement, skill map, and spaced review |
+
+---
+
+## 3. One-Command Bootstrap (Self-Authored + Curated Third-Party Skills)
+
+### On any new machine (without cloning)
 
 ```bash
-npx skills add cervoliu/agent-skills --skill de-entropy -g -y
-npx skills add cervoliu/agent-skills --skill visual-lesson -g -y
-npx skills add cervoliu/agent-skills --skill suggest-reviewers -g -y
+curl -fsSL https://raw.githubusercontent.com/cervoliu/agent-skills/main/install-curated.sh | bash
 ```
 
-### Update all global skills
+### From a local checkout
+
+```bash
+./install-curated.sh
+```
+
+### Daily / Manual Update
 
 ```bash
 npx skills update -g -y
