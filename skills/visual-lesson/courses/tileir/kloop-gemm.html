@@ -1,0 +1,723 @@
+<meta charset="utf-8">
+<title>循环携带值与分块 GEMM</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Noto+Sans+SC:wght@400;500;700&family=Noto+Serif+SC:wght@600;900&display=swap">
+<style>
+/* Layout: one reading column (≤720px) interleaved with a wide "stage" (≤1080px); sticky top bar */
+/* Semantic colors: blue = induction variable %k / indices, yellow = the K tile loaded in this iteration (focus),
+   teal = loop-carried values (iter_values: acc, pointer tiles), red = unspecified, green = correct */
+:root{
+  --bg:#f3f5f6; --panel:#ffffff; --stage:#e9eef1; --ink:#1a1e23; --muted:#5a6570; --line:#d3dae0;
+  --blue:#1b7aa0; --yellow:#a07400; --teal:#0d7c66; --red:#c0392b; --green:#3b8226; --brown:#985a1c;
+  --f-body:"Noto Sans SC", -apple-system, "PingFang SC", system-ui, sans-serif;
+  --f-head:"Noto Serif SC", "Songti SC", serif;
+  --f-mono:"JetBrains Mono", ui-monospace, Menlo, monospace;
+}
+@media (prefers-color-scheme: dark){ :root:not([data-theme="light"]){
+  --bg:#101317; --panel:#171b21; --stage:#0b0e11; --ink:#e7e5e0; --muted:#97a1ab; --line:#29303a;
+  --blue:#58c4dd; --yellow:#f0d25a; --teal:#5cd0b3; --red:#fc6255; --green:#83c167; --brown:#d1955b; color-scheme:dark } }
+:root[data-theme="dark"]{
+  --bg:#101317; --panel:#171b21; --stage:#0b0e11; --ink:#e7e5e0; --muted:#97a1ab; --line:#29303a;
+  --blue:#58c4dd; --yellow:#f0d25a; --teal:#5cd0b3; --red:#fc6255; --green:#83c167; --brown:#d1955b; color-scheme:dark }
+
+body{background:var(--bg);color:var(--ink);font-family:var(--f-body);font-size:16px;line-height:1.75;
+  padding-left:max(16px, env(safe-area-inset-left, 0px));padding-right:max(16px, env(safe-area-inset-right, 0px))}
+body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top, 0px);z-index:10;background:var(--bg)}
+.top{position:sticky;top:env(safe-area-inset-top, 0px);z-index:5;background:var(--bg);border-bottom:1px solid var(--line);
+  display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;justify-content:space-between;padding-block:10px;max-width:1080px;margin:0 auto}
+.crumb{font-size:13px;color:var(--muted);letter-spacing:.04em}
+.crumb b{color:var(--ink);font-weight:500}
+main{max-width:1080px;margin:0 auto;padding-block:8px 80px}
+.col{max-width:720px;margin:0 auto}
+.kicker{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--blue);margin:40px 0 4px}
+h1{font-family:var(--f-head);font-weight:900;font-size:clamp(30px,5vw,44px);line-height:1.2;margin:0 0 12px;text-wrap:balance}
+h2{font-family:var(--f-head);font-weight:600;font-size:22px;margin:48px 0 8px;text-wrap:balance}
+h3{font-size:12px;font-weight:500;letter-spacing:.1em;color:var(--muted);margin:0 0 8px}
+p{margin:10px 0}
+.lede{font-size:18px;color:var(--muted)}
+code,.mono{font-family:var(--f-mono);font-size:.9em}
+.tex.display{display:block;overflow-x:auto;padding:6px 0;margin:6px 0;font-size:1.12em}
+math{font-family:"STIX Two Math","Cambria Math","Latin Modern Math",math}
+.k-blue{color:var(--blue)} .k-yellow{color:var(--yellow)} .k-teal{color:var(--teal)} .k-red{color:var(--red)}
+.takeaway{border-top:2px solid var(--ink);border-bottom:1px solid var(--line);padding:10px 0;margin:24px 0;font-weight:500}
+pre.code{font-family:var(--f-mono);font-size:13px;line-height:1.6;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 12px;overflow-x:auto}
+ul.plain{padding-left:1.2em;margin:8px 0} ul.plain li{margin:4px 0}
+.loadrow{margin:12px 0 4px}
+.tbl{overflow-x:auto;margin:8px 0}
+.tbl table{border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums}
+.tbl th,.tbl td{border-bottom:1px solid var(--line);padding:3px 12px 3px 0;text-align:left;white-space:nowrap}
+.tbl th{color:var(--muted);font-weight:500}
+
+details.more{margin:10px 0;border-left:1px solid var(--line);padding-left:14px}
+details.more>summary{cursor:pointer;list-style:none;color:var(--blue);font-weight:500;font-size:15px;padding:2px 0;display:flex;gap:8px;align-items:baseline}
+details.more>summary::-webkit-details-marker{display:none}
+details.more>summary::before{content:"+";font-family:var(--f-mono);color:var(--muted);width:1ch;flex:none}
+details.more[open]>summary::before{content:"−"}
+details.more>summary:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+details.more>.body{padding:2px 0 6px}
+details.more>.body>p:first-child{margin-top:4px}
+details.more details.more>summary{font-size:14.5px}
+.treebtns{display:flex;gap:6px}
+
+.stage{background:var(--stage);border:1px solid var(--line);border-radius:14px;padding:18px;margin:24px 0;position:relative}
+.stage-head{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:14px}
+.chip{font:inherit;font-size:13px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:4px 10px;cursor:pointer}
+.chip[aria-pressed="true"]{border-color:var(--blue);color:var(--blue)}
+.chip:focus-visible,.btn:focus-visible,.choice:focus-visible,input:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+#presets{display:flex;flex-wrap:wrap;gap:6px}
+#custom{display:flex;gap:6px;flex:1 1 260px;min-width:0}
+#custom input{flex:1;min-width:0;font-family:var(--f-mono);font-size:13px;padding:4px 8px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--ink)}
+.err{color:var(--red);font-size:13px;margin:0 0 10px}
+.pane{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px;min-width:0}
+.lab{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:14px;align-items:start}
+@media (max-width:760px){.lab{grid-template-columns:minmax(0,1fr)}}
+.stack{display:grid;gap:14px;margin-top:14px}
+.scroll{overflow-x:auto}
+.choices{display:grid;gap:6px}
+.choice{font:inherit;font-size:13.5px;text-align:left;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:5px 10px;cursor:default}
+.predicting .choice.live{cursor:pointer}
+.predicting .choice.live:hover{border-color:var(--yellow)}
+.choice.good{border-color:var(--green);box-shadow:0 0 0 2px var(--green)}
+.choice.bad{border-color:var(--red);box-shadow:0 0 0 2px var(--red)}
+.controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:16px}
+.btn{font:inherit;font-size:14px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:5px 12px;cursor:pointer}
+.btn.primary{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.btn:disabled{opacity:.4;cursor:default}
+.toggle{display:flex;gap:6px;align-items:center;font-size:14px;margin-left:4px}
+.status{flex:1 1 220px;font-size:14px;color:var(--muted);min-width:0}
+.status .good,.side .good{color:var(--green)} .status .bad,.side .bad{color:var(--red)}
+.score{font-family:var(--f-mono);font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
+
+/* listing */
+.listing{font-family:var(--f-mono);font-size:12px;line-height:1.55;width:max-content;min-width:100%}
+.ln{padding:1px 6px;border-radius:5px;white-space:pre}
+.ln.cur{background:color-mix(in oklab, var(--yellow) 18%, var(--panel))}
+.ln .cm{color:var(--muted)}
+.ln .cv{color:var(--teal)}
+.ln .iv{color:var(--blue)}
+/* side pane */
+.side{font-size:14px;display:grid;gap:10px}
+.side .sec{border-top:1px solid var(--line);padding-top:8px}
+.side .sec:first-child{border-top:0;padding-top:0}
+.side code{font-size:12px;overflow-wrap:anywhere}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:4px 10px;align-items:center;font-family:var(--f-mono);font-size:12.5px}
+.kv .n{color:var(--teal)}
+.kv .n.ivn{color:var(--blue)}
+.emp{color:var(--muted)}
+.why{font-size:13px;color:var(--muted)}
+/* matrices */
+.gemm{display:grid;grid-template-columns:auto auto;gap:10px 18px;width:max-content;align-items:start}
+.mlab{font-size:12px;color:var(--muted);margin:0 0 4px;font-family:var(--f-mono)}
+.mx{display:inline-grid;gap:2px}
+.cl{width:26px;height:22px;display:grid;place-items:center;font-family:var(--f-mono);font-size:11.5px;background:var(--panel);border:1px solid var(--line);border-radius:4px;box-sizing:border-box}
+.cl.hd{background:transparent;border-color:transparent;color:var(--muted);font-size:9.5px}
+.cl.tile{background:color-mix(in oklab, var(--yellow) 22%, var(--panel));border-color:var(--yellow)}
+.cl.pad{background:repeating-linear-gradient(45deg,transparent 0 4px,color-mix(in oklab, var(--muted) 30%, transparent) 4px 6px);color:var(--muted)}
+.cl.tile.pad{background:repeating-linear-gradient(45deg,color-mix(in oklab, var(--yellow) 22%, var(--panel)) 0 4px,color-mix(in oklab, var(--muted) 35%, var(--panel)) 4px 6px)}
+.cl.unspec{background:repeating-linear-gradient(45deg,transparent 0 4px,color-mix(in oklab, var(--red) 40%, transparent) 4px 6px);color:var(--red);font-weight:600}
+.cl.hl{outline:2px solid var(--ink);outline-offset:-1px}
+.cl.car{border-color:var(--teal);color:var(--teal)}
+.cl.ask{outline:2px dashed var(--yellow);outline-offset:1px}
+.cl.chg{background:color-mix(in oklab, var(--teal) 14%, var(--panel))}
+.accrow{display:flex;flex-wrap:wrap;gap:12px 18px;align-items:flex-start}
+.mini{display:inline-grid;gap:1px;vertical-align:middle}
+.mini span{min-width:22px;text-align:center;background:var(--stage);border-radius:2px;font-size:10.5px;line-height:1.55;padding:0 2px}
+.mini.car span{color:var(--teal)}
+.mini .u{color:var(--red)}
+
+.prereq{font-size:13px;color:var(--muted);margin:-2px 0 0}
+.prereq:empty{display:none}
+.prereq a,.dag a{color:var(--blue)}
+.dag{margin-top:56px;border-top:1px solid var(--line);padding-top:14px;display:grid;gap:6px;font-size:13px;color:var(--muted)}
+.dag .row{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline}
+.dag .lbl{min-width:3.5em}
+.dag .none{opacity:.7}
+@media (prefers-reduced-motion: reduce){*{animation:none!important;transition:none!important}}
+p code,li code,.body code{overflow-wrap:anywhere}
+</style>
+
+<div class="top">
+  <div class="crumb">Tile IR 课程 · <b>K 循环与 GEMM</b></div>
+  <div class="treebtns"><button class="chip" id="openAll">全部展开</button><button class="chip" id="closeAll">全部收起</button></div>
+</div>
+
+<main>
+<div class="col">
+  <p class="kicker">CUDA Tile IR · Control Flow</p>
+  <h1>循环携带值与分块 GEMM</h1>
+  <p class="lede">一个 tile block（kernel 的一个实例）负责 C 的一块，可 K 维太长，一次装不进一个 tile，只能切成若干段逐段累加。可 SSA 值一经定义就不能再改，累加器靠什么跨迭代变化？Tile IR 的回答是 <code>for</code> 的 <b class="k-teal">iter_values</b>：每次迭代收到上一次 <code>continue</code> 交出的值，循环的结果就是最后交出的那一份。</p>
+  <p class="prereq"><!--PREREQ-->前置：<a href="https://claude.ai/artifact/7ZCp6ktCCd11G48Z9WtEaG">Tensor View 与 Partition View</a><!--/PREREQ--></p>
+
+  <h2>问题：K 维装不下，累加器又不能改</h2>
+  <p>矩阵乘 <span class="tex">C = AB</span>，A 是 M×K，B 是 K×N。逐元素写出来是一个沿 K 的和：</p>
+  <div class="tex display">C_{ij} = \sum_{k=0}^{K-1} A_{ik} B_{kj}</div>
+  <p>把 K 维切成宽 <span class="tex">t_k</span> 的段，第 <span class="tex">\color{#000001}{t}</span> 段记作 <span class="tex">\color{#000002}{A_t}</span>（A 的第 <span class="tex">t\,t_k</span> 到 <span class="tex">(t+1)\,t_k-1</span> 列）和 <span class="tex">\color{#000002}{B_t}</span>（B 的同一段行），和就拆成逐段的小矩阵乘再相加：</p>
+  <div class="tex display">C = \sum_{\color{#000001}{t}} \color{#000002}{A_t}\,\color{#000002}{B_t}</div>
+  <p>每段小矩阵乘恰好是一条 tile 指令能做的事。剩下的问题在“相加”上。Tile IR 的程序是 <b>SSA</b> 形式：每个值只被定义一次，之后不可变。C 语言里的 <code>acc += …</code> 在这里写不出来，因为没有一个可以反复改写的 <code>acc</code>。</p>
+  <p>编译器界对这个问题早有标准答案（以下是一般的编译器背景，不出自 Tile IR 规范）。SSA 的经典形式（Cytron 等人，1991）在循环头放一个 φ 函数，按控制从哪里来选出“这一次的 acc”；MLIR 把 φ 换成了带参数的块，它的 <code>scf.for</code> 用 <code>iter_args</code> 把值从一次迭代传到下一次。Tile IR 规范把自己的操作集称为一个 dialect（方言），它的 <code>for</code> 用的是同一种思路：把值放进 <b class="k-teal">iter_values</b>（循环携带值），由每次迭代交给下一次。</p>
+  <p>前置课 Tensor View 与 Partition View 讲过另一半工具：<b>partition view</b> 把一个张量切成定长 tile 组成的网格，每一维的 tile 数（下标空间）向上取整；最后一格 tile 越出张量的部分，load 时如果视图带 <code>padding_value</code>，就填这个值。这两样拼在一起，就是 Programming Model 一章的分块 GEMM。</p>
+  <details class="more"><summary>φ 函数与块参数是同一回事</summary><div class="body">
+    <p>φ 写法：循环头里 <span class="tex">acc_1 = \varphi(acc_0,\ acc_2)</span>，从循环外进入时取 <span class="tex">acc_0</span>，从回边进入时取 <span class="tex">acc_2</span>。块参数写法：循环体是一个带参数 <code>%acc_prev</code> 的块，进入时由调用方传 <code>%acc0</code>，回边由 <code>continue %acc</code> 传值。两者表达的数据流相同，后者把“从哪条边来就取哪个值”写进了边本身。</p>
+    <p>结构化的 <code>for</code> 更进一步：只有一个入口和一条回边，所以携带值只需要两样东西，初值和每次 <code>continue</code> 的操作数。</p>
+  </div></details>
+
+  <h2>for：迭代空间与携带值</h2>
+  <p>Operations 一章定义的 <code>for</code> 是一个结构化、按区间顺序执行的循环。下界 lb、上界 ub、步长 s 类型相同，迭代空间是半开区间里的等差点：</p>
+  <div class="tex display">\operatorname{range}(lb,\ ub,\ s) = \{\, lb + i\cdot s \;\mid\; i\in\mathbb{Z},\ lb + i\cdot s &lt; ub \,\}</div>
+  <p>携带值的规则只有三条：首次迭代时归纳变量（循环计数器）<span class="tex">\color{#000001}{k} = lb</span>，携带值等于初值；循环体必须以 <code>continue</code> 结束，它的操作数就是下一次迭代的携带值；归纳变量 <span class="tex">\ge ub</span> 时循环结束，每个携带值对应一个结果，结果就是它最后的值。写成递推：</p>
+  <div class="tex display">\color{#000003}{v_0} = \text{init},\qquad \color{#000003}{v_{n+1}} = \operatorname{body}(\color{#000001}{k_n},\ \color{#000003}{v_n}),\qquad \text{result} = \color{#000003}{v_T},\qquad T = \bigl|\operatorname{range}(lb,ub,s)\bigr|</div>
+  <p>当 <span class="tex">lb &lt; ub</span> 时，<span class="tex">lb + i s &lt; ub \iff i &lt; (ub-lb)/s</span>，所以 <span class="tex">T = \lceil (ub-lb)/s \rceil</span>；<span class="tex">lb \ge ub</span> 时 <span class="tex">T=0</span>，结果直接等于初值。规范自己的例子（逐字）：</p>
+<pre class="code">%initVal0 = constant &lt;f32: 0.0&gt; : tile&lt;f32&gt;
+// A similar loop to the above, but with a loop carried value, val0.
+%results = for %iv in (%lowerBound to %upperBound, step %step) : tile&lt;i32&gt;
+                    iter_values(%val00 = %initVal0) -&gt; (tile&lt;f32&gt;) {
+  %loopVal0 = constant &lt;f32: 1.0&gt; : tile&lt;f32&gt;
+  continue %loopVal0 : tile&lt;f32&gt;
+}</pre>
+  <p>这里 <code>%val00</code> 是循环体里看到的携带值，<code>%initVal0</code> 是初值，<code>continue %loopVal0</code> 交出下一次的值，<code>%results</code> 收到最后一次交出的值。</p>
+  <details class="more"><summary>for 的几条硬规则</summary><div class="body">
+    <ul class="plain">
+      <li><b>步长必须为正</b>，上下界可以是负数或 0。三个操作数都按有符号整数解释。</li>
+      <li><b>比较默认有符号</b>：归纳变量和 ub 之间默认用有符号比较，加一个可选的 unit 属性可改成无符号比较。规范里这个属性一处写作 <code>unsignedCmp</code>（参数表），一处说成 <code>unsigned</code>（正文），本课不写它的具体拼写。</li>
+      <li><b>不能提前退出</b>：<code>for</code> 不能提前终止，循环体必须以 <code>continue</code> 结束；<code>for</code> 里也不支持 <code>return</code>，需要提前退出时规范让你改用 <code>loop</code>。</li>
+      <li><b>携带值不能是 view</b>：tensor view 或任何 view 类型都不能当携带值。</li>
+    </ul>
+    <details class="more"><summary>为什么携带值不能是 view（推断）</summary><div class="body">
+      <p>规范只给了规则，没有给理由。从用法看，GEMM 里每次迭代变化的只是 tile 下标 <code>[%bx, %k]</code>，view 本身是循环不变量，放在循环外定义、循环里按 <code>%k</code> 索引就够了；需要“移动”的东西，或者携带下标，或者像 3.2.4 那样携带指针 tile。这一推断不来自规范原文。</p>
+    </div></details>
+    <details class="more"><summary>有符号比较什么时候会咬人（推断）</summary><div class="body">
+      <p>Operations 一章说 <code>get_index_space_shape</code> 的结果应按无符号整数理解，而 <code>for</code> 默认做有符号比较。若某一维的 tile 数大到在 i32 下越过 <span class="tex">2^{31}-1</span>，按有符号解释会变成负数，<span class="tex">lb=0 \ge ub</span>，循环一次也不跑。普通尺寸碰不到这个边界，但这是两个规则拼在一起的推论，规范没有专门讨论。</p>
+    </div></details>
+  </div></details>
+  <details class="more"><summary>loop、break、continue、yield 的分工</summary><div class="body">
+    <p><code>loop</code> 是非结构化的无限循环，一直执行到遇到 <code>break</code>。它的每条控制路径都必须以三者之一结束：<code>continue</code>（带着新的携带值回到循环头）、<code>break</code>（结束循环，操作数成为循环的结果）、<code>return</code>（结束循环并从所在函数返回）。<code>break</code> 和 <code>continue</code> 都作用于最内层的那个循环。</p>
+<pre class="code">%initValue0 = constant &lt;f32: 0.0&gt; : tile&lt;f32&gt;
+// A loop that yields carried-iteration values, returning the final values.
+%results = loop iter_values(%value0 = %initValue0) : tile&lt;f32&gt; -&gt; tile&lt;f32&gt; {
+    %cond = constant &lt;i1: 1&gt; : tile&lt;i1&gt;
+    if %cond {
+        %loopValue0 = constant &lt;f32: 0.0&gt; : tile&lt;f32&gt;
+        continue %loopValue0 : tile&lt;f32&gt;
+    }
+    break %value0 : tile&lt;f32&gt;
+}</pre>
+    <p>这是规范的原例。<code>yield</code> 不参与循环控制：它把值交还给 <code>if</code>、<code>reduce</code>、<code>scan</code> 这类父操作。规范特意注明，这一点与标准 MLIR 控制流方言不同。</p>
+    <p>所以 <code>for</code> 是迭代次数在进入时就确定的特例，GEMM 的 K 循环正是这种：次数由下标空间的形状决定。</p>
+  </div></details>
+
+  <h2>mmaf：一次乘加</h2>
+  <p>每次迭代的计算是 <code>mmaf</code>（浮点矩阵乘加）。lhs 是 M×K，rhs 是 K×N，acc 是 M×N（带批维时三者前面多一个 B）：</p>
+  <div class="tex display">\operatorname{mmaf}(A, B, C)_{ij} = \sum_{k} A_{ik}\,B_{kj} + C_{ij}</div>
+  <p>把它放进 <code>for</code> 的携带值里，K 循环就是一条递推：</p>
+  <div class="tex display">\color{#000003}{\mathit{acc}_0} = 0,\qquad \color{#000003}{\mathit{acc}_{t+1}} = \operatorname{mmaf}(\color{#000002}{A_t},\ \color{#000002}{B_t},\ \color{#000003}{\mathit{acc}_t}) = \color{#000002}{A_t B_t} + \color{#000003}{\mathit{acc}_t}\quad\Longrightarrow\quad \color{#000003}{\mathit{acc}_T} = \sum_{t=0}^{T-1} \color{#000002}{A_t B_t} = AB</div>
+  <p>最后一步就是开头那个分段求和。初值换成某个矩阵 <span class="tex">C_0</span>，结果就成了 <span class="tex">C_0 + AB</span>。</p>
+  <details class="more"><summary>mmaf 允许的类型组合</summary><div class="body">
+    <div class="tbl"><table>
+      <thead><tr><th>lhs / rhs 元素类型</th><th>acc / 结果类型</th></tr></thead>
+      <tbody>
+        <tr><td>f8E4M3FN、f8E5M2</td><td>f16 或 f32</td></tr>
+        <tr><td>f16</td><td>f16 或 f32</td></tr>
+        <tr><td>bf16</td><td>f32</td></tr>
+        <tr><td>tf32</td><td>f32</td></tr>
+        <tr><td>f32</td><td>f32</td></tr>
+        <tr><td>f64</td><td>f64</td></tr>
+      </tbody>
+    </table></div>
+    <p>规范的例子 <code>%0 = mmaf %lhs0, %rhs0, %acc0 : tile&lt;4x8xf16&gt;, tile&lt;8x2xf16&gt;, tile&lt;4x2xf32&gt;</code> 就是 f16 输入、f32 累加。Programming Model 3.4.2 的 GEMM 也是这样：A、B 是 f16，累加器和 C 是 f32。</p>
+    <details class="more"><summary>为什么用更宽的累加器（推断）</summary><div class="body">
+      <p>K 循环把 <span class="tex">T</span> 次部分和加在同一个累加器上。f16 只有 10 位尾数，部分和一大，后加进来的小乘积就会被舍掉；f32 有 23 位尾数，舍入误差小得多。输入用窄类型省带宽，累加用宽类型保精度，是常见的分工。这段解释是推断，规范只列了允许的组合。</p>
+    </div></details>
+  </div></details>
+  <details class="more"><summary>MMA 结果不保证跨配置逐位一致</summary><div class="body">
+    <p>Stability 一章 11.7（Execution &amp; Numerical Guarantees）：Tile IR 不保证不同工具链版本、配置或目标之间的数值结果逐位相同。tile 形状会影响编译器是用 Tensor Core 还是退回 CUDA core 上的 FFMA，两条路径的累加方式不同；目标架构也会改变内部累加精度。Operations 一章的 <code>mmaf</code> 条目也提醒，结果在不同 tile 大小、架构、编译器/驱动版本、<code>fast_acc</code> 设置之间不是逐位相同的。</p>
+    <p>反过来，固定输入程序、硬件目标和工具链版本（驱动、CTK、编译器），同一个 MMA 每次运行给出同样的结果。</p>
+    <p>本课的矩阵元素都是 0–3 的小整数，所有乘积和部分和都是不大的整数，在 f32 里精确可表示，无论按什么顺序相加结果都一样。所以实验台可以拿结果和朴素矩阵乘逐格比较（推断，前提是累加精度不低于这些整数需要的位数）。</p>
+  </div></details>
+
+  <h2>迭代几次：下标空间与 padding</h2>
+  <p>Tile IR 的 kernel 以 tile block 的网格启动，每个 tile block 是 kernel 的一个实例，用 <code>get_tile_block_id</code> 取自己的网格坐标，下面记作 <code>%bx</code>、<code>%by</code>。设坐标为 (bx, by) 的块负责 C 的一个 M×N tile（实验台里只有一个块，就是整个 C）。A 的 partition view 用 M×<span class="tex">t_k</span> 的 tile，B 的用 <span class="tex">t_k</span>×N 的 tile。第 <span class="tex">\color{#000001}{k}</span> 次迭代加载 A 的 tile <code>[%bx, %k]</code> 和 B 的 tile <code>[%k, %by]</code>：同一个 <span class="tex">\color{#000001}{k}</span>，在 A 里是第二个下标，在 B 里是第一个。</p>
+  <p>迭代次数取自 A 的下标空间。按 Semantics 一章的公式，partition view 每一维的 tile 数是张量这一维的长度除以 tile 这一维的长度，向上取整：</p>
+  <div class="tex display">\text{indexSpace}(A) = \left(\left\lceil \tfrac{M}{M}\right\rceil,\ \left\lceil \tfrac{K}{t_k}\right\rceil\right),\qquad T = \left\lceil \tfrac{K}{t_k}\right\rceil</div>
+  <p><code>get_index_space_shape</code> 返回这个形状，Programming Model 3.4.2 把它的第二个分量直接当作 <code>for</code> 的上界（<code>%mk_len_i32#1</code>）。</p>
+  <p>向上取整意味着 K 除不尽时，最后一个 K tile 有一部分落在张量外。3.4.2 给 A、B 两个 partition view 都设了 <code>padding_value = zero</code>：越界元素读出 0。补零后的乘积不变：把 K 补到 <span class="tex">T t_k</span> 后，多出来的每一项里 <span class="tex">\tilde A_{ik}</span> 和 <span class="tex">\tilde B_{kj}</span> 都是 0（3.4.2 原文也说，补零的最后一个 tile 贡献的是 0 而不是未指定值）：</p>
+  <div class="tex display">\sum_{k=0}^{T t_k - 1} \tilde A_{ik}\tilde B_{kj} = \sum_{k=0}^{K-1} A_{ik}B_{kj} + \sum_{k=K}^{T t_k-1} 0\cdot 0 = \sum_{k=0}^{K-1} A_{ik}B_{kj}</div>
+  <details class="more"><summary>3.4.2 原文的写法：列主序与 dim_map</summary><div class="body">
+    <p>3.4.2 的 kernel 接收动态的 M、N、K 和 stride，输入是列主序的。A 的 tensor view 形状是 K×M，所以 A 的 partition view 写成</p>
+<pre class="code">partition_view&lt;tile=(128x64), padding_value = zero, tensor_view&lt;?x?xf16, strides=[?,1]&gt;, dim_map=[1, 0]&gt;</pre>
+    <p><code>dim_map</code> 给出 tile 的每一维对应 tensor view 的哪一维；<code>[1, 0]</code> 让 128×64 的 tile 按 M×K 的方向去切 K×M 的张量，B 也一样。tile 是 128×64 和 64×128，累加器是 128×128 的 f32。C 的 partition view 没有 padding，tile 是 128×128。</p>
+    <p>实验台改写成行主序、f32、不用 <code>dim_map</code> 的小例子，机制不变。</p>
+  </div></details>
+  <details class="more"><summary>store 越界时怎样</summary><div class="body">
+    <p>Type System 一章：partition view 上的 store 会把越界的 tile 元素屏蔽掉，不写入。所以 3.4.2 的 C 视图不需要 padding，边界块写回时多出来的部分自动丢弃。实验台只有一个块，C 恰好是一个完整 tile，碰不到这种情况。</p>
+  </div></details>
+
+  <h2>实验台</h2>
+  <p>默认例子：一个块，M = N = 4，K = 10，<span class="tex">t_k = 4</span>，A、B 的元素是 0–3 的小整数，累加器初值为 0。按迭代顺序有几个问题：循环跑几次？最后一次加载的 tile 哪一部分在张量外？每次 <code>mmaf</code> 之后，累加器的某一格是多少？</p>
+  <p>清单是示意：按 3.4.2 缩小改写，类型标注里的 <code>...</code> 是省略。实验台是简化模型：只有一个块（<code>%bx = %by = 0</code>）；load 立即给出值，不画访存之间的 token 依赖；矩阵在图里只画张量内的部分，padding 格在它被加载时才出现。</p>
+</div>
+
+<section class="stage" id="lab" aria-label="K 循环实验台">
+  <div class="stage-head">
+    <div role="group" aria-label="预设" id="presets"></div>
+    <form id="custom"><input id="customInput" aria-label="自定义：M N K tk 与选项" spellcheck="false"><button class="chip" type="submit">载入</button></form>
+  </div>
+  <p class="err" id="err" hidden></p>
+  <div class="lab">
+    <div class="pane"><h3>Tile IR（示意）· 黄底 = 下一步执行的行</h3><div class="scroll"><div class="listing" id="listing"></div></div></div>
+    <div class="pane side" id="side"></div>
+  </div>
+  <div class="stack">
+    <div class="pane"><h3>A · B · 累加器 · 黄 = 本次加载的 K tile · 灰斜线 = padding 0 · 红斜线 ? = 未指定 · 青 = 携带值</h3><div class="scroll"><div class="gemm" id="gemm"></div></div></div>
+  </div>
+  <div class="controls">
+    <button class="btn" id="bReset" title="重置">⟲</button>
+    <button class="btn" id="bBack" title="上一步 (←)">← 上一步</button>
+    <button class="btn primary" id="bNext" title="下一步 (→)">下一步 →</button>
+    <button class="btn" id="bEnd">到结尾</button>
+    <label class="toggle"><input type="checkbox" id="predict" checked> 先预测</label>
+    <span class="status" id="status" aria-live="polite"></span>
+    <span class="score" id="score"></span>
+  </div>
+</section>
+
+<div class="col">
+  <h2>实验一：K 除不尽 t<sub>k</sub></h2>
+  <p>默认例子。K = 10 除不尽 <span class="tex">t_k = 4</span>：迭代几次，最后一个 tile 怎么处理，结果和朴素的三重循环矩阵乘一不一样？</p>
+  <div class="loadrow"><button class="chip" data-load="0">在实验台载入实验一</button></div>
+  <p><code>get_index_space_shape</code> 给出 <span class="tex">(\lceil 4/4\rceil, \lceil 10/4\rceil) = (1, 3)</span>，循环跑 3 次。第 3 次迭代（<span class="tex">\color{#000001}{k}=2</span>）加载 A 的第 8–11 列和 B 的第 8–11 行，其中第 10、11 列（行）在张量外，读出 padding 0。</p>
+  <p>每次 <code>continue</code> 之后，新的 <code>%acc_prev</code> 都等于“前 <span class="tex">(k+1)\,t_k</span> 列的部分和”；退出时 <span class="tex">\color{#000001}{k} = 3 \ge 3</span>，结果就是第三次交出的累加器，与朴素矩阵乘逐格相同，例如 <span class="tex">C_{00} = 26</span>。补零的那两列对每一格贡献的都是 <span class="tex">0\cdot 0</span>。</p>
+
+  <h2>实验二：去掉 padding</h2>
+  <p>同样的矩阵，A、B 的 partition view 都不写 <code>padding_value</code>。最后一次加载的越界元素是什么，累加器最后是什么？</p>
+  <div class="loadrow"><button class="chip" data-load="1">在实验台载入实验二</button></div>
+  <p>Type System 一章说，没有 padding 时越界元素读出<b class="k-red">未指定</b>的值（不是未定义行为，选中这个 tile 本身是合法的）。前两次迭代和实验一完全相同，第三次 <code>mmaf</code> 之后，累加器 16 格全部变成 <span class="k-red">?</span>：每一格的和里都有 <span class="tex">\tilde A_{i,10}\tilde B_{10,j}</span> 这一项，两个因子都未指定。</p>
+  <p>只给一边补零也不够。<span class="tex">0\cdot x = 0</span> 只对有限的 x 成立；未指定的 f32 可能是 NaN 或无穷，<span class="tex">0\cdot\text{NaN} = \text{NaN}</span>，<span class="tex">0\cdot\infty = \text{NaN}</span>。所以实验台把任何含未指定因子的乘积都当作未指定（推断：规范没说未指定值的范围，按 IEEE 754 的乘法规则推出）。这就是 3.4.2 给两个输入视图都设 <code>padding_value = zero</code> 的原因。</p>
+  <details class="more"><summary>如果 K 恰好整除</summary><div class="body">
+    <p>K 是 <span class="tex">t_k</span> 的倍数时（例如 K = 8、<span class="tex">t_k = 4</span>），下标空间没有半截 tile，最后一次加载没有越界，padding 从不生效，有没有它结果都一样。</p>
+  </div></details>
+
+  <h2>实验三：携带指针，而不是用 view（3.2.4 缩小版）</h2>
+  <p>Programming Model 3.2.4 的 GEMM 没有用 view。它的循环携带三个值：累加器、A 的指针 tile、B 的指针 tile。指针 tile 是每格一个地址的 tile，<code>load_ptr_tko</code> 按格读，<code>offset</code> 给每格加一个整数偏移（以元素计）。实验台的缩小版：M = 4，N = 2，K = 12，<span class="tex">t_k = 4</span>，A、B 都是行主序。两个偏移常量 <code>%a_k_advance</code>、<code>%b_k_advance</code> 应该取多少，也就是每次迭代 A、B 的指针 tile 各前进多少个元素？</p>
+  <div class="loadrow"><button class="chip" data-load="2">在实验台载入实验三</button></div>
+  <p>A 的行跨度是 K，下一个 K tile 在同一行往右 <span class="tex">t_k</span> 个元素，所以 A 前进 <span class="tex">t_k = 4</span>。B 的下一个 K tile 在下方 <span class="tex">t_k</span> 行，B 的行跨度是 N，所以前进 <span class="tex">t_k \cdot N = 8</span>。循环跑 3 次。退出时 A 指针 tile 的 [0, 0] 格指向 A + 12，已经越过第 0 行的末尾；B 指针 tile 的 [0, 0] 格指向 B + 24，正好是 B 的末尾。它们作为结果 <code>%a_ptr_final</code>、<code>%b_ptr_final</code> 返回，不再被读。Operations 一章把越界的<b>读写</b>定为未定义行为，而 <code>offset</code> 本身只规定了地址回绕溢出时结果未定义；所以只算出、不读写的越界指针不触发越界访问（推断：由这两条规则拼出，规范没有专门讨论；3.2.4 原例的循环同样会在最后一次 <code>offset</code> 后得到越过末尾的指针）。</p>
+  <p>原文的数字是同一个公式：tile 是 64×64，行跨度是 4096，A 每次前进 64，B 每次前进 <span class="tex">64 \cdot 4096 = 262144</span>，K 方向共 <span class="tex">4096/64 = 64</span> 个 tile，上界写成常量 64。</p>
+  <p>这个版本没有 padding：指针 load 读出分配之外就是未定义行为，所以实验台要求 K 是 <span class="tex">t_k</span> 的倍数。view 版本把“越界怎么办”交给了视图，指针版本只能由程序自己保证。</p>
+  <details class="more"><summary>两个版本携带的东西为什么不同</summary><div class="body">
+    <p>指针版本里，“读哪一块”的状态存在指针 tile 里，每次迭代必须由 <code>offset</code> 算出新指针、经 <code>continue</code> 交给下一次，所以指针是携带值。view 版本里这个状态就是归纳变量 <code>%k</code> 本身，view 是循环外定义的不变量，携带值只剩累加器。规范原文强调了前一点：load 消费的是循环携带的指针值，步长是 1。</p>
+  </div></details>
+
+  <h2>实验四：初值换成 C</h2>
+  <p>把 <code>%acc0</code> 从常量 0 换成从 C 读出的 tile，K 换成 6。第一次 <code>mmaf</code> 之后累加器某一格是多少，最后写回的又是什么？</p>
+  <div class="loadrow"><button class="chip" data-load="3">在实验台载入实验四</button></div>
+  <p>递推不变，只有 <span class="tex">\color{#000003}{\mathit{acc}_0}</span> 变了，所以结果是 <span class="tex">C + AB</span>：例如 <span class="tex">C_{00} = 2</span>，<span class="tex">(AB)_{00} = 8</span>，写回 10。这就是 BLAS 里 <span class="tex">C \leftarrow AB + C</span> 的形式，不需要循环后再做一次加法。K = 6、<span class="tex">t_k = 4</span> 时循环跑 2 次，第二个 tile 有 2 列补零。</p>
+
+  <h2>小结</h2>
+  <p class="takeaway">for 的携带值是“首次取初值、每次 continue 交出下一个、结束时交出最后一个”；GEMM 的 K 循环把累加器放进携带值，迭代次数取 partition view 下标空间的 ⌈K/t_k⌉，最后一个半截 tile 靠两边的 padding zero 保持结果精确。</p>
+  <div class="tex display">\color{#000003}{\mathit{acc}_{t+1}} = \operatorname{mmaf}(\color{#000002}{A[\,bx,\ \color{#000001}{t}\,]},\ \color{#000002}{B[\,\color{#000001}{t},\ by\,]},\ \color{#000003}{\mathit{acc}_t}),\qquad t = 0,\dots,\left\lceil K/t_k\right\rceil-1</div>
+  <p>四个实验分别对应：padding zero 使结果精确（实验一）、没有 padding 时越界值污染整块累加器（实验二）、携带指针时每次前进 <span class="tex">t_k</span> 和 <span class="tex">t_k\cdot N</span>（实验三）、初值决定结果是 <span class="tex">AB</span> 还是 <span class="tex">C+AB</span>（实验四）。</p>
+
+  <h2>接下来</h2>
+  <p>本课只有一个块，K 循环是串行的。真实的 GEMM 用网格里的许多块各算 C 的一个 tile，块之间互不读写，靠的是 partition view 的下标把输出切开。若要把 K 维也切给多个块（split-K），几个块就要把部分和加到 C 的同一位置。一般而言，多个写者写同一位置需要某种同步或原子合并（这是一般分析，不是规范原文）；不同块的访存之间什么时候有先后，是 Happens-Before 与跨块同步 的内容。</p>
+  <p><code>mmaf</code> 的归约方向是 K 维；一个 tile 内部沿某一维求和、求前缀和，则是 <code>reduce</code> 与 <code>scan</code> 的事，它们用 <code>yield</code> 把合并结果交回，见 Reduce 与 Scan。</p>
+
+  <!-- generated by courses/build_nav.py from the course manifest; do not hand-edit -->
+  <nav class="dag" aria-label="课程图"><!--DAGNAV--><div class="row"><span class="lbl">前置</span><a href="https://claude.ai/artifact/7ZCp6ktCCd11G48Z9WtEaG">Tensor View 与 Partition View</a></div><div class="row"><span class="lbl">后续</span><span class="none">暂无</span></div><div class="row"><span class="lbl">课程图</span><a href="https://claude.ai/artifact/P6bRuZv252BbRi3M7QFpPj">Tile IR 课程</a></div><!--/DAGNAV--></nav>
+</div>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
+<script id="logic">
+// ---- pure logic: no DOM. A single tile block runs a K loop: for %k iter_values(acc) { load A[bx,k], B[k,by]; acc = mmaf } ----
+// Values: numbers, or null = unspecified ("?"). Matrices hold small integers so every f32 partial sum is exact.
+function lcg(seed){ let s=(seed*2654435761>>>0)||1; return ()=>{ s=(Math.imul(s,1664525)+1013904223)>>>0; return s/4294967296; }; }
+const isPow2=n=>Number.isInteger(n)&&n>=1&&(n&(n-1))===0;
+const OPT_HELP='可选 无padding、指针、初值C、种子=N';
+function parseInput(src){
+  const c={M:4,N:4,K:10,tk:4,pad:true,ptr:false,initC:false,seed:1};
+  let rest=' '+String(src)+' ';
+  rest=rest.replace(/(?:种子|seed)\s*=\s*(\d+)/i,(_,s)=>{c.seed=+s;return ' '});
+  rest=rest.replace(/(^|[^A-Za-z])(tk|M|N|K)\s*=\s*(-?\d+)/gi,(_,pre,k,v)=>{ c[k.toLowerCase()==='tk'?'tk':k.toUpperCase()]=+v; return pre+' '; });
+  rest=rest.replace(/无\s*padding|nopad/i,()=>{c.pad=false;return ' '});
+  rest=rest.replace(/指针|ptr/i,()=>{c.ptr=true;return ' '});
+  rest=rest.replace(/初值\s*C|initC/i,()=>{c.initC=true;return ' '});
+  if(rest.trim()) throw new Error(`看不懂“${rest.trim()}”。格式是 M=4 N=4 K=10 tk=4 加选项，${OPT_HELP}`);
+  for(const d of ['M','N','tk']) if(!isPow2(c[d])) throw new Error(`Tile IR 要求 tile 的每一维都是 2 的幂（Type System 6.7.7），${d}=${c[d]} 不是。M、N、tk 都是 tile 的维度（A tile M×tk、B tile tk×N、C tile M×N），请取 1、2、4、8、16 这类数；K 是张量的长度，可以任意`);
+  if(!(c.M<=4&&c.N<=4)) throw new Error('M、N 取 1、2、4：实验台只有一个 tile block，整块 C 就是一个 M×N 的 tile');
+  if(!(c.K>=1&&c.K<=20)) throw new Error('K 取 1–20');
+  if(!(c.tk<=16)) throw new Error('tk 取 1、2、4、8、16');
+  const T=Math.ceil(c.K/c.tk);
+  if(T>8) throw new Error(`K=${c.K}、tk=${c.tk} 要迭代 ${T} 次，实验台最多画 8 次；把 tk 调大一些`);
+  if(T*c.tk>24) throw new Error(`最后一个 K tile 补齐后共 ${T*c.tk} 列，实验台最多画 24 列；把 tk 调小一些`);
+  if(c.ptr&&!c.pad) throw new Error('指针版本不经过 partition view，本来就没有 padding 可去');
+  if(c.ptr&&c.K%c.tk) throw new Error(`指针版本没有 padding：K=${c.K} 不是 tk=${c.tk} 的倍数，最后一次 load 会读出分配之外，那是未定义行为`);
+  return c;
+}
+function cfgText(c){ return `M=${c.M} N=${c.N} K=${c.K} tk=${c.tk}`+(c.pad?'':' 无padding')+(c.ptr?' 指针':'')+(c.initC?' 初值C':'')+` 种子=${c.seed}`; }
+function mats(c){
+  const r=lcg(c.seed), g=(R,C)=>Array.from({length:R},()=>Array.from({length:C},()=>Math.floor(r()*4)));
+  return {A:g(c.M,c.K), B:g(c.K,c.N), C:g(c.M,c.N)};
+}
+const zeros=(R,C)=>Array.from({length:R},()=>Array(C).fill(0));
+const clone=X=>X?X.map(r=>r.slice()):X;
+function mmaf(At,Bt,acc){ // mmaf(A,B,C)_ij = sum_q A_iq B_qj + C_ij ; any unspecified factor makes the term unspecified
+  return acc.map((row,i)=>row.map((cv,j)=>{ let s=cv; for(let q=0;q<Bt.length;q++){ const a=At[i][q], b=Bt[q][j]; if(s===null||a===null||b===null){ s=null; break; } s+=a*b; } return s; }));
+}
+function prodCell(At,Bt,i,j){ let s=0; for(let q=0;q<Bt.length;q++){ const a=At[i][q], b=Bt[q][j]; if(a===null||b===null) return null; s+=a*b; } return s; }
+const key=v=>v===null?'?':String(v);
+function uniq(a){ return [...new Set(a)]; }
+
+function trace(c){
+  const {A,B,C}=mats(c), T=Math.ceil(c.K/c.tk), Kp=T*c.tk, r=Kp-c.K;
+  // partition-view load: tile index [bx,k] of A (tile M x tk), [k,by] of B (tile tk x N); OOB -> padding value or unspecified
+  const oob=()=>c.pad?0:null;
+  const viewA=t=>A.map(row=>Array.from({length:c.tk},(_,q)=>{ const kk=t*c.tk+q; return kk<c.K?row[kk]:oob(); }));
+  const viewB=t=>Array.from({length:c.tk},(_,q)=>{ const kk=t*c.tk+q; return Array.from({length:c.N},(_,j)=>kk<c.K?B[kk][j]:oob()); });
+  // pointer version: flat row-major allocations, pointer tiles hold element offsets
+  const Af=A.flat(), Bf=B.flat();
+  const ptrLoad=(F,P)=>P.map(row=>row.map(o=>{ if(o<0||o>=F.length) throw new Error('pointer load out of the allocation'); return F[o]; }));
+  const adv={a:c.tk, b:c.tk*c.N};
+  const acc0=c.initC?clone(C):zeros(c.M,c.N);
+  const full=(i,j)=>{ let s=acc0[i][j]; for(let kk=0;kk<c.K;kk++) s+=A[i][kk]*B[kk][j]; return s; }; // distractor only
+  const states=[];
+  let s={phase:'pre',kLen:null,iv:null,accPrev:null,accNew:null,loaded:null,At:null,Bt:null,aptr:null,bptr:null,result:null,Cout:null,shownCols:c.K,advShown:false};
+  const push=ev=>{ const x=JSON.parse(JSON.stringify(s)); x.ev=ev; states.push(x); };
+  { const cands=uniq([T,Math.floor(c.K/c.tk),c.K,T+1,Math.max(1,T-1),T+2]).filter(v=>v>=1).slice(0,4).sort((a,b)=>a-b);
+    push({op:'shape',ask:{kind:'count',ans:String(T),opts:cands.map(v=>({id:String(v),label:`${v} 次`}))}}); }
+  s.kLen=T;
+  push({op:'enter'});
+  s.phase='iter'; s.iv=0; s.accPrev=clone(acc0);
+  if(c.ptr){ s.aptr=Array.from({length:c.M},(_,i)=>Array.from({length:c.tk},(_,q)=>i*c.K+q)); s.bptr=Array.from({length:c.tk},(_,q)=>Array.from({length:c.N},(_,j)=>q*c.N+j)); }
+  const valAskAt=new Set([0,1,T-1]);
+  for(let t=0;t<T;t++){
+    let ask=null;
+    if(!c.ptr&&t===T-1){
+      const x=r>0?r:Math.max(1,Math.min(2,c.tk-1)), y=x===1?2:x-1;  // same label shape whether or not the tile sticks out
+      const opts=[{id:'none',label:'没有越界：两个 tile 都在张量内'},{id:'cols',label:`A tile 的后 ${x} 列、B tile 的后 ${x} 行越界`},{id:'rows',label:`A tile 的后 ${x} 行、B tile 的后 ${x} 列越界`},{id:'cols2',label:`A tile 的后 ${y} 列、B tile 的后 ${y} 行越界`}];
+      ask={kind:'oob',ans:r>0?'cols':'none',opts};
+    }
+    push({op:'load',t,ask});
+    s.loaded=t;
+    if(c.ptr){ s.At=ptrLoad(Af,s.aptr); s.Bt=ptrLoad(Bf,s.bptr); }
+    else { s.At=viewA(t); s.Bt=viewB(t); }
+    if(t===T-1&&!c.ptr) s.shownCols=Kp;
+    const nw=mmaf(s.At,s.Bt,s.accPrev);
+    let mask=null;
+    if(valAskAt.has(t)){
+      const n=c.M*c.N; let cell=null;
+      for(let d=0;d<n;d++){ const id=(t*5+1+d)%n, i=Math.floor(id/c.N), j=id%c.N;
+        const pv=s.accPrev[i][j], pr=prodCell(s.At,s.Bt,i,j);
+        if(nw[i][j]===null||((t===0&&!c.initC)||pv!==0)&&pr!==0&&pr!==null){ cell=[i,j]; break; } }
+      if(!cell) cell=[Math.floor(((t*5+1)%n)/c.N),((t*5+1)%n)%c.N];
+      const [i,j]=cell, ans=nw[i][j], pr=prodCell(s.At,s.Bt,i,j), pv=s.accPrev[i][j];
+      const nums=[ans,pr,pv,full(i,j),ans===null?null:ans+1,ans===null?null:ans-1,ans===null?null:ans+2,pv===null?null:pv+1,full(i,j)+1,full(i,j)-1].filter(v=>v!==null);
+      let ids=['?',key(ans)]; for(const v of nums){ if(ids.length>=4) break; if(!ids.includes(key(v))) ids.push(key(v)); }
+      ids=uniq(ids).sort((a,b)=>a==='?'?1:b==='?'?-1:(+a)-(+b));
+      mask={kind:'val',cell,ans:key(ans),opts:ids.map(v=>({id:v,label:v==='?'?'?（未指定）':v}))};
+    }
+    push({op:'mma',t,ask:mask,cell:mask?mask.cell:null});
+    s.accNew=nw;
+    let cask=null;
+    if(c.ptr&&t===0){
+      const cands=[[adv.a,adv.b],[c.tk*c.K,c.tk],[1,c.N],[c.tk,c.tk*c.tk],[c.K,c.N],[2*c.tk,2*c.tk*c.N],[c.tk+1,c.tk*c.N+1]];
+      const seen=new Set(), opts=[];
+      for(const [a,b] of cands){ const id=a+','+b; if(seen.has(id)) continue; seen.add(id); opts.push({id,label:`a_ptr 每格 +${a}，b_ptr 每格 +${b}`}); if(opts.length>=4) break; }
+      opts.sort((x,y)=>x.id.localeCompare(y.id,undefined,{numeric:true}));
+      cask={kind:'adv',ans:adv.a+','+adv.b,opts};
+    }
+    push({op:'cont',t,ask:cask});
+    s.accPrev=nw; s.accNew=null; s.loaded=null; s.At=null; s.Bt=null; s.iv=t+1;
+    if(c.ptr){ s.aptr=s.aptr.map(r=>r.map(o=>o+adv.a)); s.bptr=s.bptr.map(r=>r.map(o=>o+adv.b)); s.advShown=true; }
+    if(t+1>=T){ s.phase='exit'; s.result=clone(nw); }
+  }
+  push({op:'store'});
+  s.phase='done'; s.Cout=clone(s.result);
+  const fin=JSON.parse(JSON.stringify(s)); fin.done=true; states.push(fin);
+  return {cfg:c,A,B,C,T,Kp,r,adv,acc0,states};
+}
+
+// ---- oracle: independent. Naive triple loop over the true K with 2-D indexing; iteration count by covering K with tk-wide tiles. ----
+function oracleCount(K,tk){ let n=0; while(n*tk<K) n++; return n; }
+function oracleMatmul(A,B,init,Nn){ const M=A.length,K=B.length,N=Nn??B[0].length, out=[];
+  for(let i=0;i<M;i++){ out.push([]); for(let j=0;j<N;j++){ let s=init?init[i][j]:0; for(let k=0;k<K;k++) s+=A[i][k]*B[k][j]; out[i].push(s); } } return out; }
+function oraclePartial(A,B,init,kEnd){ return oracleMatmul(A.map(r=>r.slice(0,kEnd)),B.slice(0,kEnd),init,B[0].length); }
+
+const PRESET_SRC=['M=4 N=4 K=10 tk=4 种子=7','M=4 N=4 K=10 tk=4 无padding 种子=7','M=4 N=2 K=12 tk=4 指针 种子=7','M=4 N=4 K=6 tk=4 初值C 种子=7'];
+function selfTest(){
+  const fails=[], ok=(c,m)=>{ if(!c) fails.push(m); };
+  const eq=(X,Y)=>JSON.stringify(X)===JSON.stringify(Y);
+  const r=lcg(12345), cases=[...PRESET_SRC];
+  const P2=[1,2,4,8,16], pick=n=>P2[Math.floor(r()*n)];  // tile dims must be powers of two; K (a tensor extent) is arbitrary
+  for(let n=0;n<320;n++){ const M=pick(3),N=pick(3),K=1+Math.floor(r()*20),tk=pick(5);
+    const flags=[r()<.3?'无padding':'',r()<.3?'初值C':'',r()<.25?'指针':''].join(' ');
+    cases.push(`M=${M} N=${N} K=${K} tk=${tk} ${flags} 种子=${1+n}`); }
+  for(let n=0;n<30;n++){ const tk=pick(3), K=tk*(1+Math.floor(r()*4)); cases.push(`M=${pick(3)} N=${pick(3)} K=${K} tk=${tk} 指针${r()<.4?' 初值C':''} 种子=${500+n}`); }
+  cases.push('M=1 N=2 K=7 tk=1','M=2 N=4 K=5 tk=8','M=4 N=4 K=8 tk=8 指针','M=4 N=1 K=12 tk=4 初值C','M=4 N=4 K=8 tk=4 无padding');
+  let tested=0, nPtr=0, nNopad=0, nTkGeK=0, nDiv=0;
+  for(const src of cases){
+    let c; try{ c=parseInput(src); }catch(e){ continue; }
+    ok(isPow2(c.M)&&isPow2(c.N)&&isPow2(c.tk),'tile dims are powers of two '+src);
+    tested++; if(c.ptr) nPtr++; if(!c.pad) nNopad++; if(c.tk>=c.K) nTkGeK++; if(c.K%c.tk===0) nDiv++;
+    const T=trace(c), init=c.initC?T.C:null, name=cfgText(c);
+    ok(T.T===oracleCount(c.K,c.tk),'count '+name);
+    ok(T.states.length===3*T.T+4,'state count '+name);
+    const its=T.states.filter(s=>s.ev&&s.ev.op==='load');
+    its.forEach((s,t)=>{
+      ok(s.iv===t,'iv '+name);
+      ok(eq(s.accPrev,oraclePartial(T.A,T.B,init,Math.min(c.K,t*c.tk))),`acc_prev at t=${t} `+name);
+      if(c.ptr){
+        for(let i=0;i<c.M;i++) for(let q=0;q<c.tk;q++) ok(s.aptr[i][q]===i*c.K+t*c.tk+q,'a_ptr elt '+name);
+        for(let q=0;q<c.tk;q++) for(let j=0;j<c.N;j++) ok(s.bptr[q][j]===(t*c.tk+q)*c.N+j,'b_ptr elt '+name); }
+    });
+    const fin=T.states.at(-1);
+    ok(fin.done&&fin.iv===T.T&&fin.iv>=fin.kLen,'exit iv '+name);
+    const truth=oracleMatmul(T.A,T.B,init);
+    if(c.pad||c.K%c.tk===0) ok(eq(fin.Cout,truth),'final = naive matmul '+name);
+    else ok(fin.Cout.every(row=>row.every(v=>v===null)),'nopad final all unspecified '+name);
+    T.states.forEach((s,idx)=>{ const a=s.ev&&s.ev.ask; if(!a) return; const ids=a.opts.map(o=>o.id);
+      ok(new Set(ids).size===ids.length&&ids.length>=3,'options distinct>=3 '+a.kind+' '+name+' '+ids);
+      ok(ids.filter(x=>x===a.ans).length===1,'answer once '+a.kind+' '+name);
+      if(a.kind==='val'){ const [i,j]=a.cell; ok(key(T.states[idx+1].accNew[i][j])===a.ans,'val ans '+name); }
+      if(a.kind==='oob'){ ok((a.ans==='cols')===(c.K%c.tk!==0),'oob ans '+name); ok(a.opts.filter(o=>o.id!=='none').every(o=>/\d/.test(o.label))&&!a.opts.some(o=>/若干/.test(o.label)),'oob labels uniform '+name); if(a.ans==='cols') ok(a.opts.find(o=>o.id==='cols').label.includes(`后 ${T.r} 列`),'oob count '+name); }
+      if(a.kind==='adv') ok(a.ans===`${c.tk},${c.tk*c.N}`,'adv ans '+name);
+    });
+  }
+  ok(tested>=150&&nPtr>=10&&nNopad>=10&&nTkGeK>=10&&nDiv>=10,`coverage tested=${tested} ptr=${nPtr} nopad=${nNopad} tk>=K=${nTkGeK} divisible=${nDiv}`);
+  // numbers quoted in the prose
+  const D=trace(parseInput(PRESET_SRC[0]));
+  ok(D.T===3&&D.Kp===12&&D.r===2,'default: 3 iterations, padded to 12 columns, 2 padded');
+  ok(eq(D.states.find(s=>s.ev&&s.ev.op==='mma'&&s.ev.t===2).At.map(r=>r.slice(2)),[[0,0],[0,0],[0,0],[0,0]]),'last A tile cols 10,11 are zero padding');
+  ok(oracleMatmul(D.A,D.B)[0][0]===26&&D.states.at(-1).Cout[0][0]===26,'default C[0][0]=26');
+  const N2=trace(parseInput(PRESET_SRC[1]));
+  ok(N2.states.at(-1).Cout.flat().length===16&&N2.states.at(-1).Cout.flat().every(v=>v===null),'exp2 all 16 cells ?');
+  ok(eq(N2.states.find(s=>s.ev&&s.ev.op==='load'&&s.ev.t===2).accPrev,D.states.find(s=>s.ev&&s.ev.op==='load'&&s.ev.t===2).accPrev),'exp2 equals default before last iteration');
+  const P=trace(parseInput(PRESET_SRC[2]));
+  ok(P.T===3&&P.adv.a===4&&P.adv.b===8&&P.adv.b!==P.cfg.tk*P.cfg.tk&&P.adv.b!==P.cfg.K,'exp3: 3 iterations, +4 and +8 (t_k·N differs from t_k² and from K)');
+  ok(P.states.at(-1).aptr[0][0]===12&&P.states.at(-1).bptr[0][0]===24&&P.A.flat().length===48&&P.B.flat().length===24,'exp3 final pointers A+12 (row 1 start), B+24 (end)');
+  // every tile dimension a power of two; the parser refuses the rest with a Chinese message
+  for(const src of PRESET_SRC){ const c=parseInput(src); ok([c.M,c.N,c.tk].every(isPow2),'preset tile dims pow2 '+src); }
+  for(const bad of ['M=4 N=3 K=8 tk=4 指针','M=6 N=4 K=8 tk=4','M=4 N=4 K=10 tk=3','M=4 N=5 K=8 tk=4']){ let msg=''; try{ parseInput(bad); }catch(e){ msg=e.message; } ok(/2 的幂/.test(msg),'rejects non-pow2 tile dim: '+bad); }
+  ok((()=>{ try{ parseInput('M=4 N=4 K=7 tk=4'); return true; }catch(e){ return false; } })(),'K (tensor extent) need not be a power of two');
+  const I=trace(parseInput(PRESET_SRC[3]));
+  ok(I.T===2&&I.r===2,'exp4: 2 iterations, 2 padded');
+  ok(I.C[0][0]===2&&oracleMatmul(I.A,I.B)[0][0]===8&&I.states.at(-1).Cout[0][0]===10,'exp4 10 = 2 + 8');
+  ok(eq(I.states.at(-1).Cout,oracleMatmul(I.A,I.B,I.C)),'exp4 = C + AB');
+  ok(64*4096===262144&&4096/64===64,'3.2.4 constants');
+  ok(Math.ceil(10/4)===3&&Math.ceil(4/4)===1,'index space (1,3)');
+  return {fails,tested};
+}
+if(typeof module!=='undefined'&&!globalThis.document){ const {fails,tested}=selfTest(); console.log(fails.length?'FAIL\n'+fails.slice(0,20).join('\n'):`kloop-gemm self-test ok: ${tested} configs (4 presets + random) match the naive triple-loop oracle; quoted numbers checked`);
+  for(const s of PRESET_SRC){ const T=trace(parseInput(s)); console.log(s,'| asks:',T.states.filter(x=>x.ev&&x.ev.ask).map(x=>x.ev.op+(x.ev.t??'')+':'+x.ev.ask.kind+'='+x.ev.ask.ans+(x.ev.cell?'@'+x.ev.cell:'')+' ['+x.ev.ask.opts.map(o=>o.id)+']').join(' ; ')); }
+}
+</script>
+<script>
+const $=s=>document.querySelector(s);
+const TEXCOL={'#000001':'var(--blue)','#000002':'var(--yellow)','#000003':'var(--teal)','#000004':'var(--red)'};
+function renderTex(){
+  document.querySelectorAll('.tex').forEach(el=>{
+    const tex=el.dataset.src||el.textContent; el.dataset.src=tex;
+    if(window.katex){ try{ katex.render(tex,el,{output:'mathml',colorIsTextColor:true,displayMode:el.classList.contains('display'),throwOnError:false});
+      el.querySelectorAll('[mathcolor]').forEach(n=>{const c=TEXCOL[n.getAttribute('mathcolor').toLowerCase()]; if(c){n.removeAttribute('mathcolor'); n.style.color=c;}}); return; }catch(e){} }
+    el.textContent=tex;
+  });
+}
+$('#openAll').addEventListener('click',()=>document.querySelectorAll('details.more').forEach(d=>d.open=true));
+$('#closeAll').addEventListener('click',()=>document.querySelectorAll('details.more').forEach(d=>d.open=false));
+
+const PRESETS=[{name:'默认 K=10',src:PRESET_SRC[0]},{name:'无 padding',src:PRESET_SRC[1]},{name:'携带指针',src:PRESET_SRC[2]},{name:'初值 = C',src:PRESET_SRC[3]}];
+const QTITLE={count:'循环一共迭代几次？',oob:'这次加载的两个 tile，哪部分在张量外？',val:'',adv:'continue 之前的 offset：两个指针 tile 每格各前进多少（以元素计）？'};
+let T,k=0,score={ok:0,n:0},flash=null;
+const presetBox=$('#presets');
+PRESETS.forEach((p,j)=>{const b=document.createElement('button');b.className='chip';b.textContent=p.name;b.dataset.p=j;b.addEventListener('click',()=>load(p.src));presetBox.append(b)});
+document.querySelectorAll('[data-load]').forEach(b=>b.addEventListener('click',()=>{load(PRESETS[+b.dataset.load].src);$('#lab').scrollIntoView({behavior:'smooth',block:'start'})}));
+$('#custom').addEventListener('submit',e=>{e.preventDefault();load($('#customInput').value)});
+
+function load(src){
+  let c; try{ c=parseInput(src); }catch(err){ const e=$('#err'); e.textContent=err.message; e.hidden=false; return; }
+  $('#err').hidden=true; T=trace(c); $('#customInput').value=cfgText(c);
+  k=0; score={ok:0,n:0}; flash=null;
+  presetBox.querySelectorAll('.chip').forEach(b=>b.setAttribute('aria-pressed',String(cfgText(parseInput(PRESETS[+b.dataset.p].src))===cfgText(c))));
+  render();
+}
+const last=()=>T.states.length-1;
+const askOf=s=>s&&s.ev&&s.ev.ask;
+const predicting=()=>$('#predict').checked&&k<last()&&!!askOf(T.states[k]);
+const esc=s=>String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+const fmt=v=>v===null?'?':String(v);
+
+function listing(s){
+  const c=T.cfg, M=c.M,N=c.N,tk=c.tk, L=[];
+  const add=(t,tags=[])=>L.push({t,tags});
+  if(c.ptr){
+    add('// 示意：按 Programming Model 3.2.4 缩小改写');
+    add(`%a_k_advance = constant <i32: ${s.advShown?T.adv.a:'…'}> : tile<${M}x${tk}xi32>`,['adv']);
+    add(`%b_k_advance = constant <i32: ${s.advShown?T.adv.b:'…'}> : tile<${tk}x${N}xi32>`,['adv']);
+    add('%range_start = constant <i32: 0> : tile<i32>');
+    add(`%range_end = constant <i32: ${s.kLen===null?'…':s.kLen}> : tile<i32>`,['shape']);
+    add('%range_step = constant <i32: 1> : tile<i32>');
+    add('// %a_ptr0、%b_ptr0：指向 A、B 第 0 个 K tile 的指针 tile（构造从略）');
+    add(c.initC?'%acc0, %t0 = load_ptr_tko weak %c_tile_ptr : ...':`%acc0 = constant <f32: 0.0> : tile<${M}x${N}xf32>`,['enter']);
+    add('%C_tile, %a_ptr_final, %b_ptr_final = for %k in (%range_start to %range_end, step %range_step) : tile<i32>',['enter']);
+    add('    iter_values(%acc_prev = %acc0, %a_tile_ptr_prev = %a_ptr0, %b_tile_ptr_prev = %b_ptr0)',['enter']);
+    add(`    -> (tile<${M}x${N}xf32>, tile<${M}x${tk}xptr<f32>>, tile<${tk}x${N}xptr<f32>>) {`,['enter']);
+    add(`  %A_tile, %token_a = load_ptr_tko weak %a_tile_ptr_prev : tile<${M}x${tk}xptr<f32>> -> tile<${M}x${tk}xf32>, token`,['load']);
+    add(`  %B_tile, %token_b = load_ptr_tko weak %b_tile_ptr_prev : tile<${tk}x${N}xptr<f32>> -> tile<${tk}x${N}xf32>, token`,['load']);
+    add(`  %C_tile_acc = mmaf %A_tile, %B_tile, %acc_prev : tile<${M}x${tk}xf32>, tile<${tk}x${N}xf32>, tile<${M}x${N}xf32>`,['mma']);
+    add('  %a_tile_ptr_next = offset %a_tile_ptr_prev, %a_k_advance : ...',['cont']);
+    add('  %b_tile_ptr_next = offset %b_tile_ptr_prev, %b_k_advance : ...',['cont']);
+    add('  continue %C_tile_acc, %a_tile_ptr_next, %b_tile_ptr_next : ...',['cont']);
+    add('}');
+    add('store_ptr_tko weak ...   // 把 %C_tile 写回 C（操作数从略）',['store']);
+  } else {
+    const pad=c.pad?'padding_value = zero, ':'';
+    add('// 示意：按 Programming Model 3.4.2 缩小改写（行主序、f32、不用 dim_map）');
+    add('%bx, %by, %bz = get_tile_block_id : tile<i32>');
+    add(`%A_pv = make_partition_view %A_tv : partition_view<tile=(${M}x${tk}), ${pad}tensor_view<${M}x${c.K}xf32, strides=[${c.K},1]>>`);
+    add(`%B_pv = make_partition_view %B_tv : partition_view<tile=(${tk}x${N}), ${pad}tensor_view<${c.K}x${N}xf32, strides=[${N},1]>>`);
+    add(`%C_pv = make_partition_view %C_tv : partition_view<tile=(${M}x${N}), tensor_view<${M}x${N}xf32, strides=[${N},1]>>`);
+    add(`%mk_len:2 = get_index_space_shape %A_pv : ...   // = ${s.kLen===null?'(…, …)':`(1, ${s.kLen})`}`,['shape']);
+    add('%i0 = constant <i32: 0> : tile<i32>');
+    add('%i1 = constant <i32: 1> : tile<i32>');
+    add(c.initC?'%acc0, %t0 = load_view_tko weak %C_pv[%bx, %by] : ...':`%acc0 = constant <f32: 0.0> : tile<${M}x${N}xf32>`,['enter']);
+    add('%result = for %k in (%i0 to %mk_len#1, step %i1) : tile<i32>',['enter']);
+    add(`    iter_values(%acc_prev = %acc0) -> (tile<${M}x${N}xf32>) {`,['enter']);
+    add('  %A_frag, %t1 = load_view_tko weak %A_pv[%bx, %k] : ...',['load']);
+    add('  %B_frag, %t2 = load_view_tko weak %B_pv[%k, %by] : ...',['load']);
+    add(`  %acc = mmaf %A_frag, %B_frag, %acc_prev : tile<${M}x${tk}xf32>, tile<${tk}x${N}xf32>, tile<${M}x${N}xf32>`,['mma']);
+    add(`  continue %acc : tile<${M}x${N}xf32>`,['cont']);
+    add('}');
+    add('%t3 = store_view_tko weak %result, %C_pv[%bx, %by] : ...',['store']);
+  }
+  const op=s.ev&&s.ev.op;
+  return L.map(l=>{ let h=esc(l.t);
+    h=h.replace(/(\/\/.*)$/,'<span class="cm">$1</span>');
+    h=h.replace(/(%acc_prev|%acc0|%a_tile_ptr_prev|%b_tile_ptr_prev|%a_ptr0|%b_ptr0|iter_values)/g,'<span class="cv">$1</span>');
+    h=h.replace(/(%k)\b/g,'<span class="iv">$1</span>');
+    const cur=op&&(l.tags.includes(op)||(op==='cont'&&l.tags.includes('adv')&&T.cfg.ptr&&s.ev.ask));
+    return `<div class="ln${cur?' cur':''}">${h}</div>`; }).join('');
+}
+
+function miniGrid(X,cls=''){ if(!X) return '<span class="emp">—</span>';
+  return `<span class="mini ${cls}" style="grid-template-columns:repeat(${X[0].length},auto)">`+X.flat().map(v=>`<span${v===null?' class="u"':''}>${fmt(v)}</span>`).join('')+'</span>'; }
+
+function matrixA(s,hl){ // A: M rows x shownCols columns; header row of column indices
+  const c=T.cfg, cols=s.shownCols, t=s.loaded, cells=[];
+  cells.push(...Array.from({length:cols},(_,kk)=>`<span class="cl hd">${kk}</span>`));
+  for(let i=0;i<c.M;i++) for(let kk=0;kk<cols;kk++){
+    let cl='cl', v;
+    const inT=t!==null&&kk>=t*c.tk&&kk<(t+1)*c.tk;
+    if(kk<c.K) v=T.A[i][kk]; else { v=c.pad?0:null; cl+=c.pad?' pad':' unspec'; }
+    if(inT) cl+=' tile';
+    if(hl&&inT&&hl[0]===i) cl+=' hl';
+    cells.push(`<span class="${cl}">${fmt(v)}</span>`);
+  }
+  return `<div><p class="mlab">A · ${c.M}×${c.K}${t!==null&&!c.ptr?` · 本次 A_pv[0, ${t}]`:''}</p><div class="mx" style="grid-template-columns:repeat(${cols},26px)">${cells.join('')}</div></div>`;
+}
+function matrixB(s,hl){
+  const c=T.cfg, rows=s.shownCols, t=s.loaded, cells=[];
+  cells.push('<span class="cl hd"></span>',...Array.from({length:c.N},()=>'<span class="cl hd"></span>'));
+  for(let kk=0;kk<rows;kk++){ cells.push(`<span class="cl hd">${kk}</span>`);
+    for(let j=0;j<c.N;j++){
+      let cl='cl', v; const inT=t!==null&&kk>=t*c.tk&&kk<(t+1)*c.tk;
+      if(kk<c.K) v=T.B[kk][j]; else { v=c.pad?0:null; cl+=c.pad?' pad':' unspec'; }
+      if(inT) cl+=' tile';
+      if(hl&&inT&&hl[1]===j) cl+=' hl';
+      cells.push(`<span class="${cl}">${fmt(v)}</span>`);
+    } }
+  return `<div><p class="mlab">B · ${c.K}×${c.N}${t!==null&&!c.ptr?` · 本次 B_pv[${t}, 0]`:''}</p><div class="mx" style="grid-template-columns:repeat(${c.N+1},26px)">${cells.join('')}</div></div>`;
+}
+function accGrid(X,label,opt={}){
+  const c=T.cfg;
+  const cells=X?X.flatMap((row,i)=>row.map((v,j)=>{ let cl='cl car'; if(v===null) cl='cl unspec'; if(opt.ask&&opt.ask[0]===i&&opt.ask[1]===j) cl+=' ask'; if(opt.prev&&opt.prev[i][j]!==v) cl+=' chg';
+      const show=opt.hideAt&&opt.hideAt[0]===i&&opt.hideAt[1]===j?'':fmt(v); return `<span class="${cl}">${show}</span>`; }))
+    :Array.from({length:c.M*c.N},()=>'<span class="cl"><span class="emp">·</span></span>');
+  return `<div><p class="mlab">${label}</p><div class="mx" style="grid-template-columns:repeat(${c.N},26px)">${cells.join('')}</div></div>`;
+}
+
+function explain(prev,s){ // what the transition prev -> s did
+  const c=T.cfg, ev=prev.ev;
+  if(ev.op==='shape') return c.ptr?`<code>%range_end</code> 是常量 K/t<sub>k</sub> = ${c.K}/${c.tk} = <b>${s.kLen}</b>：循环跑 ${s.kLen} 次。`
+    :`<code>get_index_space_shape %A_pv</code> = (⌈${c.M}/${c.M}⌉, ⌈${c.K}/${c.tk}⌉) = (1, <b>${s.kLen}</b>)；上界 <code>%mk_len#1</code> = ${s.kLen}。`;
+  if(ev.op==='enter') return `进入循环：首次迭代 <span class="k-blue">%k = lb = 0</span>，携带值取初值 <span class="k-teal">%acc_prev = %acc0</span>${c.initC?'（从 C 读出）':'（全 0）'}${c.ptr?'，指针 tile 取 %a_ptr0、%b_ptr0':''}。`;
+  if(ev.op==='load'){ const t=ev.t, a=t*c.tk, b=(t+1)*c.tk-1;
+    if(c.ptr) return `按指针 tile 逐格读：A 的列 ${a}–${b}，B 的行 ${a}–${b}。`;
+    const oobTxt=b>=c.K?`；其中第 ${c.K}–${b} 列/行在张量外，${c.pad?'读出 padding 0':'<span class="bad">读出未指定值 ?</span>'}`:'，全在张量内';
+    return `<code>A_pv[0, ${t}]</code> 是 A 的列 ${a}–${b}，<code>B_pv[${t}, 0]</code> 是 B 的行 ${a}–${b}${oobTxt}。`; }
+  if(ev.op==='mma'){ let h=`<code>mmaf</code>：<span class="k-teal">%acc</span> = A<sub>${ev.t}</sub>·B<sub>${ev.t}</sub> + <span class="k-teal">%acc_prev</span>，${c.M*c.N} 格同时更新。`;
+    if(ev.cell){ const [i,j]=ev.cell, terms=[]; let unk=false;
+      for(let q=0;q<c.tk;q++){ const a=prev.At[i][q], b=prev.Bt[q][j]; if(a===null||b===null) unk=true; terms.push(`${fmt(a)}·${fmt(b)}`); }
+      h+=`<br><span class="mono">acc[${i}][${j}] = ${fmt(prev.accPrev[i][j])} + (${terms.join(' + ')}) = ${fmt(s.accNew[i][j])}</span>`;
+      if(unk) h+='<br><span class="bad">含未指定因子的项是未指定的，0·? 也一样（? 可能是 NaN/∞）。</span>'; }
+    return h; }
+  if(ev.op==='cont'){ const nk=ev.t+1;
+    let h=`<code>continue</code> 把 <span class="k-teal">%acc</span> 交给下一次迭代${c.ptr?`，指针 tile 每格 +${T.adv.a}、+${T.adv.b}`:''}；<span class="k-blue">%k = ${nk}</span>。`;
+    h+=nk<s.kLen?` ${nk} &lt; ${s.kLen}，继续。`:` ${nk} ≥ ${s.kLen}，循环结束：结果 = 最后一次交出的携带值。`;
+    return h; }
+  if(ev.op==='store') return c.ptr?'把 <code>%C_tile</code> 写回 C。':'<code>store_view_tko</code> 把 <code>%result</code> 写进 <code>C_pv[0, 0]</code>。';
+  return '';
+}
+function nextText(s){
+  const ev=s.ev, c=T.cfg;
+  return ({shape:c.ptr?'确定循环上界 %range_end':'求 A 的下标空间形状',enter:'进入 for',load:`第 ${ev.t+1} 次迭代：加载 A、B 的第 ${ev.t} 个 K tile`,mma:'mmaf 乘加',cont:'continue',store:'循环已结束，写回 C'})[ev.op];
+}
+
+function render(){
+  const s=T.states[k], c=T.cfg, prev=k>0?T.states[k-1]:null, pred=predicting(), ask=askOf(s);
+  $('#lab').classList.toggle('predicting',pred);
+  $('#listing').innerHTML=listing(s);
+  // side pane
+  let h='<div class="sec"><h3>iter_values · 携带值</h3><div class="kv">';
+  h+=`<span class="n ivn">%k</span><span>${s.iv===null?'<span class="emp">—</span>':`<span class="k-blue">${s.iv}</span>${s.kLen!==null?` <span class="emp">（上界 ${s.kLen}${s.iv>=s.kLen?'，已结束':''}）</span>`:''}`}</span>`;
+  h+=`<span class="n">%acc_prev</span><span>${miniGrid(s.phase==='iter'?s.accPrev:null,'car')}</span>`;
+  if(c.ptr){ h+=`<span class="n">%a_tile_ptr</span><span>${s.aptr?'A + '+miniGrid(s.aptr,'car'):'<span class="emp">—</span>'}</span>`;
+    h+=`<span class="n">%b_tile_ptr</span><span>${s.bptr?'B + '+miniGrid(s.bptr,'car'):'<span class="emp">—</span>'}</span>`; }
+  if(s.result) h+=`<span class="n">${c.ptr?'%C_tile':'%result'}</span><span>${miniGrid(s.result)}</span>`;
+  h+='</div></div>';
+  if(flash){ const a=flash.ask;
+    h+=`<div class="sec"><h3>${flash.ok?'<span class="good">✓ 对了</span>':'<span class="bad">✗ 绿框才是答案</span>'}</h3><div class="choices">`+a.opts.map(o=>{ let cl='choice'; if(o.id===a.ans) cl+=' good'; else if(o.id===flash.guess) cl+=' bad'; return `<button type="button" class="${cl}" tabindex="-1">${esc(o.label)}</button>`; }).join('')+'</div></div>';
+  }
+  if(s.done){
+    const truth=oracleMatmul(T.A,T.B,c.initC?T.C:null), same=JSON.stringify(truth)===JSON.stringify(s.Cout), anyU=s.Cout.flat().some(v=>v===null);
+    h+=`<div class="sec"><h3>写回的 C 与朴素三重循环</h3>${anyU?'<span class="bad">C 里有未指定的格：结果不可信。</span>':same?`<span class="good">逐格相等</span>：C = ${c.initC?'C<sub>0</sub> + ':''}A·B。`:'<span class="bad">不相等</span>'}</div>`;
+  } else if(pred){
+    const title=ask.kind==='val'?`mmaf 之后，累加器的 [${ask.cell[0]}][${ask.cell[1]}] 格（虚线框）是多少？`:QTITLE[ask.kind];
+    h+=`<div class="sec"><h3>先预测</h3><p style="margin:0 0 6px">${title}</p><div class="choices">`+ask.opts.map(o=>`<button type="button" class="choice live" data-g="${esc(o.id)}">${esc(o.label)}</button>`).join('')+'</div></div>';
+  } else h+=`<div class="sec"><h3>下一步</h3>${nextText(s)}</div>`;
+  if(prev) h+=`<div class="sec"><h3>刚才</h3><span class="why" style="color:var(--ink)">${explain(prev,s)}</span></div>`;
+  $('#side').innerHTML=h;
+  // matrices
+  const hl=s.ev&&s.ev.op==='mma'&&s.ev.cell?s.ev.cell:(prev&&prev.ev.op==='mma'&&prev.ev.cell&&!s.done?prev.ev.cell:null);
+  let g='<div></div>'+matrixB(s,s.loaded!==null?hl:null)+matrixA(s,s.loaded!==null?hl:null)+'<div class="accrow">';
+  if(s.phase==='pre') g+=accGrid(null,'%acc_prev（尚未进入循环）');
+  else if(s.phase==='iter'){
+    g+=accGrid(s.accPrev,'%acc_prev',{ask:pred&&ask.kind==='val'?ask.cell:null});
+    if(s.accNew) g+=accGrid(s.accNew,'→ %acc = mmaf(…)',{prev:s.accPrev,ask:hl});
+    else if(s.ev.op==='mma') g+=accGrid(s.accPrev.map(r=>r.map(()=>'')),'→ %acc = mmaf(…)',{ask:hl});
+  } else {
+    g+=accGrid(s.result,c.ptr?'%C_tile（结果）':'%result（结果）');
+    if(s.done) g+=accGrid(oracleMatmul(T.A,T.B,c.initC?T.C:null),'朴素三重循环'+(c.initC?'（C + AB）':'（AB）'));
+  }
+  g+='</div>';
+  $('#gemm').innerHTML=g;
+  // controls
+  $('#bBack').disabled=k===0; $('#bNext').disabled=k>=last(); $('#bEnd').disabled=k>=last();
+  $('#bNext').textContent=pred?'直接看答案 →':'下一步 →';
+  const st=$('#status'), where=T.states[k].kLen===null?`第 ${k} 步`:`第 ${k}/${last()} 步`;
+  if(flash) st.innerHTML=(flash.ok?'<span class="good">✓ 对了</span>':'<span class="bad">✗ 预测错了</span>')+` · ${where}`;
+  else st.textContent=s.done?`${where} · 结束`:where;
+  $('#score').textContent=score.n?`预测 ${score.ok}/${score.n}`:'';
+}
+$('#side').addEventListener('click',e=>{ const b=e.target.closest('[data-g]'); if(!b||!predicting()) return;
+  const ask=askOf(T.states[k]), ok=b.dataset.g===ask.ans; score.n++; if(ok) score.ok++;
+  flash={ask,guess:b.dataset.g,ok}; k++; render(); });
+function step(d){ flash=null; k=Math.max(0,Math.min(last(),k+d)); render(); }
+$('#bNext').addEventListener('click',()=>step(1));
+$('#bBack').addEventListener('click',()=>step(-1));
+$('#bReset').addEventListener('click',()=>{k=0;flash=null;score={ok:0,n:0};render()});
+$('#bEnd').addEventListener('click',()=>{flash=null;k=last();render()});
+$('#predict').addEventListener('change',()=>{flash=null;render()});
+document.addEventListener('keydown',e=>{ if(e.target.closest('input,textarea'))return; if(e.key==='ArrowRight')step(1); if(e.key==='ArrowLeft')step(-1); });
+renderTex();
+load(PRESETS[0].src);
+</script>

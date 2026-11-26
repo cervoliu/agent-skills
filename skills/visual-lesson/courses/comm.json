@@ -1,0 +1,398 @@
+{
+  "course": "comm",
+  "title": "分布式通信课程",
+  "dir": "comm",
+  "map": {
+    "file": "index.html",
+    "url": "https://claude.ai/artifact/B9k9pchXJe79NvPswMgE77"
+  },
+  "lessons": [
+    {
+      "id": "topo-paths",
+      "file": "topo-paths.html",
+      "title": "拓扑图与路径分类",
+      "prereqs": [],
+      "url": "https://claude.ai/artifact/MgjwDZN9ZCcxMoWU1c9191",
+      "status": "done",
+      "design": {
+        "mechanism": "NCCL 初始化时把一台机器建成拓扑图：节点是 GPU（挂在 DEV 设备节点下）、PCIe 交换、CPU（NUMA 域，PCIe 树的根）、NIC/NET、NVSwitch，链路带类型（NVL/PCI/SYS/NET…）和带宽。ncclTopoComputePaths 以每个 CPU、DEV、GPU、NET 等为起点各做一次 BFS（graph/paths.cc 的 ncclTopoSetPaths），结果存在每个节点上（该节点到起点的路径）。三条规则：路径带宽 = 沿途链路带宽的最小值；路径类型 = 沿途细分后最差的一段（两端都是 PCIe 交换为 PXB，一端是 CPU 为 PHB，经 1 跳 NVL 的中间 GPU 为 NVB，其余取链路类型）；候选路径按（类型、带宽更大、跳数更少）的字典序比现有路径更好才覆盖，起点以外的 GPU 只能作为第一跳中间 GPU 沿 NVLink 中转。完整的路径等级还有 C2C、P2C、PXN；PXN 是 BFS 之后的改写（addInterStep）。路径类型再与阈值比较（NCCL_P2P_LEVEL 默认 PXB；NCCL_NET_GDR_LEVEL 默认 PXB，NCCL_NET_GDR_C2C 打开时为 P2C），决定能否走 P2P、能否用 GPUDirect RDMA。",
+        "state": "一台非对称的 8 GPU 机器拓扑图（2 个 CPU、4 个 PCIe 交换、4 个 NIC、部分 NVLink；模型把 GPU 与 DEV、NIC 与 NET 各合成一个节点），BFS 当前层与已加入下一层的节点、正在扩展的节点 u 与链路，以及路径表：每个 GPU/NIC 到起点的 (类型, 带宽, 跳数) 和是否过 P2P 或 GDR 阈值。",
+        "prediction": "载入后先估总数：BFS（及 PXN 改写）做完后，有几块 GPU 到起点的路径不超过阈值 PXB（P2P 或 GDR）。然后逐步预测：每扩展一条链路 u→v，学习者判断 v 的路径会变成什么类型（NVL/NVB/PIX/PXB/PHB/SYS），或者不更新（GPU 不能中转 / 不比已有路径好），类型对了再选带宽；必须按“带宽取 min、类型取细分后最差段、先比类型再比带宽再比跳数、只有 1 跳的 GPU 能沿 NVLink 中转”推出来。输入与前面某步完全相同的步骤自动播放；跨过 CPU 间 SYS 链路之后的一串步骤合并成一个问题（哪些节点最后不是 SYS · 带宽）；PXN 预设预测哪些 GPU 被改写。答案显示过的步骤可以再答，但不计分。",
+        "default_example": "源为 GPU0：它和 NIC0 在同一 PCIe 交换下（PIX），到 NIC2 要跨 CPU（SYS）；GPU0 与 GPU1 有 NVLink，与 GPU5 无直连只能经 GPU1 中转（NVB）或走 PCIe/CPU。同一张图里 NVL、NVB、PIX、PXB、PHB、SYS 都会出现。",
+        "experiments": [
+          "GPU→NIC：从 NIC2 出发（GDR 用的是以网口为起点的 BFS），同交换的 PIX、经 CPU1 的 PHB、跨 CPU 的 SYS，以及网口起点时 GPU 不能中转；对比 GPUDirect RDMA 的默认阈值 PXB（无 C2C 时 P2C 等价于 PXB）",
+          "两层 PCIe 交换下的 PXB：从 NIC1 出发，SW1–SW0 的 x8 链路是瓶颈，min 把 12 GB/s 带到所有下游节点，而类型只看经过的设备",
+          "NVB，类型先于带宽：从 GPU6 出发，经中间 GPU4 的 NVB · 20 顶掉已有的 PIX · 24，按 NCCL 的比较顺序类型优先，即使带宽更低",
+          "PXN：BFS 之后的改写，GPU 借 NVLink 把数据交给网口的本地 GPU，路径类型记为 PXN，带宽取两段的较小值（NIC1 预设里 GPU0、GPU5 被改写）"
+        ],
+        "deep_nodes": [
+          "拓扑从哪里来：/sys 的 PCI 树、NVML 的 NVLink 信息、XML 导出（NCCL_TOPO_DUMP_FILE）",
+          "为什么带宽取 min、类型取最差：一条路径的瓶颈与最弱环节",
+          "BFS 的更新条件：何时用新路径覆盖旧路径（跳数与带宽）",
+          "路径类型阈值：NCCL_P2P_LEVEL、NCCL_NET_GDR_LEVEL 的取值与默认",
+          "初始化的前一步：bootstrap（ncclUniqueId、allgather peerInfo）只作概述"
+        ],
+        "doc_checks": [
+          "nccl/src/graph/paths.cc ncclTopoSetPaths 的 BFS 与路径类型细分规则",
+          "nccl/src/include/graph.h PATH_* 定义与数值顺序",
+          "nccl/src/graph/topo.h 链路带宽常量（PCI_BW、SM90_NVLINK_BW、QPI 等）",
+          "NCCL 环境变量文档：NCCL_P2P_LEVEL、NCCL_NET_GDR_LEVEL、NCCL_TOPO_DUMP_FILE"
+        ],
+        "oracle": "对小图穷举所有简单路径，按 NCCL 的比较顺序（类型更好优先，其次带宽更大，再次跳数更少）选出每个目标的路径，独立计算 bw = min、type = 规则细分；与 BFS 逐步结果完全一致。"
+      },
+      "blurb": "BFS 给每对设备算出路径带宽（取最小）和路径类型（取最差），后者决定能否 P2P 与 GPUDirect RDMA"
+    },
+    {
+      "id": "channel-search",
+      "file": "channel-search.html",
+      "title": "通道搜索：在带宽预算里找环",
+      "prereqs": [
+        "topo-paths"
+      ],
+      "url": "https://claude.ai/artifact/V4cRLhP7cB6uHxNgEuQ1YD",
+      "status": "done",
+      "design": {
+        "mechanism": "ncclTopoCompute 为 ring 算法搜索通道：从不超过最大路径带宽 maxBw 的最高速度档开始，用跨通道的联合 DFS 一条接一条地构造 GPU 环；每走一条边就从这条路径经过的每条有向链路（每个方向单独记账）的剩余带宽里扣掉当前速度，扣不下就试下一个候选或回溯，必要时重开上一条环。一档搜完记下最多通道数 k，按 k×s 保留最好结果：k×s 达到 totalBw 就结束，否则在还没有解或下一档与最好速度之比 > 0.49 时降一档重试。结果是 (速度, 通道数, 每个通道的 GPU 顺序)。本课用简化模型（单节点、只用直连 NVLink、每条环从 GPU 0 出发），页面明确标出是模型。",
+        "state": "GPU 拓扑图（线宽 = NVLink 条数），正在构建的部分环（黄）与刚闭合的环；有向链路的剩余带宽矩阵；速度档阶梯及已搜各档的 k；每块 GPU 的候选顺序；本档已闭合的通道、最好结果 k×s、本档调用次数 / 预算、totalBw 与 maxBw。",
+        "prediction": "每档开始先问这一档最终放得下几条环；档内在几个采样点问下一条闭合的环是哪条（依次点 GPU 拼出整条环，或选“与上一条相同”“放不下：重开上一条环”“放不下：本档搜完”“预算用完”），采样点之间自动播放 DFS；一档搜完问降档还是结束。某一档可改为逐环预测，实验三默认逐环。",
+        "default_example": "8 GPU DGX-1V 式 hybrid cube-mesh（每卡 6 条 NVLink：两个邻居各 2 条、两个各 1 条），从 40 档开始：40 档 2 条环（80），30 档仍是 2 条（60，不更新最好结果），因 20/40 = 0.5 > 0.49 再降到 20 档，6 条环 × 20 = 120 = totalBw 结束；能看到回溯重开上一条环、同两条环按相反次序被重复搜到、每条有向链路的剩余带宽最终扣到 0。",
+        "experiments": [
+          "三链环（4 卡，每对 3 条 NVLink，c = 60）：40 档每个方向 1 条、共 2 条（80），降到 30 档每个方向 2 条、共 4 条 = 120 = totalBw；容量不是速度整数倍时，降档多开通道能收回余数",
+          "单链环（4 卡，每对 1 条 NVLink）：20 档放下 2 条，正反方向各一条；每个方向独立记账，单条 NVLink 能同时承载两条通道",
+          "K3,3（6 卡完全二部图，全单链）逐环预测：第二条环在 GPU 2 走进死路，回溯两步后从 GPU 1 改走 1→5，闭合 0 4 1 5 2 3；回溯也在一条环内部纠正贪心的选择",
+          "NVSwitch 星形（8 卡各 12 条 NVLink 连交换机）：候选只看相邻编号，40 档 6 条相同的环 = 240 = totalBw，没有回溯也不降档；k = ⌊上行容量 / s⌋"
+        ],
+        "deep_nodes": [
+          "速度表：search.cc 里按架构区分的 speedArray（Intra/Inter，sm90 等）",
+          "为什么要多个通道：每个通道由不同的 CUDA block 驱动，并发占满链路",
+          "搜索超时与 NCCL_GRAPH_DUMP_FILE / NCCL_GRAPH_FILE",
+          "双二叉树：每个 rank 在一棵树里是叶子、在另一棵里是内部节点（与 GPU 课程 Ring AllReduce 课的代价模型对照）"
+        ],
+        "doc_checks": [
+          "nccl/src/graph/search.cc：speedArray 数值、降速循环、ncclTopoSearchRec 的回溯",
+          "nccl/src/graph/trees.cc：双二叉树构造",
+          "NCCL 文档：NCCL_ALGO、NCCL_MIN_NCHANNELS/NCCL_MAX_NCHANNELS"
+        ],
+        "oracle": "独立地对小图枚举所有 GPU 环（排列），给定速度检查可同时容纳的最大环数（带宽约束下的穷举）；搜索找到的每条环都满足链路剩余带宽 ≥ 0，且在搜索宣布成功的档位穷举也可行、在宣布失败的档位穷举确认确实放不下所需通道数（按模型定义）。"
+      },
+      "blurb": "从最高速度档开始 DFS 找 GPU 环，每条边扣链路带宽，放不下就回溯或降档"
+    },
+    {
+      "id": "conn-fifo",
+      "file": "conn-fifo.html",
+      "title": "连接 FIFO：step 计数与 8 槽信用",
+      "prereqs": [],
+      "url": "https://claude.ai/artifact/AGnnpWYjxSMwKS2G2BdPgo",
+      "status": "done",
+      "design": {
+        "mechanism": "NCCL kernel 里每条 send→recv 连接是一个 NCCL_STEPS = 8 槽的环形缓冲。两端各持一个单调递增的 step 计数：发送方写完一个 slice 后先 fence 再把 step 写到接收方可见的 tail；接收方读完后把 step 写回发送方可见的 head。发送方能写第 step 槽的条件是 head + 8 ≥ step + StepPerSlice，接收方能读的条件是 tail ≥ step + StepPerSlice（prims_simple.h 的 waitPeer）。槽号 = step mod 8。",
+        "state": "一条连接（或环上三个 rank 级联的两条连接）：8 个槽（显示其中 step 号/空），发送方 step、接收方 step、head、tail 的值，每一方此刻是否阻塞。",
+        "prediction": "给定一个交错的尝试序列（发送方尝试写/接收方尝试读），学习者预测下一次尝试的结果：写入第几号槽、读出第几号槽，或阻塞（满/空）。必须用 head + 8 ≥ step + StepPerSlice 与 tail ≥ step + StepPerSlice 推出。",
+        "default_example": "StepPerSlice = 2（AllReduce 的 SLICESTEPS = NCCL_STEPS/4）：一个 slice 占 2 槽，最多 4 个 slice 在途；发送方先连续尝试 6 次（第 5、6 次阻塞），接收方读走 1 个 slice 后发送方恰好能再写 1 个。",
+        "experiments": [
+          "StepPerSlice = 1：发送方领先 8 槽后阻塞，在途数 = step_s − head ∈ [0, 8]",
+          "StepPerSlice = 4：每次占 4 槽，在途 slice ≤ 2",
+          "三 rank 级联（环上的流水线）：中间 rank 既是接收方又是发送方，下游满时阻塞会向上游传播",
+          "去掉 fence 的反例（S = 4）：tail 先于数据可见时接收方读到旧 slice"
+        ],
+        "deep_nodes": [
+          "为什么用单调计数而不是取模后的 head/tail：空与满可区分，没有 ABA",
+          "fence_acq_rel_sys + st_relaxed_sys_global：postPeer 的发布顺序",
+          "槽大小：NCCL_BUFFSIZE 默认值与每槽 = buffSize / NCCL_STEPS",
+          "chunk 与 slice：ALLREDUCE_CHUNKSTEPS = NCCL_STEPS/2，SLICESTEPS = NCCL_STEPS/4",
+          "connFifo 的 size/offset 字段：给 proxy 和网络传输用（见“Proxy 线程与网络插件”）"
+        ],
+        "doc_checks": [
+          "nccl/src/include/device.h：NCCL_STEPS = 8",
+          "nccl/src/device/prims_simple.h：waitPeer 条件与 postPeer 的 fence/store",
+          "nccl/src/include/coll_sizes.h：ALLREDUCE_SLICESTEPS / CHUNKSTEPS",
+          "NCCL 文档：NCCL_BUFFSIZE 默认值"
+        ],
+        "oracle": "独立的显式队列模型：容量 8 的 FIFO 用元素列表表示（不用计数器），对预设与随机交错逐步比对：每次写/读/阻塞判定与计数器模型一致，读出顺序等于写入顺序，任何槽都不会在被读之前被覆盖。"
+      },
+      "blurb": "两个单调计数 head/tail 加 8 个槽，就是 NCCL kernel 之间全部的流控"
+    },
+    {
+      "id": "ll-protocols",
+      "file": "ll-protocols.html",
+      "title": "Simple、LL 与 LL128：数据到了没有",
+      "prereqs": [
+        "conn-fifo"
+      ],
+      "url": "https://claude.ai/artifact/DJEFmaAB4qKLs3hioToijc",
+      "status": "done",
+      "design": {
+        "mechanism": "三种协议用不同方式让接收方判定“数据已到”。Simple：写完整个 slice，fence，再写 tail 计数（每个 slice 一次同步，线上几乎全是数据）。LL：每 16 字节一行 {data1, flag1, data2, flag2}，用一条 16 字节存储写出，但只假设 8 字节写是原子的，所以每个 8 字节自带一个 flag；flag = step + 1；接收方轮询到两个 flag 都等于 step + 1 就能用这一行的 8 字节数据，不需要 fence，但一半带宽给了 flag。LL128：以 128 字节为一行（一个 warp 里 8 个 lane 各写 16 字节），120 字节数据 + 8 字节 flag（flag = step + 1），依赖这 128 字节在对端整体可见、不被撕开，效率 120/128；真实 kernel 以 warp 为单位一次写 16 行（2 KiB）。",
+        "state": "接收端缓冲按 8 字节字分格（data / flag 着色），互连上以某种顺序到达的写入单元（模型：每个原子写单元整体到达，单元之间可乱序），接收方当前已判定可用的数据字节。",
+        "prediction": "每一段先问一个只靠协议规则和模型常数就能算出的聚合问题：Simple 哪一拍之后第一次能用数据（⌈n/128⌉ + fence 2 拍 + tail 1 拍），LL 哪一拍之后全部 n 字节可用（⌈2n/128⌉），LL128 或实验一的三种协议线上一共多少字节；再抽问有信息量的一拍（持续至少 3 拍的 LL 段问第 1 拍：这一拍到达的半行里，接收方累计能用多少字节），其余各拍自动播放，也可以选“逐拍预测”。撕开的 LL128 逐拍问“新判定可用的数据里多少字节是旧数据”（只问判定了新行、而槽里仍缺数据的拍）；布尔 flag 只问第 0 拍能用多少字节。每题答一次计分，跳过或回退后不再计分。",
+        "default_example": "同一段 480 字节消息在三种协议下的乱序到达序列：Simple 1 个 slice + tail；LL 60 行；LL128 4 行。对比可消费时刻与线上总字节。",
+        "experiments": [
+          "线上字节（136 B，三段都只问线上字节）：Simple n + 8，LL 2n，LL128 128·⌈n/120⌉；120/128 只是渐近值，136 B 时 LL128 是数据的 256/136 ≈ 1.88 倍，几乎和 LL 一样",
+          "延迟：Simple 多一次 fence + 计数，小消息 LL 先完成",
+          "LL128 的前提被破坏（128 字节写被撕开）：接收方看到新 flag 却读到部分旧数据",
+          "flag 用 step + 1 而非布尔：缓冲复用时上一圈的旧 flag 不会被误认"
+        ],
+        "deep_nodes": [
+          "ncclLLFifoLine 的布局与源码注释“flags follow data”",
+          "LL 的 flag 回绕与缓冲清理（NCCL_LL_FLAG、NCCL_LL_CLEAN_MASK）",
+          "LL128 在一个 warp 内的布局：哪个线程持 flag",
+          "协议选择：NCCL 的延迟 + 字节/带宽代价模型（概述），NCCL_PROTO",
+          "LL128 只在满足条件的平台默认启用"
+        ],
+        "doc_checks": [
+          "nccl/src/include/nccl_device/impl/ll__types.h 与 ll128__types.h 的常量",
+          "nccl/src/device/prims_ll.h、prims_ll128.h 的读写与轮询",
+          "NCCL 文档：NCCL_PROTO",
+          "LL128 启用条件（nccl/src/graph/tuning.cc 或 enqueue）"
+        ],
+        "oracle": "逐字节模拟：对任意到达顺序，协议判定为可消费的字节必须全部真实到达（安全），全部到达后必然可消费（活性）；穷举小例子的所有到达排列检查两条性质；线上字节数按公式重算。"
+      },
+      "blurb": "接收方靠什么知道数据到了：一个计数、每 8 字节一个 flag、或每 128 字节一个 flag"
+    },
+    {
+      "id": "proxy-net",
+      "file": "proxy-net.html",
+      "title": "Proxy 线程与网络插件",
+      "prereqs": [
+        "conn-fifo"
+      ],
+      "url": "https://claude.ai/artifact/Cxwg83ic86sU9fABuPon8n",
+      "status": "done",
+      "design": {
+        "mechanism": "跨节点时 kernel 不直接驱动网卡：发送 kernel 仍按连接 FIFO 协议写槽并推进 tail；主机上的 proxy 线程轮询这些计数，调用网络插件（ncclNet：isend/irecv/test）把槽发出去，test 完成后推进计数把槽还给 kernel。接收端 proxy 预先为空槽 irecv，完成后（必要时 flush GPUDirect RDMA 写）推进 tail 通知接收 kernel。每个 proxy 子操作维护 posted / transmitted / done 等单调计数（transport/net.cc 的 sendProxyProgress / recvProxyProgress）。",
+        "state": "发送端 8 槽、发送 kernel 的 step（= tail）和它看到的 head；发送 proxy 的 posted / transmitted / done 和每槽的在途请求；网络中在途的消息（socket 时还有接收端 TCP 缓冲）；接收 proxy 的 posted / received / transmitted / done、每槽的 irecv 与 flush 请求；接收端 8 槽（含尚未落进显存的写入）、接收 kernel 的 step（= head）和它看到的 tail。",
+        "prediction": "每个事件之前预测它的结果：发送 / 接收 kernel 是写入（读出）、阻塞还是已全部完成（有 lag 时还要判断读出的是不是旧数据）；proxy 这次 progress 调用落在哪个阶段（发送端 post / isend / test 完成，接收端 irecv / test 收到 / 推进 tail / 回收），或者空转并说明在等谁（GPU、对端 irecv、网络、flush）。同一角色连续 4 次以上时先问“这一串里哪一个第一次空转（写不进去 / 读不出来）”。必须比较计数才能判断。",
+        "default_example": "两个节点各一块 GPU，S=2，发 6 个 slice（N = 12 个 step，超过 8 个槽）；发送 kernel 快、网络慢：kernel 被 8 槽信用挡住，proxy 的请求在网络里排队，发送 proxy 还会因为接收端没挂 irecv 而空转。",
+        "experiments": [
+          "接收 kernel 慢：信用要依次穿过接收 proxy、网络和发送 proxy 才回到发送 kernel；两个 kernel 之间最多相差 16 个 step（两端各 8 个槽）",
+          "接收端 flush：GPUDirect RDMA 写入显存滞后时，有 flush 的预设等数据落地才推进 tail，去掉 flush 的预设让接收 kernel 读到上一圈的旧数据",
+          "插件边界：ncclNet 函数表（isend / irecv / test / iflush 等）让 IB、socket、第三方网络互换；开头相同的两个预设里，socket 的 isend 不等对端，IB 的 isend 要等对端挂好 irecv",
+          "对比 GPU 直接发起网络（IBGDA、NCCL 的 GIN 设备 API）的粗略模型：同样 6 个 slice 不经 proxy、事件少得多，但 8 槽信用依旧挡住发送 kernel"
+        ],
+        "deep_nodes": [
+          "为什么传统路径里 GPU 不直接驱动网卡：verbs 在主机侧，门铃是 MMIO（“高性能网络与互联”课程讲 RDMA 原理）",
+          "posted/transmitted/done 各自对应的条件与不变式",
+          "PXN：经 NVLink 把数据交给邻近 NIC 所在 GPU 的 proxy",
+          "proxy 与 kernel 之间共享的计数放在主机内存还是显存"
+        ],
+        "doc_checks": [
+          "nccl/src/transport/net.cc：sendProxyProgress / recvProxyProgress 的计数与条件",
+          "NCCL 网络插件头文件中 ncclNet 结构体的函数列表",
+          "GDR flush 的触发条件",
+          "NCCL GIN（GPU-Initiated Networking）设备 API 的存在与版本"
+        ],
+        "oracle": "独立事件模拟：kernel、两个 proxy、网络各自建成带缓冲的队列；随机调度下断言接收 kernel 拿到的 step 顺序等于发出顺序、在途槽数始终 ≤ 8、done ≤ transmitted ≤ posted 且单调。"
+      },
+      "blurb": "kernel 照常写槽，主机线程把槽交给网卡，再把完成的槽还回来"
+    },
+    {
+      "id": "nvls",
+      "file": "nvls.html",
+      "title": "NVLink SHARP：在交换机里归约",
+      "prereqs": [],
+      "url": "https://claude.ai/artifact/CuVpuUnL4uJiNstPp1d4YF",
+      "status": "done",
+      "design": {
+        "mechanism": "NVSwitch 支持 multicast 对象：一个 multicast 地址同时映射到 n 个 GPU 各自的一块物理内存。multimem.ld_reduce 从该地址读，由交换机读取各 GPU 对应位置并归约后返回；multimem.st 写一次，交换机复制到所有 GPU。AllReduce = 每个 GPU 负责 1/n 片：先 ld_reduce 自己那片，再 multimem.st 广播。",
+        "state": "n 个 GPU 与一个 NVSwitch；每个 GPU n 片数据（显示数值；原地时一块缓冲区，被写过的片变色，非原地时输入 x 与先清零的输出 y 分两组）；每个 GPU 一个寄存器 r；每条 GPU↔交换机链路的上行/下行累计计数（单位是片 = S/n 字节，按本课模型），本步的增量用箭头画出；当前指令（哪个 GPU、哪种指令、哪一片）。",
+        "prediction": "每条抽样指令分三步预测：先点一个会被改写的格子（内存片或寄存器）；再选改写范围与新值（只有发起 GPU 还是所有 n 个 GPU，= 还是 +=，取什么值）；最后按本课模型选哪些链路的 ↑/↓ 计数各 +1（五种固定选项）。同类指令连续 3 条及以上时，只逐条预测第一条，其余合成一道汇总题：这一串走完时 GPU 0 的 ↑/↓ 累计多少片；最后一串的汇总题就是整个程序走完时 GPU 0 每个方向一共多少片。",
+        "default_example": "n = 4，每个 GPU 每片是不同的小整数，AllReduce(sum)；先走完 4 个 ld_reduce，再走 4 个 st。",
+        "experiments": [
+          "n = 8 的 ld_reduce + st AllReduce：预测走完时每个 GPU 每方向多少片（n + 1 = 9），与 ring 的 2(n − 1) = 14 比，并给出比值 (n+1)/(2(n−1)) 随 n 的变化",
+          "multimem.red：只用 n² 条 red 把各片推给交换机做非原地 AllReduce（输出先清零），预测每条 red 的扇出和走完时 GPU 0 的 ↑S ↓nS；原地使用时结果错误（44 而不是 14）",
+          "ReduceScatter：ld_reduce 之后只用本地 store 写自己那片，预测哪些片是和、链路 ↑S ↓S/n，对照 AllGather（只有 multimem.st）压另一个方向"
+        ],
+        "deep_nodes": [
+          "CUDA multicast 对象 API：创建、加入设备、绑定内存、映射地址",
+          "内存序：multimem 指令的 .acquire/.release 与归约前后的同步",
+          "SHARP 的来历：IB 交换机上的 Scalable Hierarchical Aggregation and Reduction Protocol",
+          "浮点归约在交换机内完成时的精度与顺序"
+        ],
+        "doc_checks": [
+          "PTX ISA：multimem.ld_reduce / multimem.st / multimem.red 的语义与 sm_90 要求",
+          "CUDA Driver API：cuMulticastCreate / cuMulticastAddDevice / cuMulticastBindMem",
+          "NCCL：NCCL_NVLS_ENABLE 与 NVLS 算法"
+        ],
+        "oracle": "逐元素直接求和得到 AllReduce 结果，必须与 multimem 模拟后每个 GPU 的每一片相同；链路字节计数按公式独立重算并一致。"
+      },
+      "blurb": "一条 ld_reduce 让交换机替你读 n 份并求和，一条 st 让交换机替你写 n 份"
+    },
+    {
+      "id": "hccl-notify",
+      "file": "hccl-notify.html",
+      "title": "HCCL：Thread 与 Notify 编排的任务流",
+      "prereqs": [
+        "conn-fifo"
+      ],
+      "url": "https://claude.ai/artifact/W4n4piEGEZpVL5NULbwhr3",
+      "status": "done",
+      "design": {
+        "mechanism": "HCCL 把一次集合通信展开成若干 Thread（执行上下文；AICPU_TS 引擎下对应一条 NPU Stream）上的任务队列：数据任务（本地拷贝、经 Channel 的 Write）与同步任务（同一 NPU 内 Thread 之间的 ThreadNotify，跨 rank 的 ChannelNotify，均为 Record/Wait 配对）。Wait 阻塞到配对的 Record 发生为止，每条 Record 恰好被一条 Wait 消耗。Mesh 算法里每个 rank 用 rankSize − 1 条 Thread（主 Thread T0 自己也负责一个对端），每条 Thread 与一个对端跑同一套对称握手：Record ACK、Wait ACK、Write、Record DATA、Wait DATA。",
+        "state": "4 个 rank 的 Mesh，每个 rank 若干 Thread 的任务队列（队头指针 = 下一条任务，本轮卡住的队头标红），每个 Notify 上已 Record、尚未被 Wait 消耗的记录，以及各 rank 的 CCL 缓冲区和输出缓冲区每片的内容。揭晓后画出 Record → Wait 的喂养连线。",
+        "prediction": "先回答一个关于整体的问题（默认 Mesh：最后一条 Write 在第几轮；Ring：哪一轮第一次有 Thread 卡在 Wait 上；改动过的程序：最终哪几条 Thread 永远卡住，点选 Thread 名）；之后只在信息量大的轮次提问：这一轮有几条 Thread 卡在 Wait 上，答对后再点选是哪几条。其余轮次自动执行。必须沿着 Record→Wait 依赖推出来。",
+        "default_example": "HCCL 仓库 examples/05_custom_ops_allgather 的 AICPU AllGather 样例，4 个 rank 的 Mesh，每个 rank 3 条 Thread（主 Thread T0 + 2 条从 Thread，T0 自己也负责一个对端）。",
+        "experiments": [
+          "实验一 Mesh 全并行，对比 Ring：同一套握手拼出的 Ring（模型），轮数与关键路径上的 Write 数对比 Mesh",
+          "实验二 漏掉一条 Record：对应 Wait 永远阻塞，∞ 沿依赖边传播成死锁，4 条 Thread 卡住",
+          "实验三 先 Wait 后 Record：两个 rank 对调握手的前两个任务，依赖图里出现环，这正是 SendRecvWrite 先 Record 后 Wait 的原因",
+          "（无预设的正文小节）对比 NCCL：kernel 内轮询 flag 自同步 vs AICPU_TS 把同步做成交给 TS 的任务；AIV 引擎则在 Vector Core 里直接轮询标志",
+          "（无预设的正文小节）分级：Server 内 Mesh/Ring/… 自动选择，Server 间 Ring/RHD/NHR 自适应选择"
+        ],
+        "deep_nodes": [
+          "通信引擎：AICPU_TS、AIV、CCU 的区别与适用场景",
+          "Channel = 两端通信设备 + 通信协议 + N 个 Notify",
+          "算法选择：selector 与 HCCL_ALGO；RHD、NHR 的特点",
+          "来历：CANN 的组成部分，2025-11-30 开源（gitcode.com/cann/hccl）"
+        ],
+        "doc_checks": [
+          "hccl/docs/zh/architecture/architecture-brief.md 中 Thread、Notify、通信引擎的定义",
+          "hccl/docs/zh/user_guide/coll_algo_intro/Mesh.md 及 Ring/RHD/NHR 文档",
+          "hccl 源码中 HcommThreadNotifyRecord/Wait、HcommWriteNbi 的使用"
+        ],
+        "oracle": "把任务流独立建成依赖图（Record→Wait 边加 Thread 内顺序边），按拓扑序执行：每步的可运行集合与模拟一致；最终缓冲等于集合通信的期望结果；删掉一条 Record 时依赖图检测出死锁。"
+      },
+      "blurb": "每个 rank 若干 Thread 排着任务，Record/Wait 配对把它们串成一张依赖图"
+    },
+    {
+      "id": "symmetric-heap",
+      "file": "symmetric-heap.html",
+      "title": "NVSHMEM 对称堆：一个指针，所有 PE",
+      "prereqs": [],
+      "url": "https://claude.ai/artifact/8xosnYH1itv8AKxsrBcWTr",
+      "status": "done",
+      "design": {
+        "mechanism": "nvshmem_malloc 是集体调用：所有 PE 以同样的顺序、同样的大小调用，确定性的分配器（512 字节取整、first fit、释放时合并）于是让对象在每个 PE 的对称堆里落在同一偏移 off = p − base[me]。远端地址 = 基址 + off，基址按路径取自两张表：对端堆已映射进本 GPU 地址空间时（cudaDeviceCanAccessPeer 或 MNNVL），用本 PE 地址空间里的 p2p 基址直接 ld/st（nvshmem_ptr 返回非空）；否则 p2p 表项为 NULL，由网络传输（IBRC 代理线程或 IBGDA）用对方自己的基址 base[pe] 加 off，并按偏移查注册得到的 rkey。",
+        "state": "4 个 PE（2 节点 × 2 GPU），每个 PE 的对称堆条（按偏移排列的已分配块），一串 malloc/free 调用，以及一次 put 的地址翻译过程与所选路径。",
+        "prediction": "给定 malloc/free 序列：在焦点 PE 的堆条上点出每次 malloc 的起始格（各 PE 堆都为空时的分配和预设里的准备步骤不提问）；对每次 nvshmem_putmem(p + off, …, pe)，在目标 PE 的堆条上点出被写的格（或判定它不在对称堆里），再选路径（直接 ld/st / 网络传输）；对 nvshmem_ptr 从三个地址里选出返回值。都要用 first fit 规则、对称偏移和地址翻译公式推出来。",
+        "default_example": "所有 PE 依次 malloc a(1000)、b(3000)、c(512)（取整到 512 字节），free 中间的 b，再 malloc d(2048) 复用 b 的空洞、malloc e(1500) 因剩下的 2 格空洞放不下而落到 c 后面；随后 PE 0 向同节点的 PE 1 put 一次（直接路径）、向另一节点的 PE 2 put 一次（网络）。分配器是 first fit 的简化模型，页面上标明是模型。",
+        "experiments": [
+          "集体一致性：某个 PE 少调一次 malloc，之后所有对象在它那里错位",
+          "nvshmem_ptr：同节点 PE 返回可直接访问的指针，跨节点返回 NULL",
+          "非对称内存（普通 cudaMalloc 缓冲）不能作为远端目标：为什么"
+        ],
+        "deep_nodes": [
+          "来历：Cray SHMEM（1993）、OpenSHMEM 规范、PGAS",
+          "对称堆的实现：预留大段虚拟地址 + 物理内存映射，NVSHMEM_SYMMETRIC_SIZE",
+          "网络路径需要内存注册与远端 key（“高性能网络与互联”课程讲 RDMA）",
+          "team 与 PE 编号"
+        ],
+        "doc_checks": [
+          "NVSHMEM 文档：nvshmem_malloc 的集体语义、nvshmem_ptr 的返回规则、NVSHMEM_SYMMETRIC_SIZE",
+          "OpenSHMEM 1.5 规范：对称数据对象的定义",
+          "nvshmem 源码 src/modules/transport 下的 ibrc / ibgda 目录"
+        ],
+        "oracle": "每个 PE 独立运行同一分配器模型（first-fit + 对齐），断言同一调用序列下各 PE 偏移一致；地址翻译与路径选择按公式独立重算；少调一次 malloc 的反例中偏移确实不一致。"
+      },
+      "blurb": "所有 PE 同序同尺寸分配，于是一个本地指针加 PE 号就能定位任何远端对象"
+    },
+    {
+      "id": "put-ordering",
+      "file": "put-ordering.html",
+      "title": "put 何时可见：fence、quiet 与 signal",
+      "prereqs": [
+        "symmetric-heap"
+      ],
+      "url": "https://claude.ai/artifact/VmVDuEwwNG4PqJ48M6Tvw8",
+      "status": "done",
+      "design": {
+        "mechanism": "nvshmem put 是单边写，返回时（阻塞版）只保证源缓冲可重用，不保证远端已可见；不同 put 到达远端的顺序不保证。nvshmem_fence 保证：本 PE 在 fence 之前对某个 PE 的 put，先于 fence 之后对同一 PE 的 put 送达；nvshmem_quiet 保证：本 PE 之前的所有 put 都已完成。生产者-消费者的标准写法：数据 put → fence → flag put（或一次 put_with_signal），消费者 signal_wait_until。",
+        "state": "发送方 PE0 的程序（put / psig / fence / quiet）及每个写的状态（未发出 / 在途 / 已送达），网络中在途的写及现在可送达的那些，各目标 PE 的对称内存（数据与旗标，新值 / 旧值），消费者（等待旗标、看到后读到的值），以及 fence、quiet、signal 三条规则形成的偏序 ≺。",
+        "prediction": "在当前状态下，下一个被送达远端内存的写可以是哪些（多选：点出所有合法候选，即 Next(D)）；或者消费者看到旗标后要读的变量里，哪些在任何合法顺序下都一定是新值（多选，等价于判断 v ≺ f）。需要用 fence/quiet/signal 的偏序推出。",
+        "default_example": "两块数据 put 到 PE1、一个 flag put 到 PE1、一块数据 put 到 PE2，中间有一次 fence，最后 quiet；能同时看到“fence 对同一 PE 有约束、对不同 PE 无约束”。",
+        "experiments": [
+          "没有 fence：偏序为空，旗标可以第一个送达，消费者读到旧数据",
+          "两个目标 PE，中间一个 fence（规范例 43）：fence 只约束同一个目标 PE，PE2 看到旗标时发往 PE1 的写可能一个都没到",
+          "把 fence 换成 quiet：quiet 不看目标 PE，前面的全部排在后面之前，代价是 PE0 要等在途的写全部送达",
+          "put_signal 前面还有一个普通 put：put_signal 只保证本次调用的数据先于旗标送达，不覆盖之前的普通 put；API 上省掉的是手写的旗标写和为它加的 fence"
+        ],
+        "deep_nodes": [
+          "OpenSHMEM 规范中 fence / quiet 的定义",
+          "实现差异：NVLink 路径靠 GPU 内存栅栏，网络路径靠 QP 顺序或等待完成（标明哪些是文档、哪些是推断）",
+          "nbi 版本与阻塞版本的完成语义",
+          "预告：DeepEP 低延迟模式用计数 signal（−n−1 编码）"
+        ],
+        "doc_checks": [
+          "NVSHMEM 文档：nvshmem_fence、nvshmem_quiet、nvshmem_putmem_signal、nvshmem_signal_wait_until",
+          "OpenSHMEM 1.5 规范：memory ordering 一章",
+          "PTX ISA：fence / membar 的语义（search_cuda_docs）"
+        ],
+        "oracle": "对小例子穷举所有满足 fence/quiet 偏序的送达线性序；模拟给出的“合法下一送达集合”等于穷举结果；消费者断言在全部合法序下检查。"
+      },
+      "blurb": "put 只是发出去；fence 给同一目标排序，quiet 等全部完成，signal 把数据和通知绑在一起"
+    },
+    {
+      "id": "deepep-normal",
+      "file": "deepep-normal.html",
+      "title": "DeepEP 普通模式：两跳 dispatch",
+      "prereqs": [
+        "conn-fifo",
+        "symmetric-heap"
+      ],
+      "url": "https://claude.ai/artifact/Nu3qE2FGgLha7g7mvjLzLV",
+      "status": "done",
+      "design": {
+        "mechanism": "MoE 每个 token 选 top-k 专家（DeepSeek-V3 把一个 token 的专家限制在至多 4 个节点）。DeepEP 普通 dispatch 先算布局：每个 rank、每个节点（RDMA rank）、每个专家各收多少 token，以及 is_token_in_rank。跨节点时一个 token 对每个目标节点只经 RDMA 发一次，发给目标节点上与自己 local rank 相同的 GPU，再由它经 NVLink 转发给该节点内所有需要它的 GPU；接收位置由前缀和决定。combine 沿反方向：先节点内 NVLink 归约，再 RDMA 回传。（以 v1.2.1 实现为准；V2 的变化放在分支节点。）",
+        "state": "2 个节点 × 4 个 GPU，每个 GPU 上的 token 和它们的 top-k 专家，RDMA 发送与 NVLink 转发计数，每个 GPU 接收缓冲的偏移（前缀和）。",
+        "prediction": "先问整批：这一批 token 第一跳一共几份 RDMA 拷贝。第 1 步问计数交换后某个 GPU 的接收缓冲有几格（按 rank 去重）。第一跳：多选经 RDMA 收到当前 token 的 GPU（各远端目标节点上的同号 GPU），只对尚未出现过的（源 GPU，远端节点集合）提问，其余直接给出。第二跳：前两个 token 多选它最终落在哪些 GPU（含本地写）；随后在一块至少还剩 2 个空格的目标 GPU 上问槽位（off[d][src] + 同源已有），没有这样的 GPU 时不问。实验三（每节点 8 个 GPU）把 GPU 集合题换成“远端 relay 经 NVLink 转发几份”；实验四从 combine 开始，多选先在节点内汇总部分和的 GPU，只问两节点的新形状和不需要 RDMA 的 token。每个问题只在第一次作答时计分，跳过或已看过答案后不再计分。",
+        "default_example": "2 节点 × 4 GPU、16 个专家（每 GPU 2 个）、top-4 路由的 6 个 token；有 token 的多个专家在同一节点（节点级去重）、也有在同一 GPU（rank 级去重）。",
+        "experiments": [
+          "去重收益：第一跳 RDMA 拷贝数 = Σ_t |nodes(t) \\ {h(t)}|（本节点那份是本地写），对比按 rank 去重的 Σ_t |远端 ranks(t)| 与按专家的 Σ_t |远端 topk(t)|",
+          "节点数上限 M：每个 token 第一跳至多 M 份 RDMA 拷贝，家在节点集合里时至多 M − 1 份",
+          "带宽不对称：NVLink 约 160 GB/s 对 RDMA 约 50 GB/s（README 的测试平台），为什么让 NVLink 承担扇出",
+          "combine 是 dispatch 的转置：反向路径加归约"
+        ],
+        "deep_nodes": [
+          "get_dispatch_layout 的四个输出",
+          "通道化的环形队列：head/tail 与连接 FIFO 同构",
+          "notify_dispatch：先交换计数再分配接收缓冲，为什么需要 CPU 同步",
+          "V2：EPBuffer 统一接口、NCCL Gin 后端、V2.5 移除 NVSHMEM 依赖"
+        ],
+        "doc_checks": [
+          "DeepEP v1.2.1 README：性能表、NVLink/RDMA 带宽说明",
+          "DeepEP v1.2.1 csrc/kernels/layout.cu、internode.cu 的转发逻辑",
+          "DeepSeek-V3 技术报告：node-limited routing（每 token 至多 4 个节点）",
+          "DeepEP 当前 README（V2.5）的变化说明"
+        ],
+        "oracle": "独立地对每个 token 枚举目标专家 → rank → 节点集合，计算 RDMA 发送数、NVLink 转发数、每个 rank 的接收数与前缀和偏移，与 stepper 每一步比对。"
+      },
+      "blurb": "跨节点只发一次、到对面同号 GPU，再用 NVLink 扇出：用快链路替慢链路干活"
+    },
+    {
+      "id": "deepep-ll",
+      "file": "deepep-ll.html",
+      "title": "DeepEP 低延迟模式：槽位与计数信号",
+      "prereqs": [
+        "put-ordering",
+        "deepep-normal"
+      ],
+      "url": "https://claude.ai/artifact/6DJLm4KkBToBSZGb3mvBbs",
+      "status": "done",
+      "design": {
+        "mechanism": "推理 decode 时 batch 小、要延迟。低延迟 dispatch 不做布局握手：接收缓冲按 [本地专家][源 rank][max_tokens_per_rank] 固定分区；每个 token 对它的每个 top-k 专家直接发一次 RDMA put（IBGDA，由 GPU 线程发起），槽位 = 发送方对该专家的原子计数器 atomicAdd 的返回值；发完后对每个 (专家, 源 rank) 写一个计数信号 −n−1；接收方轮询该信号，非零即知道恰好 n 个 token 已到（csrc/kernels/internode_ll.cu）。",
+        "state": "4 个 rank × 每 rank 2 个本地专家；各 rank 的 token 与 top-k；每个接收 rank 的三维缓冲网格 [本地专家][源 rank][槽]；发送方每专家的原子计数器；计数信号数组。",
+        "prediction": "按步骤预测，每个实验问的不一样：默认例子与实验三点击某个 token 发往专家 e 的那条消息落在接收方哪一格（[本地专家][源 rank][槽]，需要用分区公式与计数器推出），预测某个信号的值（n = 0 与 n > 0 各一次），中途轮询时 R·L·R 块里几块还在等，最后轮询时某一块的状态；实验一先问发往某个 rank 的消息总数（不去重）；实验二问直接写 n 时的信号值与等待块数；实验四问 hook 轮询时几块还在等。",
+        "default_example": "4 rank、8 个专家、top-3、每 rank 3 个 token、max_tokens_per_rank = 4；同一个 token 的两个专家在同一 rank 上（低延迟模式不去重，发两次）。",
+        "experiments": [
+          "不去重：消息数 = Σ_t k，对比普通模式的节点去重，用带宽换延迟",
+          "−n−1 编码：为什么不直接写 n（n = 0 时无法区分“还没发”与“发了 0 个”）",
+          "缓冲大小 = 本地专家数 × rank 数 × max_tokens × 每条消息字节：用内存换免握手",
+          "hook 重叠与双缓冲：发送后立即返回，不占 SM，稍后再接收"
+        ],
+        "deep_nodes": [
+          "IBGDA：GPU 线程自己写 WQE、敲门铃（“高性能网络与互联”课程讲原理）",
+          "数据 put 与计数信号之间的顺序依据（结合 put-ordering 课；只陈述源码里能看到的做法）",
+          "FP8 打包与 scale",
+          "README 低延迟表与“尽量走 NVLink”的改动（#173）",
+          "V2：统一的 EPBuffer 接口与 NCCL Gin 后端"
+        ],
+        "doc_checks": [
+          "DeepEP v1.2.1 csrc/kernels/internode_ll.cu：slot atomicAdd、dst_ptr 公式、amo 写 −num_tokens_sent−1、ld_acquire 轮询",
+          "DeepEP v1.2.1 README 低延迟表",
+          "DeepEP 当前 README（V2.5）"
+        ],
+        "oracle": "独立计算：对每个 (目标 rank, 本地专家, 源 rank)，收到的 token 槽位恰好是 0..n−1 的一个排列；目标偏移按公式重算；信号解码 n = −v − 1 与实际数量一致。"
+      },
+      "blurb": "接收区预先按专家 × 源 rank 分好格，每个 token 直接写进去，再用一个计数告诉对方写了几个"
+    }
+  ]
+}

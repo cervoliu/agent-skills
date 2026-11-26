@@ -1,0 +1,1042 @@
+<meta charset="utf-8">
+<title>IBGDA 门铃</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Noto+Sans+SC:wght@400;500;700&family=Noto+Serif+SC:wght@600;900&display=swap">
+<style>
+/* Layout: one reading column (≤720px) interleaved with wide "stage" widgets (≤1080px); sticky top bar */
+/* Semantic colors: this lesson's mapping is in the ibgda block below (resv blue, ready teal, doorbell yellow, ci brown, stale red);
+   green / red also mark right / wrong predictions */
+:root{
+  --bg:#f3f5f6; --panel:#ffffff; --stage:#e9eef1; --ink:#1a1e23; --muted:#5a6570; --line:#d3dae0;
+  --blue:#1b7aa0; --yellow:#a07400; --teal:#0d7c66; --red:#c0392b; --green:#3b8226; --brown:#985a1c;
+  --f-body:"Noto Sans SC", -apple-system, "PingFang SC", system-ui, sans-serif;
+  --f-head:"Noto Serif SC", "Songti SC", serif;
+  --f-mono:"JetBrains Mono", ui-monospace, Menlo, monospace;
+}
+@media (prefers-color-scheme: dark){ :root:not([data-theme="light"]){
+  --bg:#101317; --panel:#171b21; --stage:#0b0e11; --ink:#e7e5e0; --muted:#97a1ab; --line:#29303a;
+  --blue:#58c4dd; --yellow:#f0d25a; --teal:#5cd0b3; --red:#fc6255; --green:#83c167; --brown:#d1955b; color-scheme:dark } }
+:root[data-theme="dark"]{
+  --bg:#101317; --panel:#171b21; --stage:#0b0e11; --ink:#e7e5e0; --muted:#97a1ab; --line:#29303a;
+  --blue:#58c4dd; --yellow:#f0d25a; --teal:#5cd0b3; --red:#fc6255; --green:#83c167; --brown:#d1955b; color-scheme:dark }
+
+body{background:var(--bg);color:var(--ink);font-family:var(--f-body);font-size:16px;line-height:1.75;
+  padding-left:max(16px, env(safe-area-inset-left, 0px));padding-right:max(16px, env(safe-area-inset-right, 0px))}
+body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top, 0px);z-index:10;background:var(--bg)}
+.top{position:sticky;top:env(safe-area-inset-top, 0px);z-index:5;background:var(--bg);border-bottom:1px solid var(--line);
+  display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;justify-content:space-between;padding-block:10px;max-width:1080px;margin:0 auto}
+.crumb{font-size:13px;color:var(--muted);letter-spacing:.04em}
+.crumb b{color:var(--ink);font-weight:500}
+main{max-width:1080px;margin:0 auto;padding-block:8px 80px}
+.col{max-width:720px;margin:0 auto}
+.kicker{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--blue);margin:40px 0 4px}
+h1{font-family:var(--f-head);font-weight:900;font-size:clamp(30px,5vw,44px);line-height:1.2;margin:0 0 12px;text-wrap:balance}
+h2{font-family:var(--f-head);font-weight:600;font-size:22px;margin:48px 0 8px;text-wrap:balance}
+h3{font-size:12px;font-weight:500;letter-spacing:.1em;color:var(--muted);margin:0 0 8px}
+p{margin:10px 0}
+.lede{font-size:18px;color:var(--muted)}
+code,.mono{font-family:var(--f-mono);font-size:.9em}
+.tex.display{display:block;overflow-x:auto;padding:6px 0;margin:6px 0;font-size:1.12em}
+math{font-family:"STIX Two Math","Cambria Math","Latin Modern Math",math}
+.k-blue{color:var(--blue)} .k-yellow{color:var(--yellow)} .k-teal{color:var(--teal)} .k-red{color:var(--red)}
+.takeaway{border-top:2px solid var(--ink);border-bottom:1px solid var(--line);padding:10px 0;margin:24px 0;font-weight:500}
+pre.code{font-family:var(--f-mono);font-size:13px;line-height:1.6;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 12px;overflow-x:auto}
+ul.plain{padding-left:1.2em;margin:8px 0} ul.plain li{margin:4px 0}
+.loadrow{margin:12px 0 4px}
+
+/* content tree: expandable nodes sit right under the paragraph they deepen; nesting draws the tree */
+details.more{margin:10px 0;border-left:1px solid var(--line);padding-left:14px}
+details.more>summary{cursor:pointer;list-style:none;color:var(--blue);font-weight:500;font-size:15px;padding:2px 0;display:flex;gap:8px;align-items:baseline}
+details.more>summary::-webkit-details-marker{display:none}
+details.more>summary::before{content:"+";font-family:var(--f-mono);color:var(--muted);width:1ch;flex:none}
+details.more[open]>summary::before{content:"−"}
+details.more>summary:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+details.more>.body{padding:2px 0 6px}
+details.more>.body>p:first-child{margin-top:4px}
+details.more details.more>summary{font-size:14.5px}
+.treebtns{display:flex;gap:6px}
+
+/* stage widget (stepper) */
+.stage{background:var(--stage);border:1px solid var(--line);border-radius:14px;padding:18px;margin:24px 0;position:relative}
+.stage-head{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:14px}
+.chip{font:inherit;font-size:13px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:4px 10px;cursor:pointer}
+.chip[aria-pressed="true"]{border-color:var(--blue);color:var(--blue)}
+.chip:focus-visible,.btn:focus-visible,.choice:focus-visible,input:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+#custom{display:flex;gap:6px;flex:1 1 260px;min-width:0}
+#custom input{flex:1;min-width:0;font-family:var(--f-mono);font-size:13px;padding:4px 8px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--ink)}
+.err{color:var(--red);font-size:13px;margin:0 0 10px}
+.pane{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px;min-width:0}
+.lab{display:grid;grid-template-columns:minmax(0,1fr) 260px;gap:14px;align-items:start}
+@media (max-width:760px){.lab{grid-template-columns:minmax(0,1fr)}}
+.choices{display:grid;gap:6px}
+.choice{font:inherit;text-align:left;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:6px 10px;cursor:default}
+.predicting .choice{cursor:pointer}
+.predicting .choice:hover{border-color:var(--yellow)}
+.choice.fired{border-color:var(--ink);box-shadow:0 0 0 1px var(--ink)}
+.choice.good{border-color:var(--green);box-shadow:0 0 0 2px var(--green)}
+.choice.bad{border-color:var(--red);box-shadow:0 0 0 2px var(--red)}
+.controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:16px}
+.btn{font:inherit;font-size:14px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:5px 12px;cursor:pointer}
+.btn.primary{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.btn:disabled{opacity:.4;cursor:default}
+.toggle{display:flex;gap:6px;align-items:center;font-size:14px;margin-left:4px}
+.status{flex:1 1 220px;font-size:14px;color:var(--muted);min-width:0}
+.status .good{color:var(--green)} .status .bad{color:var(--red)}
+.score{font-family:var(--f-mono);font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
+.prereq{font-size:13px;color:var(--muted);margin:-2px 0 0}
+.prereq:empty{display:none}
+.prereq a,.dag a{color:var(--blue)}
+.dag{margin-top:56px;border-top:1px solid var(--line);padding-top:14px;display:grid;gap:6px;font-size:13px;color:var(--muted)}
+.dag .row{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline}
+.dag .lbl{min-width:3.5em}
+.dag .none{opacity:.7}
+@media (prefers-reduced-motion: reduce){*{animation:none!important;transition:none!important}}
+/* ---- ibgda: shared SQ strip, warps, log ----
+   lesson colors (formulas, widget, prose): blue #000001 = resv_head（已预留）, teal #000003 = ready_head（已按序提交）,
+   yellow #000002 = 门铃 / prod_idx / DBR（网卡被告知的位置）; brown #000005 = ci（网卡已取）; red = 错误 / 读到旧内容;
+   muted dashed = req（CPU 模式下 GPU 写的请求字）; ink = current focus / spinning. (verbs-queues uses teal for ci; here teal is ready.) */
+.ops{display:flex;flex-wrap:wrap;gap:4px;margin:0 0 12px}
+.op{font-family:var(--f-mono);font-size:12px;line-height:1.4;padding:2px 6px;border:1px solid var(--line);border-radius:6px;background:var(--panel);color:var(--muted)}
+.op.R{color:var(--blue)} .op.C{color:var(--teal)} .op.c{color:var(--teal);text-decoration:underline dotted} .op.N{color:var(--brown)} .op.P{color:var(--yellow)}
+.op.past{opacity:.45}
+.op.cur{border-color:var(--ink);box-shadow:0 0 0 2px var(--ink);opacity:1}
+.syntax{font-size:12px;color:var(--muted);margin:-4px 0 10px;font-family:var(--f-mono)}
+.predicting .choice:hover{border-color:var(--ink)}
+.choice{font-size:14px;line-height:1.5}
+.nextop{font-family:var(--f-mono);font-size:13px;margin:0 0 10px;padding:6px 8px;border:1px dashed var(--muted);border-radius:8px;overflow-wrap:anywhere}
+.strip{overflow-x:auto}
+.strip svg{display:block;height:auto}
+.strip text{font-family:var(--f-mono);fill:var(--ink)}
+.strip .sl rect{stroke-width:1.5}
+.strip .s-free rect{fill:var(--panel);stroke:var(--line)}
+.strip .s-r rect{fill:var(--panel);stroke:var(--blue);stroke-dasharray:4 3}
+.strip .s-w rect{fill:color-mix(in oklab,var(--blue) 24%,var(--panel));stroke:var(--blue)}
+.strip .s-t rect{fill:color-mix(in oklab,var(--teal) 24%,var(--panel));stroke:var(--teal)}
+.strip .s-d rect{fill:color-mix(in oklab,var(--yellow) 28%,var(--panel));stroke:var(--yellow)}
+.strip .s-f rect{fill:color-mix(in oklab,var(--brown) 18%,var(--panel));stroke:var(--brown)}
+.strip .s-x rect{fill:color-mix(in oklab,var(--red) 22%,var(--panel));stroke:var(--red)}
+.strip .unf rect{stroke-dasharray:3 2;stroke-width:2.5}
+.strip .changed rect{stroke-width:3.5}
+.strip .ix{font-size:9.5px;fill:var(--muted)}
+.strip .own{font-size:12.5px;font-weight:600}
+.strip .qn{font-size:12px;fill:var(--muted)}
+.strip .ptr{font-size:11px;font-weight:600}
+.strip .tick{stroke-width:2}
+.p-resv{fill:var(--blue)} .p-ready{fill:var(--teal)} .p-db{fill:var(--yellow)} .p-ci{fill:var(--brown)} .p-req{fill:var(--muted)}
+.t-resv{stroke:var(--blue)} .t-ready{stroke:var(--teal)} .t-db{stroke:var(--yellow)} .t-ci{stroke:var(--brown)} .t-req{stroke:var(--muted);stroke-dasharray:3 2}
+.legend{display:flex;flex-wrap:wrap;gap:4px 12px;font-size:12px;color:var(--muted);margin-top:6px}
+.legend i{display:inline-block;width:11px;height:11px;border-radius:3px;margin-right:4px;vertical-align:-1px;border:1.5px solid}
+.lg-r{background:var(--panel);border-color:var(--blue)!important;border-style:dashed!important}
+.lg-w{background:color-mix(in oklab,var(--blue) 24%,var(--panel));border-color:var(--blue)!important}
+.lg-t{background:color-mix(in oklab,var(--teal) 24%,var(--panel));border-color:var(--teal)!important}
+.lg-d{background:color-mix(in oklab,var(--yellow) 28%,var(--panel));border-color:var(--yellow)!important}
+.lg-f{background:color-mix(in oklab,var(--brown) 18%,var(--panel));border-color:var(--brown)!important}
+.lg-x{background:color-mix(in oklab,var(--red) 22%,var(--panel));border-color:var(--red)!important}
+.lg-u{background:transparent;border-color:var(--muted)!important;border-style:dashed!important;border-width:2px!important}
+.sub{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.4fr);gap:14px;margin-top:14px}
+@media (max-width:760px){.sub{grid-template-columns:minmax(0,1fr)}}
+.warps{list-style:none;margin:0;padding:0;font-family:var(--f-mono);font-size:12.5px;line-height:1.7}
+.warps li{display:grid;grid-template-columns:2.4em minmax(0,1fr);gap:6px;border-bottom:1px dotted var(--line)}
+.warps .st-spin{color:var(--ink);font-weight:600} .warps .st-done{color:var(--teal)} .warps .st-resv{color:var(--blue)} .warps .st-idle{color:var(--muted)}
+.warps li.cur{background:color-mix(in oklab,var(--ink) 7%,transparent)}
+.log{list-style:none;margin:0;padding:0;font-family:var(--f-mono);font-size:12px;line-height:1.6}
+.log li{display:grid;grid-template-columns:5.6em minmax(0,1fr);gap:6px;padding:1px 0;border-bottom:1px dotted var(--line)}
+.log .dir{color:var(--muted)}
+.log .req{color:var(--muted)} .log .resv{color:var(--blue)} .log .ready{color:var(--teal)} .log .db{color:var(--yellow);font-weight:600} .log .nic{color:var(--brown)} .log .bad{color:var(--red);font-weight:600} .log .none{color:var(--muted)}
+.proxy{font-size:12.5px;color:var(--muted);margin-top:8px;border-top:1px solid var(--line);padding-top:6px}
+.proxy b{color:var(--ink);font-weight:500}
+.ctrs{font-family:var(--f-mono);font-size:12px;color:var(--muted);margin-top:8px;font-variant-numeric:tabular-nums}
+.ctrs b{color:var(--ink);font-weight:600}
+table.cmp{border-collapse:collapse;font-size:14px;margin:8px 0;min-width:440px}
+table.cmp th,table.cmp td{border-bottom:1px solid var(--line);padding:4px 10px;text-align:left;vertical-align:top}
+table.cmp td.n{font-family:var(--f-mono);font-variant-numeric:tabular-nums;text-align:right}
+.tscroll{overflow-x:auto}
+</style>
+
+<div class="top">
+  <div class="crumb">高性能网络与互联课程 · <b>IBGDA 门铃</b></div>
+  <div class="treebtns"><button class="chip" id="openAll">全部展开</button><button class="chip" id="closeAll">全部收起</button></div>
+</div>
+
+<main>
+<div class="col">
+  <p class="kicker">GPU-initiated RDMA</p>
+  <h1>GPU 线程自己敲网卡的门铃</h1>
+  <p class="lede">IBGDA 把发送队列放进显存，再把网卡的门铃寄存器映射给 GPU，GPU 线程于是能自己写给网卡的工作描述（WQE）、自己通知网卡，不再经过 CPU。难点在并发：成百上千个 warp（32 个线程一组的执行单位）共用一个发送队列时，谁占哪个槽，门铃又该敲到哪里，才能让网卡永远只读到写完的 WQE。</p>
+  <p class="prereq"><!--PREREQ-->前置：<a href="https://claude.ai/artifact/1q3Nr7MD2PkqA7fZ6MUcXG">GPUDirect RDMA：让网卡直接 DMA 到显存</a> <span aria-hidden="true">·</span> <a href="https://claude.ai/artifact/KfDunSumaG9FEak3R6Msxi">单边与双边：SEND/RECV 与 RDMA WRITE/READ</a><!--/PREREQ--></p>
+
+  <h2>问题：数据在显存里，发起通信的却是 CPU</h2>
+  <p>NVSHMEM 是 NVIDIA 的 GPU 通信库，按 OpenSHMEM（一个以对称内存和单边 put/get 为核心的并行编程接口标准）的模型把所有 GPU 上的一块对称内存（每个 GPU 上同样大小、同样布局的一块显存，同一个对象在各 GPU 上有对应的副本）组成一个全局地址空间，kernel 里的线程可以直接调用单边 put，把一段显存写到另一台机器的 GPU 上：</p>
+<pre class="code">__global__ void halo(float *dst, const float *src, int n, int peer) {
+  compute_boundary(src);                         // 在 GPU 上算出边界数据
+  nvshmem_float_put_nbi(dst, src, n, peer);      // 设备端发起：写到 peer 的 dst
+  nvshmem_quiet();                               // 等这个线程发出的 put 全部完成
+}</pre>
+  <p>put 在 InfiniBand 上对应一次 RDMA WRITE（见“单边与双边：SEND/RECV 与 RDMA WRITE/READ”），数据由网卡经 GPUDirect RDMA 直接从显存读走（见“GPUDirect RDMA：让网卡直接 DMA 到显存”）。数据路径上已经没有 CPU 了，可“发起”这件事还在 CPU 手里：verbs 的 SQ（Send Queue，发送队列，属于一个 QP，即 Queue Pair：一条连接一端的“发送队列 + 接收队列”）、门铃寄存器（网卡 BAR 空间里的一个寄存器；BAR 是设备暴露在 PCIe（CPU、GPU、网卡之间的高速总线）地址空间里的一段地址窗口。软件写它，告诉网卡“队列里有新 WQE，取到这里”）都归主机进程所有，GPU 线程碰不到。</p>
+  <p>NVSHMEM 默认的 InfiniBand（IB）传输叫 IBRC，走 InfiniBand 的 RC（Reliable Connected，可靠连接）服务，只能找一个 CPU 代理线程（proxy）转手：GPU 把请求写进主存里的一个缓冲区，代理线程轮询到它，再替 GPU 调用相当于 <code>ibv_post_send</code> 的操作；网卡做完之后把完成记录（CQE）写进完成队列（CQ，Completion Queue），代理线程轮询到它，还要再通知 GPU。一次 put 要在 GPU、CPU、网卡之间交接四次。</p>
+  <p>NVIDIA 2022 年的测量里，这条路的消息速率被 CPU 卡住：IBRC 的 put 速率在 1.7 MOPS（百万次操作每秒）左右封顶，而让 GPU 线程直接发起的 IBGDA 达到约 180 MOPS，接近网卡本身 215 MOPS 的上限。</p>
+  <details class="more"><summary>proxy 路径的完整步骤</summary><div class="body">
+    <p>按 NVIDIA 博客对 IBRC 的描述（这里把它的高层步骤和十个编号步骤合在一起列），一次 put 依次经过：kernel 在显存里产生数据；GPU 把请求描述符写进主存的 proxy 缓冲；代理线程发现它；CPU 在主存的发送队列里写 WQE、更新 doorbell record；CPU 敲网卡门铃；网卡读 WQE，再经 GPUDirect RDMA 从显存读数据；网卡把数据发往对端；网卡把完成事件写进主存的 CQ；CPU 轮询 CQ；CPU 通知 GPU（装了 GDRCopy 时直接写显存里的标志，否则经 proxy 缓冲）。</p>
+    <p>十步里有五步在 CPU 上。代理线程是一个串行的轮询循环，GPU 上并发的线程再多，请求也要排成一列从它这里过。</p>
+  </div></details>
+
+  <h2>出处：GPUDirect Async 与 NVSHMEM</h2>
+  <p>GPUDirect RDMA 解决的是数据面：网卡能直接读写显存。GPUDirect Async 这一族技术更进一步，把控制面也交给 GPU。IBGDA（InfiniBand GPUDirect Async）是其中让 GPU 线程直接向 InfiniBand 网卡发起 RDMA 的那一支，由 NVIDIA 在 NVSHMEM 2.6.0 中引入，2.7.0 和 2.8.0 都有大幅改进；2.8.0 把这个传输从 GPU Initiated Communication（GIC）改名为 IBGDA。2022 年 11 月 Pak Markthub、Jim Dinan、Sreeram Potluri、Seth Howell 的博客给出了上面的性能数字。</p>
+  <p>它要做的事，就是把“Verbs 数据通路：队列与门铃”里 CPU 的那套动作搬到 GPU 上：写 WQE，更新 doorbell record（DBR，内存里记录生产者位置的一个整数），再对网卡的门铃寄存器做一次 MMIO（memory-mapped I/O）写。CPU 上一个线程做这些事时天然是串行的；搬到 GPU 上，同一个发送队列会被许多 warp 同时使用，这就成了一个并发问题。</p>
+  <details class="more"><summary>开关、版本与要求</summary><div class="body">
+    <p>运行时用环境变量 <code>NVSHMEM_IB_ENABLE_IBGDA=1</code> 打开（默认关闭）。2.8.0 改名时，所有与 IBGDA 相关的环境变量都换了名字，旧名字这里不列。</p>
+    <p>NVSHMEM 当前文档列出的要求：只支持 Mellanox（NVIDIA）的 HCA 与网卡；<code>nvidia.ko</code> ≥ 510.40.3；内存注册需要 dma-buf（Linux 内核 ≥ 6.1）、<code>nvidia_peermem</code> ≥ 510.40.3 或 <code>nv_peer_mem</code> ≥ 1.3 三者之一。默认模式下 <code>nvidia.ko</code> 必须带 <code>PeerMappingOverride=1</code> 加载（写在 <code>/etc/modprobe.d/nvidia.conf</code> 的 <code>NVreg_RegistryDwords</code> 里）。</p>
+    <p>NVSHMEM 3.0.6 加入了 CPU-assisted IBGDA：门铃改由 CPU 侧的 NIC handler 代敲，用新的环境变量 <code>NVSHMEM_IBGDA_NIC_HANDLER</code> 选择，目的就是让没有 <code>PeerMappingOverride=1</code> 的系统也能用 IBGDA。代价是门铃这一跳又经过 CPU。</p>
+  </div></details>
+
+  <h2>定义：显存里的队列，映射给 GPU 的门铃</h2>
+  <p>IBGDA 把网卡要读的发送队列（SQ）和 <b>doorbell record</b>（DBR）都放进显存；网卡写 CQE 时同样经 GPUDirect RDMA 写进 GPU 能直接轮询的缓冲。网卡的门铃寄存器所在的那页 MMIO 空间（读写会变成发给设备的 PCIe 事务）则被映射进 GPU 的地址空间。</p>
+  <p>于是一次 put 的控制面全部发生在 GPU 上：线程在显存里写一条 <b>WQE</b>（Work Queue Element，网卡能看懂的工作描述），把新的生产者位置写进 DBR，再对门铃做一次 MMIO 写；网卡收到门铃后，从显存 DMA 读 WQE，再读数据、发包。</p>
+  <p>并发靠三个只增不减的计数器（都是槽下标，单位是 WQE）：</p>
+  <div class="tex display">\underbrace{\color{#000005}{\mathit{ci}}}_{\text{网卡已取}} \;\le\; \underbrace{\color{#000002}{\mathit{db}}}_{\text{门铃已告知}} \;\le\; \underbrace{\color{#000003}{\mathit{ready}}}_{\text{已按序提交}} \;\le\; \underbrace{\color{#000001}{\mathit{resv}}}_{\text{已预留}}</div>
+  <p><span class="tex">\color{#000001}{\mathit{resv}}</span>（NVSHMEM 源码里叫 <code>resv_head</code>）是下一个没人要的槽；<span class="tex">\color{#000003}{\mathit{ready}}</span>（<code>ready_head</code>）之前的槽都已写好并按序交出；<span class="tex">\color{#000002}{\mathit{db}}</span>（<code>prod_idx</code>，也就是写进 DBR 和门铃的值）是网卡被告知可以取到哪里；<span class="tex">\color{#000005}{\mathit{ci}}</span> 是网卡实际取到哪里。</p>
+  <p>要守住的只有一句话：<b>网卡能看到的范围 <span class="tex">[0, \color{#000002}{\mathit{db}})</span> 里，每个槽都必须已经写完，并且在交出之前已经对网卡可见。</b></p>
+  <details class="more"><summary>GPU 怎样能对网卡寄存器做 MMIO</summary><div class="body">
+    <p>门铃寄存器在网卡的 BAR 空间里，是 PCIe 地址。CPU 进程能写它，是因为驱动把那一页映射进了进程的虚拟地址空间（见“Verbs 数据通路：队列与门铃”）；GPU 线程要写它，同一页还得出现在 GPU 的页表里。GPU 对它的写会变成一笔 GPU 发往网卡的 PCIe 写，属于设备之间的 P2P 访问。</p>
+    <p>CUDA 运行时给 <code>cudaHostRegister</code> 定义了 <code>cudaHostRegisterIoMemory</code> 标志，用来把第三方 PCIe 设备的 MMIO 区域注册给 GPU 访问，这是一条公开的途径。NVSHMEM 默认模式要求驱动带 <code>PeerMappingOverride=1</code> 加载，但官方文档只给出这项要求，没有说明它在驱动内部打开了什么，这里不做推测。</p>
+  </div></details>
+  <p>和 proxy 路径并排数一数：按 NVIDIA 博客列出的步骤，一个 put 在两条路径上各要跨 PCIe 几次、在不同设备之间交接几次（不算数据本身的 DMA 和线路上的收发）：</p>
+  <div class="tscroll"><table class="cmp" id="ledger"></table></div>
+  <p>交接次数从 4 降到 2，CPU 整个退出。真正省掉的是代理线程：它的轮询延迟和串行处理，正是 IBRC 速率卡在 1.7 MOPS 左右的原因。PCIe 事务只少了两次，而且 MMIO 门铃还能合并。</p>
+
+  <h2>机制：预留、写、屏障、按序提交、最后一个敲门铃</h2>
+  <p>下面是把 NVSHMEM 设备端代码（<code>ibgda_device.cuh</code> 里的 <code>ibgda_reserve_wqe_slots</code>、<code>ibgda_submit_requests</code>、<code>ibgda_post_send</code>）压缩后的骨架，略去了槽回收、批量阈值（每攒够一批 WQE 至少敲一次门铃）和保证门铃不倒退的锁：</p>
+<pre class="code">uint64_t base = atomicAdd(&amp;resv_head, n);      // (1) 预留 n 个槽：[base, base+n)
+write_wqes(sq, base, n);                        // (2) 在显存里写 WQE
+__threadfence();                                // (3) 屏障。范围 = 保证哪些观察者按序看到：CTA（线程块）内 / 整个 GPU / 整个系统。
+                                                //     QP 被多个 CTA 共享时用 GPU 范围；只在一个 CTA 内共享时用 CTA 范围
+while (atomicCAS(&amp;ready_head, base, base + n) != base)
+    ;                                           // (4) 按序提交：等前面的人都交了
+if (base + n == resv_head) {                    //     后面没有人预留了：我来敲
+    prod_idx = base + n;  DBR = prod_idx;       // (5) 更新 doorbell record
+    mmio_store(doorbell, prod_idx);             //     MMIO 写门铃
+}</pre>
+  <p><b>(1) 预留。</b><code>atomicAdd</code> 返回加之前的旧值，所以每个 warp 拿到一段互不重叠的连续槽：</p>
+  <div class="tex display">\text{base}_i = \color{#000001}{\mathit{resv}}_{\text{之前}},\qquad \color{#000001}{\mathit{resv}} \leftarrow \color{#000001}{\mathit{resv}} + n_i</div>
+  <p>槽的顺序由预留的先后决定，与 warp 编号、与谁先写完都无关。</p>
+  <p><b>(2)(3) 写，然后屏障。</b>WQE 写在显存里，交出槽之前必须先做一次屏障，把这些写推到网卡能看见的地方。原因是敲门铃的往往是后提交的另一个 warp：它的屏障只管它自己的写，管不到别人的。</p>
+  <p><b>(4) 按序提交。</b><code>atomicCAS(&amp;ready, base, base+n)</code>（CAS：compare-and-swap，比较并交换）只有在 <span class="tex">\color{#000003}{\mathit{ready}} = \text{base}</span> 时才成功。写完的 warp 若发现前面还有槽没交，就原地自旋，直到前一段的主人把 <span class="tex">\color{#000003}{\mathit{ready}}</span> 推到它的 base。于是：</p>
+  <div class="tex display">\color{#000003}{\mathit{ready}} = \max\{\, r : \text{槽 } 0,\dots,r-1 \text{ 都已写完} \,\}</div>
+  <p>（在“自旋的 warp 一有机会就成功”的模型下取等号。）<span class="tex">\color{#000003}{\mathit{ready}}</span> 是已写完槽的最长前缀：一个空洞（已预留但还没写完的槽）就能挡住它后面所有写好的槽。空洞一补上，<span class="tex">\color{#000003}{\mathit{ready}}</span> 一次跳到下一个空洞。</p>
+  <p><b>(5) 最后一个敲门铃。</b>门铃只取 <span class="tex">\color{#000003}{\mathit{ready}}</span> 的值，所以</p>
+  <div class="tex display">\color{#000002}{\mathit{db}} \in \{\text{历史上 } \color{#000003}{\mathit{ready}} \text{ 取过的值}\} \;\Rightarrow\; [0,\color{#000002}{\mathit{db}}) \subseteq [0,\color{#000003}{\mathit{ready}}) \subseteq \text{已写完}</div>
+  <p>这就是那句不变式的证明，前提是“写完”包括屏障：交出槽（CAS）之前，写必须已经推到网卡能看见的地方，见实验二。并不是每次提交都敲：只有提交后 <span class="tex">\color{#000003}{\mathit{ready}} = \color{#000001}{\mathit{resv}}</span>，即身后已经没有别人预留时才敲。后面还有人的话，那个人提交时会带着前面所有的槽一起敲，一次 MMIO 覆盖一批 WQE。</p>
+  <details class="more"><summary>真实代码里敲门铃的条件还多两条</summary><div class="body">
+    <p><code>ibgda_submit_requests</code> 在下面三种情况之一时调用 <code>ibgda_post_send</code>：没有更新的预留（<code>new == resv_head</code>）；这次提交跨过了一个批量边界（<span class="tex">\lfloor \text{base}/B \rfloor \ne \lfloor (\text{base}+n)/B \rfloor</span>）；或者这次本身就有至少 <span class="tex">B</span> 个 WQE。<span class="tex">B</span> 由 <code>NVSHMEM_IBGDA_NUM_REQUESTS_IN_BATCH</code> 设定，2.8 文档里默认 32（会向上取整到 2 的幂），设为 1 时每次都立即提交。</p>
+    <p>后两条保证队列很忙、总有人在后面预留时，门铃也不会被无限推迟：每跨过 <span class="tex">B</span> 个槽至少敲一次。实验台里的例子都远小于 32 个槽，所以只剩第一条。</p>
+  </div></details>
+  <details class="more"><summary>门铃值为什么不会倒退</summary><div class="body">
+    <p>两个 warp 都可能去敲门铃（比如一个因为跨过批量边界，一个因为是最后一个）。<code>ibgda_post_send</code> 先拿一把锁，再用 <code>atomicMax(&amp;prod_idx, new)</code>：只有新值更大时才写 DBR、敲门铃，并且在锁里完成。这样网卡看到的门铃值单调不减，实验台把“写 DBR + MMIO”当作一个原子动作，依据就在这里。</p>
+    <p>CPU 上同样有这个问题。rdma-core 的 mlx5 驱动在 <code>post_send_db</code> 的注释里写明：两个 CPU 各自写门铃时，write-combining 缓冲刷出的先后可能与写入顺序相反，网卡会先看到门铃 2、再看到门铃 1；所以刷新也必须放在锁里。</p>
+    <details class="more"><summary>门铃里到底写了什么（以 mlx5 为例）</summary><div class="body">
+      <p>DBR 里存的是生产者计数的低 16 位，单位是 64 字节的 WQE 基本块（<code>MLX5_SEND_WQE_BB = 64</code>）；门铃写的是 WQE 控制段的前 8 字节，其中带着这个计数和 QP 号。NVSHMEM 的 <code>ibgda_update_dbr</code>、<code>ibgda_ring_db</code> 与 rdma-core 的 <code>post_send_db</code> 写的是同样的两样东西。本课把一个 WQE 算作一个槽，是简化。</p>
+    </div></details>
+  </div></details>
+  <details class="more"><summary>屏障在这里保证什么</summary><div class="body">
+    <p>CUDA 文档对 <code>__threadfence_system()</code> 的规定是：调用线程在它之前对所有内存的写，被本设备的所有线程、主机线程和对等设备的线程观察到时，都先于它之后的写。<code>__threadfence()</code> 是同样的保证，范围缩小到本设备的线程。在 PTX 里，sm_70 及以后的 <code>membar.sys</code> 就是 <code>fence.sc.sys</code>。</p>
+    <p>NVSHMEM 的选择是：网卡用的队列缓冲（SQ、DBR 等）放在显存时用 <code>__threadfence()</code>，放在主存时用 <code>__threadfence_system()</code>。CUDA 的规定说的是“线程”看到的顺序，网卡不是线程；“屏障之后网卡读到的 WQE 一定完整”是本课按 NVSHMEM 实现采用的模型，不是 CUDA 文档的原话。</p>
+    <p>屏障的位置比它的种类更关键。QP 被多个 CTA 共享时，<code>ibgda_submit_requests</code> 在 CAS 之前、也就是把槽交出去之前，先做 GPU 或系统范围的屏障。源码注释的原意是：另一个 CTA 的 membar 推不动本 CTA 先前的写，而另一个 CTA 可能替我们敲门铃，所以必须先把自己的写推出去。</p>
+    <p>QP 只在一个 CTA（线程块）内共享时，CAS 前只做 CTA 范围的 fence；注释说这时 WQE 暂时对整个 GPU 不可见也没关系，由敲门铃的 <code>ibgda_post_send</code> 在写 DBR 之前的屏障负责。两种情况的共同点是：敲门铃的人往往不是写这些 WQE 的人，写的人必须先把自己的写和“交出槽”排好序。实验二会让这一点出错。</p>
+  </div></details>
+
+  <h2>实验台</h2>
+  <p>实验台用一串操作描述一次运行。记法：<code>R0:2</code> 是 W0 用 <code>atomicAdd</code> 预留 2 个槽（不写数字就是 1 个）；<code>C0</code> 是 W0 写 WQE、做屏障、提交；<code>c0</code> 是同样的提交但不做屏障；<code>N</code> 是网卡按它收到的门铃值取 WQE；<code>P</code> 是 CPU 代敲门铃。分号前是选项：<code>qp=warp</code> 表示每个 warp 一个 QP，<code>ring=cpu</code> 表示门铃由 CPU 代敲。</p>
+  <p>默认例子是 4 个 warp 共用一个 SQ，各发 1–2 个 put。预留顺序是 W0、W1、W2、W3，写完的顺序是 W2、W0、W3、W1。问题：最后一次门铃是哪个 warp 敲的？每个 warp 写完时能不能提交、门铃动不动？网卡每次能取到哪些槽？整次运行要几次 MMIO 门铃？</p>
+</div>
+
+<section class="stage" id="lab" aria-label="IBGDA 共享发送队列实验台">
+  <div class="stage-head">
+    <div role="group" aria-label="预设" id="presets"></div>
+    <form id="custom"><input id="customInput" aria-label="自定义：选项; 操作序列" placeholder="qp=warp ring=cpu; R0:2 R1 C1 C0 N P N" spellcheck="false"><button class="chip" type="submit">载入</button></form>
+  </div>
+  <p class="syntax">[qp=warp] [ring=cpu]; 操作 · R0:2 = W0 预留 2 槽 · C0 = 写+屏障+提交 · c0 = 不加屏障 · N = 网卡取 WQE · P = CPU 代敲门铃</p>
+  <p class="err" id="err" hidden></p>
+  <div class="ops" id="ops" aria-label="操作序列"></div>
+  <div class="lab">
+    <div class="pane strip"><h3>SQ（显存）· 槽号 / 预留者 · 刻度：resv（蓝）已预留 · ready（青）已提交 · db（黄）门铃 · ci（棕）网卡已取 · req（灰）CPU 模式下 GPU 写的请求字</h3><div id="view"></div>
+      <div class="legend"><span><i class="lg-r"></i>已预留，未写</span><span><i class="lg-w"></i>已写完，等待提交</span><span><i class="lg-t"></i>已提交，门铃未到</span><span><i class="lg-d"></i>门铃已覆盖</span><span><i class="lg-f"></i>网卡已取</span><span><i class="lg-u"></i>写了但没屏障</span><span><i class="lg-x"></i>网卡读到旧内容</span></div>
+    </div>
+    <div class="pane"><h3 id="choicesTitle">下一步</h3><p class="nextop" id="nextop"></p><div class="choices" id="choices"></div></div>
+  </div>
+  <div class="sub">
+    <div class="pane"><h3>warp</h3><ul class="warps" id="warps"></ul></div>
+    <div class="pane"><h3>这一步发生了什么（模型）</h3><ul class="log" id="log"></ul><div class="proxy" id="proxy"></div><div class="ctrs" id="ctrs"></div></div>
+  </div>
+  <div class="controls">
+    <button class="btn" id="bReset" title="重置">⟲</button>
+    <button class="btn" id="bBack" title="上一步 (←)">← 上一步</button>
+    <button class="btn primary" id="bNext" title="下一步 (→)">下一步 →</button>
+    <button class="btn" id="bEnd">跳到结尾</button>
+    <label class="toggle"><input type="checkbox" id="predict" checked> 先预测</label>
+    <span class="status" id="status" aria-live="polite"></span>
+    <span class="score" id="score"></span>
+  </div>
+</section>
+
+<div class="col">
+  <p>这是一个协议模型，NVSHMEM 的实际实现还有槽回收、批量阈值、多种 QP 映射等细节。两处简化：网卡的进展写成显式动作 N；自旋中的 warp 一旦 CAS 能成功就立刻成功，所以一次提交可能连带后面几个 warp 一起完成。</p>
+
+  <h2>默认例子走一遍</h2>
+  <p>第 1–3 步，W0、W1、W2 依次预留，拿到槽 0–1、槽 2、槽 3–4，<span class="tex">\color{#000001}{\mathit{resv}} = 5</span>。第 4 步 W2 写完，但 <span class="tex">\color{#000003}{\mathit{ready}} = 0 \ne 3</span>，CAS 失败，W2 自旋。如果它此时直接敲门铃到 5，网卡就会去读还没写的槽 0–2；如果它只告诉网卡“取槽 3–4”，网卡做不到，因为门铃只是一个位置，表达不了“跳过一段”。</p>
+  <p>第 5 步 W3 预留槽 5，<span class="tex">\color{#000001}{\mathit{resv}} = 6</span>。第 6 步 W0 提交：<span class="tex">\color{#000003}{\mathit{ready}}</span> 从 0 推到 2，可身后还有人预留，</p>
+  <div class="tex display">\color{#000003}{\mathit{ready}} = 2 \ne \color{#000001}{\mathit{resv}} = 6 \;\Rightarrow\; \text{不敲门铃}</div>
+  <p>所以第 7 步网卡什么也取不到，即使槽 0–1 已经完全就绪。第 8 步 W3 写完，同样卡在 <span class="tex">\color{#000003}{\mathit{ready}} = 2</span>，它要等的是槽 2–4。</p>
+  <p>第 9 步 W1 提交，空洞补上，三个 CAS 接连成功：</p>
+  <div class="tex display">\color{#000003}{\mathit{ready}}:\; 2 \xrightarrow{\text{W1}} 3 \xrightarrow{\text{W2}} 5 \xrightarrow{\text{W3}} 6 = \color{#000001}{\mathit{resv}} \;\Rightarrow\; \text{W3 敲门铃，}\ \color{#000002}{\mathit{db}} = \color{#000002}{6}</div>
+  <p><span class="tex">\color{#000003}{\mathit{ready}}</span> 一次跳过 4 个槽，门铃从 0 直接到 6。敲门铃的是 W3，不是让一切得以继续的 W1。第 10 步网卡取槽 0–5。整个过程 6 个 WQE 只用了 1 次 MMIO。</p>
+  <p>代价同样清楚：W0 的两个 WQE 在第 6 步就绪，网卡却到第 10 步才拿到。一个预留了槽却迟迟不写的 warp，会挡住所有排在它后面的 warp，也会挡住排在它前面、已经提交但还在等门铃的 warp。</p>
+  <details class="more"><summary>自旋在 GPU 上意味着什么</summary><div class="body">
+    <p>自旋的 warp 占着调度资源反复做原子操作，什么也不干。NVIDIA 博客的基准测试里，每个 CTA 只让一个线程发起网络操作。参与竞争的线程越少，这条按序提交的链就越短。</p>
+  </div></details>
+
+  <h2>实验一：门铃什么时候合并</h2>
+  <p>预设 <code>R0 C0 N R1 R2 C1 C2 N</code> 是 3 个 put：W0 单独发一个；W1、W2 先后预留，再先后提交。问题：3 个 put 一共要几次 MMIO 门铃？W1 提交时敲不敲门铃？</p>
+  <div class="loadrow"><button class="chip" data-load="1">在实验台载入实验一</button></div>
+  <p>第 2 步 W0 单独提交，身后没人，立即敲门铃；第 6 步 W1 提交时 W2 已经预留，W1 不敲；第 7 步 W2 敲一次，第 8 步网卡取槽 1–2。合计 2 次 MMIO、3 次 WQE 读取。</p>
+  <p>敲不敲只看提交那一刻身后有没有人预留，与先后写完无关。并发越高，身后有人的概率越大，一次 MMIO 覆盖的 WQE 越多；这正是上面步骤账里“MMIO 门铃还能合并”的来源。</p>
+
+  <h2>实验二：去掉屏障</h2>
+  <p><code>R0 R1 c0 C1 N</code>：W0 写 WQE 后不做屏障就提交，W1 照常写、屏障、提交。问题：门铃由谁敲、敲到几？网卡读到的槽里有没有旧内容？</p>
+  <div class="loadrow"><button class="chip" data-load="2">在实验台载入实验二</button></div>
+  <p>第 3 步 W0 提交，因为 W1 已经预留，它不敲门铃；第 4 步 W1 带屏障提交，<span class="tex">\color{#000003}{\mathit{ready}} = 2 = \color{#000001}{\mathit{resv}}</span>，W1 敲门铃到 2。第 5 步网卡取槽 0–1，槽 0 读到的是旧内容。</p>
+  <p>W1 的屏障只能把 W1 已经“看到”的写排在门铃之前。W0 的 WQE 写和它的 CAS 之间没有任何顺序约束：W1 通过 CAS 看到了 <span class="tex">\color{#000003}{\mathit{ready}} = 1</span>，却不一定看到槽 0 的内容，那些写可能还停在 W0 所在 SM（Streaming Multiprocessor，GPU 的流式多处理器）的缓存或写缓冲里。模型把“没有屏障”取最坏情况：这些写在网卡读之前一直不可见。真实硬件上它可能碰巧可见，也可能不可见，这样的 bug 只会偶尔出现。</p>
+
+  <h2>实验三：每个 warp 一个 QP</h2>
+  <p>把默认例子原样换成 <code>qp=warp</code>：每个 warp 用自己的 QP，各有一套 <span class="tex">\color{#000001}{\mathit{resv}}, \color{#000003}{\mathit{ready}}, \color{#000002}{\mathit{db}}</span>。问题：W2 写完后还要不要等？同样 6 个 WQE 要几次 MMIO？</p>
+  <div class="loadrow"><button class="chip" data-load="3">在实验台载入实验三</button></div>
+  <p>第 4 步 W2 写完立即提交，并敲 QP2 的门铃，不再等任何人；第 7 步网卡就能取 QP0 和 QP2 的槽 0–1。没有自旋，也没有谁挡住谁。</p>
+  <p>代价是门铃不再合并：同样 6 个 WQE，MMIO 从 1 次变成 4 次；更大的代价在资源上。RC 连接一端一个 QP，对 <span class="tex">P</span> 个对端、每个对端 <span class="tex">r</span> 个 QP，一块 GPU 就要</p>
+  <div class="tex display">\#\text{QP} = P \cdot r,\qquad \text{SQ 显存} \ge P \cdot r \cdot d \cdot 64\,\text{B}</div>
+  <p>（<span class="tex">d</span> 是 SQ 深度，64 B 是 mlx5（NVIDIA ConnectX 网卡在 Linux 上的驱动，属于 RDMA 用户态库 rdma-core）规定的 WQE 基本块），每个 QP 还有自己的 CQ、DBR 和网卡侧的上下文。要让一个 GPU 上 <span class="tex">w</span> 个并发发起的 warp 对同一对端互不等待，<span class="tex">r</span> 至少要取 <span class="tex">w</span>，于是 <span class="tex">\#\text{QP} \ge P \cdot w</span>；例如 <span class="tex">P = 64</span> 个对端、<span class="tex">w = 32</span> 时就是 2048 个 QP。</p>
+  <details class="more"><summary>NVSHMEM 怎样在两头之间折中</summary><div class="body">
+    <p>2.8 的文档里有两类 QP。RC 由 <code>NVSHMEM_IBGDA_NUM_RC_PER_PE</code> 控制每个对端几个（2.8 默认 0，即不用 RC；3.0.6 起改为优先用 RC，默认 1）。DC（Dynamically Connected，Mellanox 的动态连接传输：发起端的 DCI 可以临时连到任意对端的 DCT）由 <code>NVSHMEM_IBGDA_NUM_DCI</code>、<code>NVSHMEM_IBGDA_NUM_SHARED_DCI</code> 等控制，QP 数可以不随对端数增长。QP 怎样分给线程由 <code>NVSHMEM_IBGDA_RC_MAP_BY</code>、<code>NVSHMEM_IBGDA_DCI_MAP_BY</code> 决定，可选按 CTA、SM 或 warp 轮转，默认按 CTA。</p>
+    <p>按 warp 映射就是实验三，按 CTA 映射则是同一 CTA 里的 warp 共用一个 QP、按默认例子那样排队；CTA 多于 QP 时，几个 CTA 也会轮转到同一个 QP 上。NVIDIA 博客的带宽测试用的也是每个线程块一个 QP。</p>
+    <details class="more"><summary>为什么 MoE 通信要大量 QP</summary><div class="body">
+      <p>专家并行的 all-to-all 里，每个 GPU 要同时向许多对端发很多小消息，并且希望不同对端、不同 SM 之间互不阻塞。DeepEP 的早期版本（v1）就是借 NVSHMEM 的 IBGDA 在 kernel 里直接发 RDMA；它的新版本已经去掉了 NVSHMEM 依赖。这是分布式通信课程的内容。</p>
+    </div></details>
+  </div></details>
+
+  <h2>实验四：CPU-assisted IBGDA</h2>
+  <p><code>ring=cpu</code> 模拟 NVSHMEM 3.0.6 的 CPU-assisted 模式：GPU 仍然预留、写 WQE、按序提交，但不再写网卡寄存器。NVSHMEM 源码里有一条 <code>use_async_postsend</code> 路径：该敲门铃时，GPU 只对一个字做系统范围（主机和其他设备也能按序看到）的 <code>atomicMax_system</code>。本课把它当作 CPU-assisted 模式的模型：GPU 写这个请求字，CPU 侧的 NIC handler（CPU 上专门替 GPU 转达门铃的线程）看到它，再代为敲门铃（模型里记作动作 P）。</p>
+  <p><code>R0 R1 C1 C0 N P N</code>：问题：第 4 步 W0 提交之后，谁写请求字、网卡的门铃是几？第 5 步网卡能取到什么？整次运行 CPU 要敲几次门铃？</p>
+  <div class="loadrow"><button class="chip" data-load="4">在实验台载入实验四</button></div>
+  <p>第 4 步 W0 提交，W1 跟着完成并把请求字写成 2，但网卡的门铃仍是 0，所以第 5 步网卡什么也取不到；第 6 步 CPU 敲门铃到 2；第 7 步网卡才取槽 0–1。整次运行 GPU 敲 0 次，CPU 敲 1 次。</p>
+  <p>WQE 的生成仍在 GPU 上，所以 GPU 并发写 WQE、按序提交的好处都还在；多出来的只是“通知网卡”这一跳要经过 CPU。换来的是不再需要 <code>PeerMappingOverride=1</code>（NVIDIA GPU 内核驱动模块 <code>nvidia.ko</code> 的一个加载参数，NVSHMEM 文档要求默认模式下打开它）：GPU 不必写网卡的寄存器。安装指南还要求这种模式下装 GDRCopy（一个让 CPU 经 GPU 的 PCIe BAR 窗口直接读写显存的库）。</p>
+
+  <h2>小结</h2>
+  <p class="takeaway">GPU 线程共用一个 SQ 时，用 <code>atomicAdd</code> 在 <span class="tex">\color{#000001}{\mathit{resv}}</span> 上预留连续的槽，写完、屏障之后再用 CAS 把 <span class="tex">\color{#000003}{\mathit{ready}}</span> 按序推过自己那一段；门铃只取 <span class="tex">\color{#000003}{\mathit{ready}}</span> 的值，所以网卡永远只看到已写完槽的连续前缀。</p>
+  <ul class="plain">
+    <li>槽的顺序由预留顺序决定，与写完的顺序无关；先写完的要等前面的空洞。</li>
+    <li>身后还有人预留时不敲门铃，由最后一个提交者一次覆盖整批，MMIO 次数远少于 WQE 数。</li>
+    <li>屏障必须在交出槽之前做，因为敲门铃的常常是别的 warp。</li>
+    <li>每个 warp 一个 QP 可以消除等待，代价是门铃不再合并、QP 和显存随之增长；CPU-assisted 模式把门铃交回 CPU，换取更宽松的部署条件。</li>
+  </ul>
+
+  <h2>接下来</h2>
+  <p>上面的机制止于“网卡取到 WQE”。之后网卡怎样发包、对端怎样确认、丢包怎样重传，与 CPU 发起时完全一样，见“可靠连接：PSN 与 Go-back-N 重传”。槽用完之后怎样回收、SQ 满了怎么办，规则也与“Verbs 数据通路：队列与门铃”相同；不同的只是轮询 CQ、推进回收位置的人也换成了 GPU 线程。</p>
+  <p>还有两件事本课没有碰。一是 <code>nvshmem_quiet</code> 这类完成与排序语义：GPU 怎样知道自己发出的 put 都已经落到对端。二是怎样用这些原语组织大规模的 all-to-all（每个 GPU 都向其他每个 GPU 发数据）。它们属于分布式通信课程。</p>
+
+  <!-- generated by courses/build_nav.py from the course manifest; do not hand-edit -->
+  <nav class="dag" aria-label="课程图"><!--DAGNAV--><div class="row"><span class="lbl">前置</span><a href="https://claude.ai/artifact/1q3Nr7MD2PkqA7fZ6MUcXG">GPUDirect RDMA：让网卡直接 DMA 到显存</a> <a href="https://claude.ai/artifact/KfDunSumaG9FEak3R6Msxi">单边与双边：SEND/RECV 与 RDMA WRITE/READ</a></div><div class="row"><span class="lbl">后续</span><span class="none">暂无</span></div><div class="row"><span class="lbl">课程图</span><a href="https://claude.ai/artifact/189ok5G174EYoZ7TNtBHQY">高性能网络与互联课程</a></div><!--/DAGNAV--></nav>
+</div>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
+<script id="logic">
+// ---- pure logic: no DOM. Model of IBGDA submission on one shared SQ (or one SQ per warp). ----
+// Counters per QP: ci (NIC fetched) <= nicDb (doorbell the NIC has seen) <= req/db <= ready <= resv.
+// Ops: R<w>[:n] reserve n slots (atomicAdd on resv) · C<w> write WQEs + fence + submit (CAS on ready, last one rings)
+//      c<w> same without fence · N NIC fetches WQEs up to the doorbell it saw · P CPU handler forwards the request (ring=cpu)
+const NW=4, MAXS=16;
+function parseInput(src){
+  let body=String(src).trim(); const mode={qp:'shared',ring:'gpu'};
+  const semi=body.split(/[;；]/);
+  if(semi.length>2) throw new Error('最多一个分号：“选项; 操作序列”，例如 qp=warp; R0 C0 N');
+  if(semi.length===2){
+    body=semi[1];
+    for(const o of semi[0].trim().split(/[\s,，]+/).filter(Boolean)){
+      const m=/^(qp|ring)\s*=\s*(\w+)$/.exec(o);
+      if(!m) throw new Error('不认识的选项 “'+o+'”：可用 qp=shared / qp=warp（每个 warp 一个 QP）、ring=gpu / ring=cpu（CPU 代敲门铃）');
+      if(m[1]==='qp'&&!['shared','warp'].includes(m[2])) throw new Error('qp 只能是 shared 或 warp，现在是 '+m[2]);
+      if(m[1]==='ring'&&!['gpu','cpu'].includes(m[2])) throw new Error('ring 只能是 gpu 或 cpu，现在是 '+m[2]);
+      mode[m[1]]=m[2];
+    }
+  }
+  const toks=body.trim().split(/\s+/).filter(Boolean);
+  if(!toks.length) throw new Error('操作序列是空的，例如 R0:2 R1 C1 C0 N');
+  if(toks.length>40) throw new Error('最多 40 个操作，现在有 '+toks.length+' 个');
+  const ops=[]; const ph=Array(NW).fill('idle'); const used=Array(NW).fill(0); let tot=0;
+  toks.forEach((t,i)=>{
+    let m;
+    const where='第 '+(i+1)+' 个操作 “'+t+'”';
+    if((m=/^R([0-9])(?::(\d+))?$/.exec(t))){
+      const w=+m[1], n=m[2]===undefined?1:+m[2];
+      if(w>=NW) throw new Error(where+'：warp 编号只能是 0–3');
+      if(n<1||n>4) throw new Error(where+'：一次预留 1–4 个槽，现在是 '+n);
+      if(ph[w]==='resv') throw new Error(where+'：W'+w+' 上一次预留的槽还没提交，先写 C'+w+' 或 c'+w);
+      if(ph[w]==='sub') throw new Error(where+'：W'+w+' 已经提交过，可能还在自旋；本模型里每个 warp 只预留一次');
+      used[w]+=n; tot+=n;
+      if(mode.qp==='shared'&&tot>MAXS) throw new Error(where+'：共享 SQ 最多 '+MAXS+' 个槽（本模型不回收槽）');
+      ph[w]='resv'; ops.push({k:'R',w,n});
+    } else if((m=/^([Cc])([0-9])$/.exec(t))){
+      const w=+m[2]; if(w>=NW) throw new Error(where+'：warp 编号只能是 0–3');
+      if(ph[w]!=='resv') throw new Error(where+'：W'+w+(ph[w]==='sub'?' 已经提交过了':' 还没有预留槽，先写 R'+w));
+      ph[w]='sub'; ops.push({k:'C',w,fence:m[1]==='C'});
+    } else if(t==='N'){ ops.push({k:'N'}); }
+    else if(t==='P'){ if(mode.ring!=='cpu') throw new Error(where+'：P（CPU 代敲门铃）只在 ring=cpu 时可用，例如 ring=cpu; R0 C0 P N'); ops.push({k:'P'}); }
+    else throw new Error(where+'：不认识。可用 R0:2（W0 预留 2 个槽）、C0（写 WQE+屏障+提交）、c0（不加屏障）、N（网卡取 WQE）、P（CPU 代敲门铃）');
+  });
+  return {mode,ops};
+}
+const rng=(a,b)=>b-a<=1?`${a}`:`${a}–${b-1}`; // [a,b)
+function qpOf(mode,w){ return mode.qp==='warp'?w:0; }
+function init(mode){
+  const nq=mode.qp==='warp'?NW:1;
+  return {qps:Array.from({length:nq},()=>({resv:0,ready:0,db:0,req:0,nicDb:0,ci:0,slots:[]})),
+    warps:Array.from({length:NW},()=>({base:-1,n:0,ph:'idle',fenced:true})), lastRing:null, lastRingW:null, mmio:0, cpuMmio:0, dmaR:0, stale:0, ev:[]};
+}
+function clone(s){ return {...s, qps:s.qps.map(q=>({...q,slots:q.slots.map(x=>({...x}))})), warps:s.warps.map(w=>({...w})), ev:[]}; }
+// deterministic seeded shuffle (Fisher–Yates over a hashed PRNG) so the answer's position carries no information
+function order(labels,seed){
+  let a=(Math.imul(seed>>>0,2654435761)+0x9e3779b9)>>>0;
+  const r=()=>{ a=(a+0x6D2B79F5)>>>0; let t=Math.imul(a^a>>>15,1|a); t^=t+Math.imul(t^t>>>7,61|t); return ((t^t>>>14)>>>0)/4294967296; };
+  const x=labels.slice(); for(let i=x.length-1;i>0;i--){ const j=Math.floor(r()*(i+1)); [x[i],x[j]]=[x[j],x[i]]; } return x;
+}
+const isSpin=l=>/自旋/.test(l);
+// fixed composition: exactly nA options of kind A (isA) and 4−nA of the other kind, whatever the answer; null if that
+// cannot be built (the step is then played). Submit steps: 1 spin + 3 other. Fetch: 1 “nothing” + 3 fetch. The sampling in
+// trace() keeps the answer of kind A in about a quarter of the asked steps, so “pick the odd one out” stays at chance.
+// Among the valid distractor sets (fixed composition, candidates in priority order) choose one in which the answer's place
+// by “tokens shared with the other options” and by length is a seeded target (top / bottom / middle), so neither the most- or
+// least-shared option nor the longest or shortest one is a better bet than chance.
+const OPT_TOK=c=>c.split(/[\s·，、（）()：:→]+/).filter(Boolean);
+function sharedScore(set){ const T=set.map(OPT_TOK); return set.map((c,i)=>T.reduce((a,u,j)=>i===j?a:a+T[i].filter(x=>u.includes(x)).length,0)); }
+function pickKinds(correct,dA,dB,seed,isA=isSpin,nA=1,topShare=0,lenTop=0){
+  const seen=new Set([correct.key]), seenL=new Set([correct.label]), S=[], G=[];
+  const take=(L,want,out)=>{ for(const d of L) if(d&&isA(d.label)===want&&!seen.has(d.key)&&!seenL.has(d.label)){ seen.add(d.key); seenL.add(d.label); out.push(d.label); } };
+  take([...dA,...dB],true,S); take([...dB,...dA],false,G); // each kind in its own list's priority order
+  const a=isA(correct.label), needS=a?nA-1:nA, needG=a?4-nA:3-nA;
+  if(S.length<needS||G.length<needG-(nA===0?1:0)) return null; // a reservation may show 3 options when only 2 wrong counters differ
+  const needG2=Math.min(needG,G.length);
+  const combos=(L,k)=>k===0?[[]]:L.length<k?[]:[...combos(L.slice(1),k-1).map(x=>[L[0],...x]),...combos(L.slice(1),k)];
+  const sets=[]; for(const s of combos(S.slice(0,4),needS)) for(const g of combos(G.slice(0,8),needG2)) sets.push([correct.label,...s,...g]);
+  // chance that “take the top one” / “take the bottom one” (ties broken at random) hits the answer, vs the seeded target
+  const odds=v=>{ const hi=Math.max(...v), lo=Math.min(...v), nh=v.filter(x=>x===hi).length, nl=v.filter(x=>x===lo).length;
+    return [v[0]===hi?1/nh:0, v[0]===lo?1/nl:0]; };
+  // targets: the middle, (1 in 8) the bottom, or (topShare in 8) the top: submit steps need no top target because the answer
+  // lands there on its own often enough when no middle set exists; fetch steps do (measured by the self-test's guessers)
+  const want=(x,top)=>(x&7)===7?[0,1]:(x>>>3)%8<top?[1,0]:[0,0], ts=want(seeded('ts',String(seed)),topShare), tl=want(seeded('tl',String(seed)),lenTop);
+  const miss=(p,t)=>Math.abs(p[0]-t[0])+Math.abs(p[1]-t[1]);
+  const fit=set=>2*miss(odds(sharedScore(set)),ts)+miss(odds(set.map(c=>c.length)),tl);
+  let best=sets[0], bf=Infinity; for(const x of sets){ const f=fit(x); if(f<bf){ bf=f; best=x; } if(f===0) break; }
+  return order(best,seeded('pos',String(seed)));
+}
+const isNone=l=>/^网卡什么也不取|^没有新请求/.test(l);
+const NONE={key:'none',label:'网卡什么也不取：没有新门铃'};
+const BAL_SPIN=55, BAL_GO=58, BAL_WHO=45, N_TOP=3, R_TOP=2, NONE_EVERY=4, NONE_SALT='n33', BAL_SALT='b40', ORDER_SALT='o'; // BAL_*: percent of steps played to balance kinds (set from the self-test's minorityKind / antiRepeat / antiRepeatWho guessers); *_TOP: eighths; salts chosen so the presets ask the steps the prose walks through
+// ---- the aggregate question asked before step 1 (answered first, revealed at the end) ----
+// “who rings the last doorbell” (ring=cpu: who writes the last request word). The options are the warps that take part,
+// a set fixed by the input, so it says nothing about the answer. No question when nobody rings or fewer than 3 warps take part.
+function aggregate(inp,fin,states){
+  const ws=[...new Set(inp.ops.filter(o=>o.k==='R').map(o=>o.w))].sort();
+  let who=null; states.forEach(s=>{ if(s.result&&s.result.kind==='C'&&s.result.ringBy!==null) who=s.result.ringBy; });
+  if(who===null||ws.length<3||inp.mode.qp==='warp') return null; // with one QP per warp the last submitter always rings last
+  // asked whenever the last submitter in the list is not the one who rings last; the other runs only on a seeded fraction
+  // (about 1/(n−1) of them), so “the last submitter” is the answer about 1/n of the time
+  const lastSub=inp.ops.filter(o=>o.k==='C').at(-1).w;
+  if(who===lastSub&&seeded('agg',JSON.stringify(inp))%(ws.length===4?3:5)!==0) return null;
+  const cpu=inp.mode.ring==='cpu';
+  return {q:cpu?'整次运行，最后一次写请求字的是哪个 warp？':'整次运行，最后一次敲门铃的是哪个 warp？',rule:'W'+who,ans:[who],
+    choices:order(ws.map(w=>'W'+w),seeded('agg-order',JSON.stringify(inp)))};
+}
+// ---- first-attempt scoring (pure, used by the page): a key is scorable only if its answer was never shown before.
+// revealK: the step index at which the answer becomes visible (j+1 for step j, the last index for the aggregate);
+// maxK: the furthest step the viewer has reached so far
+function recordGuess(rec,maxK,key,revealK,guess,ans){
+  const ok=guess===ans;
+  if(!rec.has(key)&&maxK<revealK) rec.set(key,{guess,ok,revealK});
+  return rec.get(key)||{guess,ok,revealK,unscored:true};
+}
+function scoreOf(rec,maxK){ let ok=0,n=0; rec.forEach(v=>{ if(v.revealK<=maxK){ n++; if(v.ok) ok++; } }); return {ok,n}; }
+function hashStr(t){ let h=2166136261; for(let i=0;i<t.length;i++){ h^=t.charCodeAt(i); h=Math.imul(h,16777619); }
+  h^=h>>>16; h=Math.imul(h,0x7feb352d); h^=h>>>15; h=Math.imul(h,0x846ca68b); h^=h>>>16; return h>>>0; } // FNV-1a + finalizer (FNV's low bits are weak)
+// independent draws for different purposes: hash the input first, then the salt (a shared prefix would correlate them)
+function seeded(salt,str){ return hashStr(hashStr(str)+'#'+salt); }
+// ---- core rules (also used, with tweaks, to generate the distractors) ----
+function doSubmit(s,mode,w,fence,opt={}){ // mutates s; returns outcome
+  const W=s.warps[w], q=qpOf(mode,w), Q=s.qps[q];
+  for(let i=W.base;i<W.base+W.n;i++){ Q.slots[i].written=true; Q.slots[i].fenced=fence; }
+  W.ph='spin'; W.fenced=fence;
+  const passes=[]; let rung=null;
+  if(opt.unordered){ // misconception: no in-order CAS, every warp publishes its own end
+    W.ph='done'; Q.ready=Math.max(Q.ready,W.base+W.n); passes.push({w,base:W.base,end:W.base+W.n}); rung={w,val:W.base+W.n};
+  } else if(opt.allWritten){ // misconception: nobody may submit until every reserved slot is written
+    const all=Q.slots.slice(0,Q.resv).every(x=>x.written);
+    if(all){ s.warps.forEach((x,i)=>{ if(x.ph==='spin'&&qpOf(mode,i)===q) x.ph='done'; }); Q.ready=Q.resv; rung={w,val:Q.resv}; passes.push({w,base:W.base,end:Q.resv}); }
+    else W.allWait=true;
+  } else if(opt.resvIsCommit){ W.ph='done'; Q.ready=Q.resv; rung={w,val:Q.resv}; passes.push({w,base:W.base,end:Q.resv}); }
+  else {
+    for(;;){ // every spinning warp keeps retrying atomicCAS(ready, base, base+n); in the model it succeeds as soon as it can
+      const j=s.warps.findIndex((x,i)=>x.ph==='spin'&&qpOf(mode,i)===q&&x.base===Q.ready&&(!opt.noCascade||i===w));
+      if(j<0) break;
+      const X=s.warps[j]; Q.ready=X.base+X.n; X.ph='done'; passes.push({w:j,base:X.base,end:Q.ready});
+      if(Q.ready===Q.resv||opt.alwaysRing) rung={w:j,val:Q.ready}; // do_post_send: no newer reservation (or misconception: always)
+    }
+    // misconception: the protocol notices an unfenced slot and withholds the doorbell
+    if(rung&&opt.holdIfUnfenced&&Q.slots.slice(Q.nicDb,rung.val).some(x=>x.written&&!x.fenced)) rung=null;
+    // misconception: whoever submits (op.w), or the owner of the first newly covered slot, rings instead of the last one to pass
+    if(rung&&opt.ringer!==undefined) rung={w:opt.ringer(rung),val:rung.val};
+  }
+  if(rung){
+    if(mode.ring==='gpu'||opt.cpuSkip){ if(rung.val>Q.db){ Q.db=rung.val; Q.req=Math.max(Q.req,rung.val); Q.nicDb=rung.val; } }
+    else { Q.req=Math.max(Q.req,rung.val); }
+  }
+  return {spin:W.ph==='spin',wait:W.allWait?Q.resv:W.base,ready:Q.ready,db:Q.db,req:Q.req,nicDb:Q.nicDb,ci:Q.ci,rung,passes,q};
+}
+function wl(w){ return 'W'+w; }
+// one template per outcome kind; every distractor is the same template with other numbers or another ringer
+function subLabel(o,mode,w){
+  const qn=mode.qp==='warp'?`QP${o.q} `:'';
+  if(o.spin) return {key:`spin|${o.wait}|${o.ready}`,label:`${wl(w)} 自旋：等 ${qn}ready 到 ${o.wait}`};
+  let tail;
+  // the doorbell / request word always takes the new ready, so the label names only who writes it (one form for all cases)
+  tail=(mode.ring==='cpu'?'写请求字：':'敲门铃：')+(!o.rung||o.rung.val<=0?'无人':wl(o.rung.w));
+  return {key:`go|${o.ready}|${o.nicDb}|${o.req}|${o.rung?o.rung.w:'-'}`,label:`${qn}ready → ${o.ready} · ${tail}`};
+}
+function fetchDesc(s,tgt){ // tgt: per-QP fetch bound b (range [ci,b)) or explicit range [a,b] -> {key,label}
+  const parts=[], keys=[];
+  s.qps.forEach((Q,q)=>{ const [a,b]=Array.isArray(tgt[q])?tgt[q]:[Q.ci,tgt[q]]; if(b>a){ const st=[]; for(let i=a;i<b;i++) if(Q.slots[i]&&Q.slots[i].written&&!Q.slots[i].fenced||Q.slots[i]&&!Q.slots[i].written) st.push(i);
+      parts.push((s.qps.length>1?`QP${q} `:'')+`槽 ${rng(a,b)}`+(st.length?`（槽 ${st.join('、')} 读到旧内容）`:'')); keys.push(q+':'+a+':'+b+':'+st.join('.')); } });
+  return parts.length?{key:keys.join('/'),label:'网卡取 '+parts.join('、')}:NONE;
+}
+function describe(op,mode){
+  if(op.k==='R') return `W${op.w}：atomicAdd(resv, ${op.n}) 预留 ${op.n} 个槽`+(mode.qp==='warp'?`（自己的 QP${op.w}）`:'');
+  if(op.k==='C') return `W${op.w}：写 WQE → 屏障 → 提交（CAS ready，最后一个${mode.ring==='cpu'?'写请求字':'敲门铃'}）`;
+  if(op.k==='c') return '';
+  if(op.k==='N') return '网卡：按收到的门铃值 DMA 读 WQE';
+  return 'CPU：NIC handler 读请求字，代为敲门铃';
+}
+function trace(inp){
+  const mode=inp.mode; let s=init(mode); const states=[];
+  const SH=mode.qp==='warp'?trace({mode:{...mode,qp:'shared'},ops:inp.ops}):null; // for the “still one shared queue” misconception
+  const hs=hashStr(JSON.stringify(inp)); const seen=new Set(), whoSeen=new Set(); let nSpin=0, nGo=0; const o_spin=c=>isSpin(c.label);
+  inp.ops.forEach((op,j)=>{
+    const snap=clone(s); snap.ev=s.ev; snap.opIdx=j; snap.op=op;
+    snap.desc=op.k==='C'&&!op.fence?`W${op.w}：写 WQE → （没有屏障，模型取最坏情况：这些写在网卡读之前一直不可见）→ 提交`:describe(op,mode);
+    const n=clone(s); let correct, dis=[], result;
+    if(op.k==='R'){
+      const q=qpOf(mode,op.w), Q=s.qps[q], base=Q.resv, qn=mode.qp==='warp'?`在 QP${q} `:'';
+      const L=(b,len,resvAfter)=>({key:`${b}|${len}|${resvAfter}`,label:`W${op.w} ${qn}得到槽 ${rng(b,b+len)}（resv → ${resvAfter}）`});
+      correct=L(base,op.n,base+op.n);
+      const sharedResv=s.qps.reduce((a,x)=>a+x.resv,0);
+      dis=[ L(base+op.n,op.n,base+2*op.n),          // atomicAdd 的返回值当成新值
+            L(Q.ready,op.n,Q.ready+op.n),           // 从 ready（已提交位置）开始预留
+            L(Q.nicDb,op.n,Q.nicDb+op.n),           // 从门铃位置开始预留
+            L(base+1,op.n,base+1+op.n),             // 以为预留从 resv+1 开始
+            L(op.w*2,op.n,Math.max(base,op.w*2+op.n)), // 按 warp 号固定分槽
+            mode.qp==='warp'?L(sharedResv,op.n,sharedResv+op.n):null ]; // 以为每 warp 一个 QP 时仍共用计数
+      const W=n.warps[op.w]; W.base=base; W.n=op.n; W.ph='resv';
+      for(let i=base;i<base+op.n;i++) n.qps[q].slots[i]={w:op.w,written:false,fenced:true,fetched:false,stale:false};
+      n.qps[q].resv=base+op.n;
+      n.ev.push({c:'resv',d:'GPU 显存',t:`W${op.w}: atomicAdd(resv, ${op.n}) 返回 ${base} → 槽 ${rng(base,base+op.n)}，resv = ${base+op.n}（显存内原子操作，无 PCIe 事务）`});
+      result={kind:'R',w:op.w,q,base,n:op.n};
+    } else if(op.k==='C'){
+      const o=doSubmit(n,mode,op.w,op.fence);
+      correct=subLabel(o,mode,op.w);
+      const v=(opt)=>{ const t=clone(s); return subLabel(doSubmit(t,mode,op.w,op.fence,opt),mode,op.w); };
+      const W=n.warps[op.w], Qn=n.qps[o.q], P0=s.qps[o.q];
+      let lastHole=-1, firstHole=-1; for(let i=P0.ready;i<W.base;i++) if(!Qn.slots[i].written){ lastHole=i; if(firstHole<0) firstHole=i; }
+      const shr=SH?SH.states[j].result:null, shBase=SH&&SH.states[j].warps[op.w].base!==W.base?SH.states[j].warps[op.w].base:-1;
+      // Every predicted submit shows exactly 1 spin outcome and 3 non-spin outcomes, whatever the answer.
+      // Candidates are classified by the label they produce, not by where they come from.
+      const pre={spin:true,ready:P0.ready,q:o.q};
+      // wrong spin targets: 只等第一个没写完的槽 / 只等最后一个没写完的槽 / CAS 期望值当成自己的末尾 / 要等所有已预留的槽（resv）
+      // / 以为每 warp 一个 QP 时仍共用一套计数
+      const tg=[...new Set([firstHole+1,lastHole+1,W.base+W.n,Qn.resv,mode.qp==='warp'&&shr&&shr.spin?shr.wait:-1].filter(x=>x>P0.ready))];
+      const rot=(hs>>>5)+j*13; const spinT=tg.map((_,i)=>tg[(i+rot)%tg.length]); // seeded choice among the wrong targets
+      const spinC=[...spinT.map(x=>subLabel({...pre,wait:x},mode,op.w)), v({allWritten:true})];
+      // the misconception most worth showing comes first: it depends on what actually happens at this step
+      const M={ unordered:v({unordered:true}),     // 不按序：写完就发布自己的末尾、敲到自己的末尾
+            always:v({alwaysRing:true}),           // 推进 ready 的 warp 都敲门铃（不合并）
+            noCascade:v({noCascade:true}),         // 自旋的 warp 不会被带动
+            submitter:v({ringer:()=>op.w}),        // 补上空洞的那个 warp 敲门铃
+            hold:v({holdIfUnfenced:true}),         // 以为协议会发现没屏障的槽、扣下门铃
+            first:o.rung&&P0.slots[P0.req]?v({ringer:()=>P0.slots[P0.req].w}):null, // 这一批里第一个槽的主人敲门铃
+            resv:v({resvIsCommit:true}),           // 预留即提交：门铃覆盖全部已预留的槽
+            wait:subLabel({...o,spin:false,rung:null,ready:Math.max(P0.ready,o.spin?W.base+W.n:o.ready),nicDb:P0.nicDb,req:P0.req},mode,op.w), // 以为提交了也要等别人来敲 / 不按序发布但不敲
+            // 以为每 warp 一个 QP 时仍共用一套计数：自己的槽号沿用共享队列里的位置
+            sharedRing:shBase>=0?subLabel({...o,spin:false,ready:shBase+W.n,nicDb:shBase+W.n,req:shBase+W.n,rung:{w:op.w,val:shBase+W.n}},mode,op.w):null,
+            sharedHold:shBase>=0?subLabel({...o,spin:false,ready:shBase+W.n,nicDb:P0.nicDb,req:P0.req,rung:null},mode,op.w):null };
+      const pri=mode.qp==='warp'?['sharedRing','sharedHold','wait']:o.spin?['unordered','wait','resv']:mode.ring==='cpu'&&o.rung?['submitter','first','wait']:o.passes.length>1?['submitter','noCascade','first']:!o.rung?['always','resv','unordered']:['wait','first','unordered'];
+      // after the named misconceptions: the same outcome form with the counter values in play at this step (the new ready,
+      // the warp's own end, resv) and the warps that own slots in this queue as ringer, so the option set can be balanced
+      const Rs=[...new Set([o.ready,W.base+W.n,Qn.resv,P0.ready])].filter(x=>x>=P0.ready), own=[...new Set(Qn.slots.slice(0,Qn.resv).map(x=>x.w))];
+      const extra=[]; for(const R of Rs) for(const rg of [null,...own]) if(rg===null||R>P0.nicDb)
+        extra.push(subLabel({...o,spin:false,ready:R,nicDb:rg===null||mode.ring==='cpu'?P0.nicDb:R,req:rg===null?P0.req:R,rung:rg===null?null:{w:rg,val:R}},mode,op.w));
+      // a spinning warp leaves ready where it was and rings nothing, so “ready unchanged, nobody rings” is a true statement
+      // of the outcome, not a wrong one: never offered as a distractor
+      const trueGo=o.spin?subLabel({...o,spin:false,rung:null,ready:o.ready,nicDb:P0.nicDb,req:P0.req},mode,op.w).label:null;
+      const goC=[...[...pri,...Object.keys(M)].map(x=>M[x]),...extra].filter(d=>!d||d.label!==trueGo);
+      dis={spin:spinC,go:goC};
+      dis.sig=o.spin?'spin|'+(lastHole>=0?Qn.slots[lastHole].w:'-'):(o.rung?(mode.ring==='cpu'?'req':o.rung.w===op.w?'ring-self':'ring-other'):'hold')+(o.passes.length>1?'+cascade':'');
+      dis.who=o.spin?'spin':!o.rung?'none':o.rung.w===op.w?'self':'other';
+      const Q=n.qps[o.q];
+      n.ev.push({c:'resv',d:'GPU 显存',t:`W${op.w} 把 WQE 写进槽 ${rng(n.warps[op.w].base,n.warps[op.w].base+n.warps[op.w].n)}`+(op.fence?'，屏障后对网卡可见':'，没有屏障：写可能还停在 GPU 内部')});
+      if(o.spin) n.ev.push({c:'ready',d:'GPU 显存',t:`atomicCAS(ready, ${o.wait}, …) 失败：ready = ${o.ready}，W${op.w} 自旋`});
+      o.passes.forEach(p=>n.ev.push({c:'ready',d:'GPU 显存',t:`W${p.w}: atomicCAS(ready, ${p.base}, ${p.end}) 成功 → ready = ${p.end}`+(p.end===Q.resv?'':`；resv = ${Q.resv}，后面还有人，不敲门铃`)}));
+      if(o.rung&&mode.ring==='gpu') n.ev.push({c:'db',d:'GPU→网卡',t:`W${o.rung.w}: DBR = ${o.rung.val}（显存），MMIO 写门铃 = ${o.rung.val}`});
+      if(o.rung&&mode.ring==='cpu') n.ev.push({c:'req',d:'GPU→主机',t:`W${o.rung.w}: atomicMax_system(请求字, ${o.rung.val})，等 CPU 转达`});
+      if(o.rung&&mode.ring==='gpu'){ n.mmio=s.mmio+1; n.lastRing=o.q; }
+      if(o.rung) n.lastRingW=o.rung.w;
+      result={kind:'C',w:op.w,q:o.q,spin:o.spin,wait:o.wait,ready:o.ready,db:o.nicDb,req:o.req,ringBy:o.rung?o.rung.w:null,passes:o.passes.map(p=>p.w)};
+    } else if(op.k==='N'){
+      const tgt=s.qps.map(Q=>Q.nicDb);
+      correct=fetchDesc(s,tgt);
+      const ringerOwn=(()=>{ if(s.lastRingW==null) return null; const W=s.warps[s.lastRingW], q=qpOf(mode,s.lastRingW), Q=s.qps[q];
+        if(W.base+W.n<=Q.ci) return null; return fetchDesc(s,s.qps.map((x,i)=>i===q?[Math.max(Q.ci,W.base),W.base+W.n]:x.ci)); })();
+      const writtenRun=(()=>{ const t=s.qps.map(Q=>{ let a=Q.ready; while(a<Q.resv&&Q.slots[a].written) a++; while(a<Q.resv&&!Q.slots[a].written) a++;
+          let b=a; while(b<Q.resv&&Q.slots[b].written) b++; return b>a?[a,b]:Q.ci; }); return t.some(x=>Array.isArray(x))?fetchDesc(s,t):null; })();
+      const ignoreStale=(()=>{ const d=fetchDesc(s,tgt); return d.label.includes('旧内容')?{key:'nostale',label:d.label.replace(/（槽 [^）]*读到旧内容）/g,'')}:null; })();
+      dis=[ fetchDesc(s,s.qps.map(Q=>Math.max(Q.ci,Q.ready))),   // 网卡看得见 ready
+            fetchDesc(s,s.qps.map(Q=>Math.max(Q.ci,Q.req))),     // 网卡看得见请求字（CPU 还没转达）
+            fetchDesc(s,s.qps.map(Q=>Q.resv)),                   // 网卡取全部已预留的槽
+            ignoreStale,                                        // 以为没有屏障也没关系
+            ringerOwn,                                          // 以为网卡只取敲门铃那个 warp 自己的槽
+            fetchDesc(s,s.qps.map(Q=>Q.ci)),                    // 以为网卡要等更多门铃才动
+            s.qps.length>1&&s.lastRing!=null&&s.qps.filter(Q=>Q.nicDb>Q.ci).length>1?fetchDesc(s,s.qps.map((Q,q)=>q===s.lastRing?Q.nicDb:Q.ci)):null, // 以为后一次门铃覆盖前一次
+            s.qps.some(Q=>Math.max(Q.nicDb,Q.ready)-Q.ci>1)?fetchDesc(s,s.qps.map(Q=>Math.max(Q.nicDb,Q.ready)>Q.ci?Q.ci+1:Q.ci)):null, // 以为一次门铃只取一条
+            writtenRun,                                         // 以为网卡取写完了、但还排在空洞后面的槽
+            fetchDesc(s,s.qps.map(Q=>Q.ready<Q.resv?Math.max(Q.ci,Q.ready+1):Q.ci)), // 以为门铃指向最后一个可取的槽（差一）
+            NONE ]; // 以为门铃还没动
+      dis.own=ringerOwn;
+      let any=false;
+      n.qps.forEach((Q,q)=>{ for(let i=Q.ci;i<Q.nicDb;i++){ const sl=Q.slots[i]; sl.fetched=true; sl.stale=!(sl.written&&sl.fenced); any=true;
+          n.dmaR++; if(sl.stale) n.stale++;
+          n.ev.push({c:sl.stale?'bad':'nic',d:'网卡←显存',t:`DMA 读 ${s.qps.length>1?'QP'+q+' ':''}槽 ${i}（W${sl.w}）`+(sl.stale?'：WQE 还没写到显存，读到旧内容':'')}); }
+        Q.ci=Q.nicDb; });
+      if(!any) n.ev.push({c:'none',d:'网卡',t:'门铃值没有变，网卡什么也不做'});
+      result={kind:'N',fetched:s.qps.map((Q,q)=>[Q.ci,n.qps[q].ci]),stale:n.stale-s.stale};
+    } else { // P: CPU NIC handler forwards the request word
+      const D=(f)=>{ const parts=[],keys=[]; s.qps.forEach((Q,q)=>{ const b=f(Q); if(b>Q.nicDb){ parts.push((s.qps.length>1?`QP${q} `:'')+`门铃 → ${b}`); keys.push(q+':'+b);} });
+        return parts.length?{key:keys.join('/'),label:'CPU 敲'+parts.join('、')}:{key:'none',label:'没有新请求：CPU 不敲，门铃保持不变'}; };
+      correct=D(Q=>Q.req);
+      dis=[ D(Q=>Q.ready), D(Q=>Q.resv), D(Q=>Q.nicDb), D(Q=>Q.req+1), D(Q=>Q.req>Q.nicDb+1?Q.req-1:Q.req), D(Q=>Q.ready+1) ]; // CPU 转达 ready / resv / 多一个 / 少一个
+      n.qps.forEach((Q,q)=>{ if(Q.req>Q.nicDb){ n.ev.push({c:'db',d:'CPU→网卡',t:`读到请求字 ${Q.req}，DBR = ${Q.req}，MMIO 写门铃 = ${Q.req}`}); Q.nicDb=Q.req; Q.db=Q.req; n.cpuMmio++; } });
+      if(n.cpuMmio===s.cpuMmio) n.ev.push({c:'none',d:'CPU',t:'请求字没有变化'});
+      result={kind:'P',db:n.qps.map(Q=>Q.nicDb)};
+    }
+    const seedJ=seeded(ORDER_SALT,hs+'|'+j);
+    const ch=op.k==='C'?pickKinds(correct,dis.spin,dis.go,seedJ,isSpin,1):op.k==='N'?pickKinds(correct,dis,[],seedJ,isNone,1,N_TOP):op.k==='P'?null:pickKinds(correct,[],dis,seedJ,()=>false,0,R_TOP);
+    // Which steps are asked. auto = 'rep' (same kind of outcome as a step already asked in this run), 'tick' (the outcome
+    // is fixed by the marks already on the strip), 'bal' (played to keep the asked outcome kinds balanced).
+    let rep=false, tick=false, bal=false;
+    if(op.k==='R'){ // a reservation is worth asking only when a wrong counter gives another answer; the first such one only
+      const q=qpOf(mode,op.w), Q=s.qps[q], base=Q.resv, sharedResv=s.qps.reduce((a,x)=>a+x.resv,0);
+      // asked when a wrong counter (ready / the doorbell, or the shared count with one QP per warp) is at least 2 slots off
+      const infR=mode.qp==='warp'?sharedResv-base>=2:base-Math.min(Q.ready,Q.nicDb)>=2;
+      if(!infR) tick=true; else if(mode.ring==='cpu') rep=true; else if(seen.has('R')) rep=true; else if(ch) seen.add('R');
+    }
+    if(op.k==='C'){ // one asked step per kind of outcome; a second spin waits until enough non-spin outcomes were asked
+      if(seen.has(dis.sig)) rep=true;
+      // keep the asked kind close to “spin a quarter of the time” whatever was asked before in this run: once only one kind
+      // has been asked, a step of that other kind is played on a seeded share of its occurrences
+      else if(ch&&(nSpin===0)!==(nGo===0)){ const coin=seeded(BAL_SALT,hs+'|'+j)%100;
+        if(o_spin(correct)?(nGo>0&&coin<BAL_SPIN):(nSpin>0&&coin<BAL_GO&&!dis.sig.startsWith('req'))) bal=true; } // a request-word write (ring=cpu) is always asked
+      // the same idea one level down: among non-spin outcomes, a “who rings” category (nobody / the submitter / another warp)
+      // not asked yet in this run is played on a seeded share once another category was asked
+      const who=dis.who;
+      if(ch&&!rep&&!bal&&who!=='spin'&&!dis.sig.startsWith('req')&&!whoSeen.has(who)&&[...whoSeen].some(x=>x!=='spin')&&seeded(BAL_SALT+'w',hs+'|'+j)%100<BAL_WHO) bal=true;
+      if(ch&&!rep&&!bal){ seen.add(dis.sig); whoSeen.add(who); if(o_spin(correct)) nSpin++; else nGo++; }
+    }
+    if(op.k==='N'){
+      const none=isNone(correct.label), tempt=s.qps.some(Q=>Q.ready>Q.nicDb);
+      const settled=s.qps.every(Q=>Q.ready===Q.nicDb&&Q.req<=Q.nicDb&&Q.resv===Q.nicDb)&&!correct.label.includes('旧内容');
+      const inf=!settled&&(none?tempt:(tempt||s.qps.some(Q=>Q.resv>Q.nicDb)||correct.label.includes('旧内容')||(dis.own&&dis.own.key!==correct.key)||s.qps.some(Q=>Q.nicDb-Q.ci>1)||s.qps.filter(Q=>Q.nicDb>Q.ci).length>1));
+      // kinds of fetch: nothing (asked once, and only when at least 2 submitted slots wait for a doorbell), stale, or a
+      // fetch whose wrong answers come from a different source (submitted-but-not-rung slots, reserved slots, the ringer's own)
+      const pend=s.qps.some(Q=>Q.req>Q.nicDb); // ring=cpu: the request word is ahead of the doorbell (not forwarded yet)
+      const sg=none?'N-none':'N-'+(correct.label.includes('旧内容')?'stale':[tempt?'t':'',s.qps.some(Q=>Q.resv>Q.nicDb)?'r':'',s.qps.length>1?'m':''].join(''));
+      // “nothing” is the answer of about a quarter of the asked fetches: asked only when at least 2 submitted slots wait
+      // for a doorbell or the CPU has not forwarded the request yet, and then on a seeded share of those steps
+      const coinN=seeded(NONE_SALT,String(hs))%NONE_EVERY!==0; // one draw per run
+      if(!inf) tick=true; else if(seen.has(sg)||(none&&((!pend&&!s.qps.some(Q=>Q.ready>=Q.nicDb+2))||coinN))) rep=true; else if(ch) seen.add(sg);
+    }
+    if(op.k==='P') tick=true; // the CPU handler copies the request word, which the strip shows (req)
+    snap.rule=correct.label; snap.choices=ch&&!rep&&!tick&&!bal?ch:null; snap.auto=rep?'rep':tick?'tick':bal?'bal':snap.choices?null:'few'; snap.result=result; // few: not enough distinct wrong outcomes to ask
+    states.push(snap); s=n;
+  });
+  const fin=clone(s); fin.ev=s.ev; fin.done=true; fin.opIdx=inp.ops.length; states.push(fin);
+  return {states,mode,agg:aggregate(inp,fin,states)};
+}
+// ---- independent oracle: slot arrays only; ready = longest written prefix, doorbell only when it reaches resv ----
+function oracle(inp){
+  const mode=inp.mode, nq=mode.qp==='warp'?NW:1;
+  const Q=Array.from({length:nq},()=>({own:[],wr:[],fe:[],resv:0,db:0,req:0,ci:0}));
+  const range=Array(NW).fill(null); const out=[];
+  const prefix=q=>{ let i=0; while(i<Q[q].resv&&Q[q].wr[i]) i++; return i; };
+  inp.ops.forEach(op=>{
+    if(op.k==='R'){ const q=mode.qp==='warp'?op.w:0; range[op.w]=[q,Q[q].resv,Q[q].resv+op.n];
+      for(let i=0;i<op.n;i++){ Q[q].own.push(op.w); Q[q].wr.push(false); Q[q].fe.push(true);} Q[q].resv+=op.n; out.push({kind:'R',base:range[op.w][1]}); }
+    else if(op.k==='C'){ const [q,a,b]=range[op.w]; const before=prefix(q);
+      for(let i=a;i<b;i++){ Q[q].wr[i]=true; Q[q].fe[i]=op.fence; }
+      const after=prefix(q); let rang=false;
+      if(after>before&&after===Q[q].resv){ rang=true; if(mode.ring==='gpu') Q[q].db=after; else Q[q].req=after; }
+      out.push({kind:'C',spin:after<b,ready:after,db:Q[q].db,req:mode.ring==='gpu'?Q[q].db:Q[q].req,rang}); }
+    else if(op.k==='N'){ const f=[]; let st=0; Q.forEach(x=>{ f.push([x.ci,x.db]); for(let i=x.ci;i<x.db;i++) if(!x.wr[i]||!x.fe[i]) st++; x.ci=x.db; }); out.push({kind:'N',fetched:f,stale:st}); }
+    else { Q.forEach(x=>{ x.db=Math.max(x.db,x.req); }); out.push({kind:'P',db:Q.map(x=>x.db)}); }
+    // invariants: the NIC never sees a slot nobody claimed to have written; ci <= db <= prefix <= resv
+    out[out.length-1].inv=Q.every(x=>x.ci<=x.db&&x.db<=prefix(Q.indexOf(x))&&prefix(Q.indexOf(x))<=x.resv&&x.wr.slice(0,x.db).every(Boolean));
+  });
+  return out;
+}
+const PRESET_SRC=['R0:2 R1 R2:2 C2 R3 C0 N C3 C1 N','R0 C0 N R1 R2 C1 C2 N','R0 R1 c0 C1 N','qp=warp; R0:2 R1 R2:2 C2 R3 C0 N C3 C1 N','ring=cpu; R0 R1 C1 C0 N P N'];
+// step ledger for one put, following the steps listed in NVIDIA's 2022 IBGDA blog (data DMA counted separately)
+const LEDGER={
+  proxy:[['GPU','GPU→主机','把请求描述符写进主存的 proxy 缓冲',1,1],['CPU','—','代理线程轮询到描述符',0,0],['CPU','—','在主存里写 WQE、更新 DBR',0,0],['CPU','CPU→网卡','MMIO 写门铃',1,1],
+    ['网卡','网卡←主存','DMA 读 WQE',1,0],['网卡','网卡→主存','写 CQE',1,1],['CPU','—','轮询 CQ',0,0],['CPU','CPU→GPU','通知 GPU（写显存里的标志）',1,1]],
+  ibgda:[['GPU','—','在显存里写 WQE、更新 DBR',0,0],['GPU','GPU→网卡','MMIO 写门铃',1,1],['网卡','网卡←显存','DMA 读 WQE',1,0],['网卡','网卡→显存','写 CQE（GPUDirect RDMA）',1,1],['GPU','—','轮询 CQ',0,0]]};
+// the proxy (IBRC) path as NVIDIA's 2022 blog lists it, high-level and numbered steps merged (prose: 十步里有五步在 CPU 上)
+const BLOG_STEPS=[['GPU','kernel 在显存里产生数据'],['GPU','把请求描述符写进主存的 proxy 缓冲'],['CPU','代理线程发现它'],['CPU','在主存的发送队列里写 WQE、更新 DBR'],
+  ['CPU','敲网卡门铃'],['网卡','读 WQE，再经 GPUDirect RDMA 从显存读数据'],['网卡','把数据发往对端'],['网卡','把完成事件写进主存的 CQ'],['CPU','轮询 CQ'],['CPU','通知 GPU']];
+const ledgerSum=p=>({pcie:LEDGER[p].reduce((a,r)=>a+r[3],0),hand:LEDGER[p].reduce((a,r)=>a+r[4],0)});
+function selfTest(){
+  const fails=[];
+  const check=(src)=>{ const inp=parseInput(src), T=trace(inp), O=oracle(inp);
+    if(T.states.length!==inp.ops.length+1) fails.push(src+': length');
+    O.forEach((o,j)=>{ const st=T.states[j], r=st.result, s1=T.states[j+1];
+      if(r.kind!==o.kind) fails.push(`${src} #${j}: kind`);
+      if(o.kind==='R'&&r.base!==o.base) fails.push(`${src} #${j}: base ${r.base} vs ${o.base}`);
+      if(o.kind==='C'&&(r.spin!==o.spin||r.ready!==o.ready||r.db!==o.db||r.req!==o.req||(r.ringBy!==null)!==o.rang)) fails.push(`${src} #${j}: submit ${JSON.stringify(r)} vs ${JSON.stringify(o)}`);
+      if(o.kind==='N'&&(JSON.stringify(r.fetched)!==JSON.stringify(o.fetched)||r.stale!==o.stale)) fails.push(`${src} #${j}: fetch`);
+      if(o.kind==='P'&&r.db.join()!==o.db.join()) fails.push(`${src} #${j}: cpu ring`);
+      if(!o.inv) fails.push(`${src} #${j}: invariant`);
+      s1.qps.forEach((Q,q)=>{ const P=st.qps[q]; if(Q.nicDb<P.nicDb||Q.db<P.db) fails.push(`${src} #${j}: doorbell not monotone`);
+        if(!(Q.ci<=Q.nicDb&&Q.nicDb<=Q.req&&Q.req<=Q.ready&&Q.ready<=Q.resv)) fails.push(`${src} #${j}: counter order`);
+        for(let i=0;i<Q.nicDb;i++) if(!Q.slots[i].written) fails.push(`${src} #${j}: doorbell covers unwritten slot ${i}`); });
+      if(st.choices){
+        if(!st.choices.includes(st.rule)) fails.push(`${src} #${j}: answer not in choices`);
+        if(new Set(st.choices).size!==st.choices.length) fails.push(`${src} #${j}: duplicate choices`);
+        if(st.choices.length<3) fails.push(`${src} #${j}: <3 choices`);
+        // fixed compositions, whatever the answer: submit 1 spin + 3 other, fetch 1 “nothing” + 3 fetch
+        if(st.op.k==='C'&&(st.choices.length!==4||st.choices.filter(isSpin).length!==1)) fails.push(`${src} #${j}: submit step is not 1 spin + 3 other: ${st.choices.join(' | ')}`);
+        if(st.op.k==='N'&&(st.choices.length!==4||st.choices.filter(isNone).length!==1)) fails.push(`${src} #${j}: fetch step is not 1 nothing + 3 fetch: ${st.choices.join(' | ')}`);
+        if(st.op.k==='P') fails.push(`${src} #${j}: CPU forward asked (it only copies the req mark)`);
+        // no wrong option may state the true (ready, who rings) pair of this submit
+        if(st.op.k==='C'){ const who=r.ringBy===null?'无人':'W'+r.ringBy;
+          st.choices.forEach(c=>{ const m=/^(QP\d )?ready → (\d+) · (敲门铃|写请求字)：(W\d|无人)$/.exec(c); if(c!==st.rule&&m&&+m[2]===r.ready&&m[4]===who) fails.push(`${src} #${j}: a distractor is true: ${c}`); }); }
+      }
+      if(st.choices&&st.auto) fails.push(`${src} #${j}: auto step has choices`);
+      if(!st.choices&&!st.auto) fails.push(`${src} #${j}: played without a reason`);
+    });
+    const A=T.agg, ws=new Set(inp.ops.filter(o=>o.k==='R').map(o=>o.w)), rung=T.states.some(s=>s.result&&s.result.kind==='C'&&s.result.ringBy!==null);
+    // aggregate: options = the warps that take part; answer = the ringer of the last doorbell (from the oracle); always asked
+    // when that is not the last submitter (shared QP, at least 3 warps)
+    const ringers=O.map((o,j)=>o.kind==='C'&&o.rang?T.states[j+1].qps[T.states[j].result.q].slots[o.ready-1].w:null).filter(x=>x!==null), lastSub=(inp.ops.filter(o=>o.k==='C').at(-1)||{}).w;
+    if(A&&(A.rule!=='W'+ringers.at(-1)||A.choices.slice().sort().join()!==[...ws].sort().map(w=>'W'+w).join()||ws.size<3||inp.mode.qp!=='shared')) fails.push(`${src}: aggregate ${A.choices.join(' | ')} / ${A.rule}`);
+    if(!A&&ringers.length&&ws.size>=3&&inp.mode.qp==='shared'&&ringers.at(-1)!==lastSub) fails.push(`${src}: aggregate missing`);
+    return {T,inp}; };
+  // label templates: every distractor must use a template that is the correct answer somewhere (no form leak)
+  const TPL=[['R',/^W\d (在 QP\d )?得到槽 \d+(–\d+)?（resv → \d+）$/],
+    ['spin',/^W\d 自旋：等 (QP\d )?ready 到 \d+$/],
+    ['go',/^(QP\d )?ready → \d+ · (敲门铃|写请求字)：(W\d|无人)$/],
+    ['fetch',/^网卡取 (QP\d )?槽 \d+(–\d+)?(（槽 [\d、]+ 读到旧内容）)?(、QP\d 槽 \d+(–\d+)?(（槽 [\d、]+ 读到旧内容）)?)*$/],
+    ['nofetch',/^网卡什么也不取：没有新门铃$/]];
+  const tpl=c=>{ const x=TPL.find(([,re])=>re.test(c)); return x?x[0]:null; };
+  // ---- simple guessers that know nothing about the mechanism; x = {choices, rule, s (state shown while predicting), hist, inp}
+  const tokz=c=>c.split(/[\s·，、（）()：:→]+/).filter(Boolean);
+  const shared=ch=>{ const T=ch.map(tokz); return T.map((t,i)=>{ let sc=0; T.forEach((u,j)=>{ if(i!==j) sc+=t.filter(y=>u.includes(y)).length; }); return sc; }); };
+  const argBy=(ch,f,better)=>{ let b=0; ch.forEach((c,i)=>{ if(better(f(c,i),f(ch[b],b))) b=i; }); return b; };
+  let gseed=12345; const pickAmong=(x,ok)=>{ const I=x.choices.map((c,i)=>i).filter(i=>ok(x.choices[i])); const J=I.length?I:x.choices.map((c,i)=>i); gseed=(gseed*1103515245+12345)%2147483648; return J[Math.floor(gseed/2147483648*J.length)]; }; // an independent random stream, never the answer
+    const dbSaid=c=>{ const m=/(QP(\d) )?门铃仍为 (\d+)$/.exec(c); return m?{q:m[2]===undefined?null:+m[2],v:+m[3]}:null; };
+  const G={
+    first:x=>0, last:x=>x.choices.length-1,
+    majorityKind:x=>{ const k=x.choices.map(tpl),n={}; k.forEach(y=>n[y]=(n[y]||0)+1); return argBy(x.choices,(c,i)=>n[k[i]],(a,b)=>a>b); },
+    minorityKind:x=>{ const k=x.choices.map(tpl),n={}; k.forEach(y=>n[y]=(n[y]||0)+1); return argBy(x.choices,(c,i)=>n[k[i]],(a,b)=>a<b); },
+    mostShared:x=>{ const S=shared(x.choices); return argBy(x.choices,(c,i)=>S[i],(a,b)=>a>b); },
+    leastShared:x=>{ const S=shared(x.choices); return argBy(x.choices,(c,i)=>S[i],(a,b)=>a<b); },
+    longest:x=>argBy(x.choices,c=>c.length,(a,b)=>a>b), shortest:x=>argBy(x.choices,c=>c.length,(a,b)=>a<b),
+    nonSpin:x=>pickAmong(x,c=>!isSpin(c)), notNothing:x=>pickAmong(x,c=>!isNone(c)),
+    // drop options whose stated doorbell contradicts the yellow mark on the strip
+    stripConsistent:x=>pickAmong(x,c=>{ const d=dbSaid(c); if(!d||!x.s) return true; const Q=x.s.qps[d.q===null?0:d.q]; return !Q||Q.nicDb===d.v; }),
+    // history: avoid the outcome forms already answered earlier in this run
+    antiRepeat:x=>pickAmong(x,c=>!(x.hist||[]).includes(tpl(c))),
+    // history by outcome category (spin / nobody rings / the submitter rings / another warp rings) on submit steps
+    antiRepeatWho:x=>pickAmong(x,c=>!(x.histWho||[]).includes(whoCat(c,x.s))),
+    // aggregate: the warp whose submit comes last in the operation list, or the one that reserves last
+    lastSubmitter:x=>Math.max(0,x.choices.indexOf('W'+(x.inp.ops.filter(o=>o.k==='C').at(-1)||{w:-1}).w)),
+    lastReserver:x=>Math.max(0,x.choices.indexOf('W'+(x.inp.ops.filter(o=>o.k==='R').at(-1)||{w:-1}).w)) };
+  const whoCat=(c,s)=>{ if(isSpin(c)) return 'spin'; const m=/：(W\d|无人)$/.exec(c); return !m?tpl(c):m[1]==='无人'?'none':s&&s.op&&m[1]==='W'+s.op.w?'self':'other'; };
+  const pools={pre:[],C:[],N:[],R:[],agg:[]};
+  const tplAns=new Set(), tplDis={}; const pos4=[0,0,0,0], presetPos=[0,0,0,0];
+  let presetN=0, dupPre=0, dupRnd=0;
+  // outcome signature computed from the results (not from the selection code): two asked steps of one run must differ
+  const sigOf=(s)=>{ const r=s.result, k=s.op.k;
+    // fetches differ by what a wrong rule would take instead: submitted slots past the doorbell (t), reserved slots past it (r)
+    if(k==='R') return 'R'; if(k==='N') return 'N|'+(r.fetched.every(([a,b])=>a===b)?'none':r.stale?'stale':'ok|'+s.qps.some(Q=>Q.ready>Q.nicDb)+s.qps.some(Q=>Q.resv>Q.nicDb)+(s.qps.length>1));
+    if(r.spin){ const Q=s.qps[r.q]; let o='-'; for(let i=Q.ready;i<s.warps[r.w].base;i++) if(!Q.slots[i].written) o=Q.slots[i].w; return 'spin|'+o; }
+    return (r.ringBy===null?'hold':r.ringBy===r.w?'self':'other')+'|'+(r.passes.length>1); };
+  const tally=({T,inp},isPreset)=>{ const seenSig=new Set(), hist=[], histWho=[];
+    T.states.slice(0,-1).forEach(s=>{ if(!s.choices) return;
+      const i=s.choices.indexOf(s.rule); if(s.choices.length===4) pos4[i]++; if(isPreset){ presetPos[i]++; presetN++; }
+      const g=sigOf(s); if(seenSig.has(g)){ if(isPreset) dupPre++; else dupRnd++; } seenSig.add(g);
+      const ta=tpl(s.rule); if(!ta) fails.push('answer matches no template: '+s.rule); tplAns.add(ta);
+      s.choices.forEach(c=>{ if(c===s.rule) return; const td=tpl(c); if(!td) fails.push('distractor matches no template: '+c); tplDis[td]=(tplDis[td]||0)+1; });
+      (isPreset?pools.pre:pools[s.op.k]).push({choices:s.choices,rule:s.rule,s,hist:hist.slice(),histWho:histWho.slice()}); hist.push(ta); if(s.op.k==='C') histWho.push(whoCat(s.rule,s)); });
+    if(!T.agg) return; const a={choices:T.agg.choices,rule:T.agg.rule,inp};
+    if(isPreset){ pools.pre.push(a); const i=T.agg.choices.indexOf(T.agg.rule); presetPos[i]++; presetN++; } else pools.agg.push(a); };
+  const Ts=PRESET_SRC.map(src=>{ const r=check(src); tally(r,true); return r.T; });
+  const randomRuns=(seed0,cb)=>{ let seed=seed0; const rnd=()=>{ seed=(seed*1103515245+12345)%2147483648; return seed/2147483648; }; let runs=0;
+    for(let t=0;t<2000;t++){
+      const cpu=t>=1200, opts=[]; if(rnd()<0.3) opts.push('qp=warp'); if(cpu||rnd()<0.3) opts.push('ring=cpu');
+      const ph=Array(NW).fill('idle'); const toks=[]; let tot=0; const L=4+Math.floor(rnd()*18);
+      for(let i=0;i<L;i++){ const w=Math.floor(rnd()*NW), x=rnd();
+        if(x<0.4&&ph[w]==='idle'){ const n=1+Math.floor(rnd()*3); if(tot+n>MAXS) continue; tot+=n; ph[w]='resv'; toks.push(n>1?`R${w}:${n}`:`R${w}`); }
+        else if(x<0.75&&ph[w]==='resv'){ ph[w]='sub'; toks.push((rnd()<0.2?'c':'C')+w); }
+        else if(x<(cpu?0.85:0.9)) toks.push('N'); else if(opts.includes('ring=cpu')) toks.push('P'); }
+      if(!toks.length) continue; runs++; cb((opts.length?opts.join(' ')+'; ':'')+toks.join(' ')); }
+    return runs; };
+  let predicted=0, total=0, contRuns=0, contAsked=0;
+  const runs=randomRuns(selfTest.seed||11,src=>{ const r=check(src); tally(r,false); let cont=false, asked=false;
+    r.T.states.slice(0,-1).forEach(s=>{ total++; if(s.choices) predicted++; const x=s.result;
+      if(s.op.k==='C'&&r.T.mode.qp==='shared'&&r.T.mode.ring==='gpu'&&(x.spin||x.ringBy===null||x.passes.length>1)){ cont=true; if(s.choices) asked=true; } });
+    if(cont){ contRuns++; if(asked) contAsked++; } });
+  if(runs<1000) fails.push('fewer than 1000 random inputs: '+runs);
+  // every run with a contended shared-queue submit asks about at least one submit (nearly always)
+  if(contAsked<contRuns*0.9) fails.push(`runs with a contended submit but no submit asked: ${contRuns-contAsked}/${contRuns}`);
+  if(predicted/total<0.15) fails.push('too few predicted steps in random runs: '+predicted+'/'+total);
+  for(const td in tplDis) if(!tplAns.has(td)) fails.push(`distractor template “${td}” is never a correct answer (${tplDis[td]} times as distractor)`);
+  // no near-duplicate asked steps within one run (same op, same kind of outcome)
+  if(dupPre) fails.push('near-duplicate predicted steps in a preset: '+dupPre);
+  if(dupRnd) fails.push('near-duplicate predicted steps in random runs: '+dupRnd);
+  // answer position: uniform over the 4 slots on random inputs; on the presets no slot far above a quarter
+  const n4=pos4.reduce((a,b)=>a+b,0), se4=Math.sqrt(0.25*0.75/n4);
+  if(pos4.some(x=>Math.abs(x/n4-0.25)>Math.max(3*se4,0.02))) fails.push('answer position skewed (4 options): '+pos4.join(','));
+  const capPre=Math.ceil(presetN*0.25)+3;
+  if(Math.max(...presetPos)>capPre) fails.push('preset answer positions skewed: '+presetPos.join(','));
+  // guessers: on random pools at most chance + 3 standard errors; on the presets (few steps) at most ceil(n/4)+3 hits
+  const GK={C:['first','last','majorityKind','minorityKind','mostShared','leastShared','longest','shortest','nonSpin','stripConsistent','antiRepeat','antiRepeatWho'],
+    N:['first','last','majorityKind','minorityKind','mostShared','leastShared','longest','shortest','notNothing','antiRepeat'],
+    R:['first','last','mostShared','leastShared','longest','shortest'],
+    agg:['first','last','lastSubmitter'],
+    pre:['first','last','majorityKind','minorityKind','mostShared','leastShared','longest','shortest','nonSpin','stripConsistent','antiRepeat','antiRepeatWho']};
+  const gstats={};
+  for(const k in GK){ const P=pools[k]; gseed=12345; // the same random stream for every pool if(!P.length){ fails.push('no '+k+' predictions to measure'); continue; }
+    const chance=P.reduce((a,x)=>a+1/x.choices.length,0)/P.length, se=Math.sqrt(chance*(1-chance)/P.length), e=gstats[k]={n:P.length,chance,acc:{}};
+    if(k!=='pre'&&P.length<100) fails.push(`too few ${k} predictions to measure: ${P.length}`);
+    for(const g of GK[k]){ const hits=P.filter(x=>x.choices[G[g](x)]===x.rule).length; e.acc[g]=hits/P.length;
+      if(k==='pre'?hits>capPre:e.acc[g]>chance+Math.max(3*se,0.02)) fails.push(`guesser ${g} on ${k}: ${(e.acc[g]*100).toFixed(1)}% (${hits}/${P.length}) vs chance ${(chance*100).toFixed(1)}%`);
+      // and its opposite, “never take what g takes”, which wins when g is far below chance (4-option pools)
+      const anti=(1-e.acc[g])/3; if(k!=='pre'&&k!=='agg'&&anti>chance+Math.max(3*se,0.02)) fails.push(`guesser not-${g} on ${k}: ${(anti*100).toFixed(1)}% vs chance ${(chance*100).toFixed(1)}%`); } }
+  const pSpin=pools.C.filter(x=>isSpin(x.rule)).length/pools.C.length, pNone=pools.N.filter(x=>isNone(x.rule)).length/pools.N.length;
+  // first-attempt scoring: guess → back → guess again, and skip → back → guess, never raise the score
+  { const rec=new Map(); let maxK=3;
+    recordGuess(rec,maxK,3,4,'x','A'); maxK=4;               // wrong first answer at step 3, k moves to 4
+    recordGuess(rec,maxK,3,4,'A','A');                       // back to step 3, answer again correctly
+    let sc=scoreOf(rec,maxK); if(sc.ok!==0||sc.n!==1) fails.push('re-answering raised the score: '+JSON.stringify(sc));
+    maxK=6;                                                   // skipped step 5 (answer shown), then came back
+    const r5=recordGuess(rec,maxK,5,6,'A','A'); sc=scoreOf(rec,maxK);
+    if(!r5.unscored||sc.ok!==0||sc.n!==1) fails.push('a skipped step became scorable: '+JSON.stringify(sc));
+    recordGuess(rec,0,'agg',10,'B','B'); sc=scoreOf(rec,maxK); if(sc.n!==1) fails.push('aggregate counted before it is revealed');
+    sc=scoreOf(rec,10); if(sc.ok!==1||sc.n!==2) fails.push('aggregate not counted at the end: '+JSON.stringify(sc)); }
+  selfTest.stats={runs,predicted,total,contRuns,contAsked,pos4,presetPos,presetN,pSpinC:pSpin.toFixed(3),pNoneN:pNone.toFixed(3),
+    guessers:Object.fromEntries(Object.entries(gstats).map(([k,e])=>[k,{n:e.n,chance:+(e.chance*100).toFixed(1),...Object.fromEntries(Object.entries(e.acc).map(([g,v])=>[g,+(v*100).toFixed(1)]))}]))};
+  // ---- every number quoted in the prose ----
+  const want=(c,m)=>{ if(!c) fails.push('prose: '+m); };
+  const [R,E1,E2,E3,E4]=Ts.map(T=>T.states); const r=R.map(s=>s.result);
+  const predIdx=S=>S.slice(0,-1).map((s,i)=>s.choices?i+1:0).filter(Boolean).join(',');
+  const has=(S,i,c)=>!!S[i].choices&&S[i].choices.includes(c);
+  // which steps are asked (the walkthroughs below refer to them); everything else is played and marked
+  want(predIdx(R)==='2,4,6,7,9'&&R[2].auto==='rep'&&R[4].auto==='rep'&&R[7].auto==='rep'&&R[0].auto==='tick'&&R[9].auto==='tick','default: steps 2, 4, 6, 7, 9 asked; 1, 10 read from the ticks; 3, 5, 8 same kind as an asked step');
+  want(predIdx(E1)==='2,6'&&E1[6].auto==='rep'&&E1[7].auto==='tick','exp1: steps 2 and 6 asked; 7 same kind as 2; 8 read from the ticks');
+  want(predIdx(E2)==='3,4,5','exp2: steps 3, 4, 5 asked');
+  want(predIdx(E3)==='2,4,7','exp3: steps 2, 4, 7 asked');
+  want(predIdx(E4)==='3,4,5'&&E4[5].auto==='tick','exp4: steps 3, 4, 5 asked; the CPU forward (step 6) is read from the req tick');
+  // aggregate (default): who rings the last doorbell
+  want(Ts[0].agg&&Ts[0].agg.rule==='W3'&&Ts[0].agg.choices.length===4,'default aggregate: W3 rings the last doorbell');
+  // default walkthrough
+  want(r[0].base===0&&r[0].n===2&&r[1].base===2&&r[2].base===3&&r[2].n===2&&R[3].qps[0].resv===5&&r[4].base===5&&R[5].qps[0].resv===6,'default reservations W0 0–1, W1 2, W2 3–4 (resv 5), W3 5 (resv 6)');
+  want(has(R,1,'W1 得到槽 0（resv → 1）'),'step 2 offers “start at ready / the doorbell” (slot 0)');
+  want(r[3].kind==='C'&&r[3].w===2&&r[3].spin&&r[3].ready===0&&r[3].wait===3,'step 4: W2 spins, ready 0 ≠ 3');
+  want(has(R,3,'ready → 5 · 敲门铃：W2'),'step 4 offers the unordered distractor (ring to 5)');
+  want(r[5].w===0&&!r[5].spin&&r[5].ready===2&&r[5].ringBy===null&&r[5].db===0,'step 6: W0 ready 0 → 2, no doorbell');
+  want(has(R,5,'ready → 2 · 敲门铃：W0'),'step 6 offers the always-ring distractor');
+  want(r[6].kind==='N'&&r[6].fetched[0].join()==='0,0','step 7: NIC fetches nothing');
+  want(has(R,6,'网卡取 槽 0–1'),'step 7 offers the ready-visible distractor');
+  want(r[7].w===3&&r[7].spin&&r[7].ready===2&&r[7].wait===5,'step 8: W3 stuck at ready = 2, waits for slots 2–4');
+  want(R[8].qps[0].ready===2&&r[8].w===1&&r[8].ready===6&&r[8].ringBy===3&&r[8].db===6&&r[8].passes.join()==='1,2,3','step 9: cascade W1, W2, W3; W3 rings 6');
+  want(has(R,8,'ready → 6 · 敲门铃：W1'),'step 9 offers the wrong ringer W1');
+  want(R[9].ev.filter(e=>e.c==='ready').map(e=>e.t.match(/ready = (\d+)/)[1]).join()==='3,5,6','step 9 ready 2→3→5→6 (4 slots at once)');
+  want(r[9].fetched[0].join()==='0,6','step 10: fetch 0–5');
+  want(R[10].mmio===1&&R[10].dmaR===6,'default: 1 MMIO for 6 WQEs');
+  // experiment 1
+  want(E1.at(-1).mmio===2&&E1.at(-1).dmaR===3,'exp1: 2 MMIO, 3 WQE reads');
+  want(E1[7].result.fetched[0].join()==='1,3'&&E1[5].result.ringBy===null&&E1[1].result.ringBy===0&&E1[6].result.ringBy===2&&E1[6].result.db===3,'exp1: W0 rings at step 2; W1 does not at step 6; W2 rings at step 7; step 8 fetches 1–2');
+  const pl=ledgerSum('proxy'), ib=ledgerSum('ibgda'); want(pl.pcie===5&&pl.hand===4&&ib.pcie===3&&ib.hand===2,'ledger 5/4 vs 3/2');
+  want(BLOG_STEPS.length===10&&BLOG_STEPS.filter(x=>x[0]==='CPU').length===5,'proxy path: 10 steps, 5 of them on the CPU');
+  // experiment 2
+  want(E2[2].result.ringBy===null&&E2[3].qps[0].ready===1&&E2[3].result.ringBy===1&&E2[3].result.ready===2&&E2[3].qps[0].resv===2&&E2[3].result.db===2&&E2[4].result.stale===1&&E2[4].result.fetched[0].join()==='0,2'&&E2[4].rule.includes('槽 0 读到旧内容'),'exp2: W0 does not ring; W1 sees ready = 1, rings 2; fetch 0–1, slot 0 stale');
+  want(has(E2,4,'网卡取 槽 0–1'),'exp2 offers the ignore-stale distractor');
+  // experiment 3
+  const e3=E3.map(s=>s.result);
+  want(e3[1].base===0&&has(E3,1,'W1 在 QP1 得到槽 2（resv → 3）'),'exp3 step 2: W1 gets slot 0 of QP1; the shared-counter answer (slot 2) is offered');
+  want(!e3[3].spin&&e3[3].ringBy===2&&e3[5].ringBy===0&&e3[7].ringBy===3&&e3[8].ringBy===1&&E3.at(-1).mmio===4,'exp3: every submit rings at once, 4 MMIO');
+  want(e3[6].fetched[2].join()==='0,2'&&e3[6].fetched[0].join()==='0,2','exp3: step 7 fetches QP0 0–1 and QP2 0–1');
+  want(64*32===2048,'exp3: P=64, w=32 gives 2048 QPs');
+  // experiment 4
+  const e4=E4.map(s=>s.result);
+  want(e4[2].spin&&e4[3].ringBy===1&&e4[3].req===2&&e4[3].db===0&&e4[4].fetched[0].join()==='0,0'&&e4[5].db[0]===2&&e4[6].fetched[0].join()==='0,2'&&E4.at(-1).mmio===0&&E4.at(-1).cpuMmio===1,'exp4: step 4 req 2 / doorbell 0; step 5 nothing; step 6 CPU rings 2; step 7 fetch 0–1; GPU 0, CPU 1');
+  want(has(E4,3,'ready → 2 · 写请求字：W0'),'exp4 step 4 offers “the submitter writes the request word”');
+  return fails;
+}
+if(typeof window==='undefined'){ const f=selfTest(); console.log(f.length?'FAIL\n'+f.join('\n'):'self-test ok'); if(f.length) process.exitCode=1; }
+</script>
+<script>
+const $=s=>document.querySelector(s);
+const TEXCOL={'#000001':'var(--blue)','#000002':'var(--yellow)','#000003':'var(--teal)','#000004':'var(--red)','#000005':'var(--brown)'};
+function renderTex(){
+  document.querySelectorAll('.tex').forEach(el=>{
+    const tex=el.dataset.src||el.textContent; el.dataset.src=tex;
+    if(window.katex){ try{ katex.render(tex,el,{output:'mathml',displayMode:el.classList.contains('display'),throwOnError:false,colorIsTextColor:true});
+      el.querySelectorAll('[mathcolor]').forEach(n=>{const c=TEXCOL[n.getAttribute('mathcolor').toLowerCase()]; if(c){n.removeAttribute('mathcolor'); n.style.color=c;}}); return; }catch(e){} }
+    el.textContent=tex;
+  });
+}
+$('#openAll').addEventListener('click',()=>document.querySelectorAll('details.more').forEach(d=>d.open=true));
+$('#closeAll').addEventListener('click',()=>document.querySelectorAll('details.more').forEach(d=>d.open=false));
+
+// step ledger (definition section), generated from the same LEDGER the self-test checks
+(function(){
+  const pl=ledgerSum('proxy'), ib=ledgerSum('ibgda');
+  const rows=p=>LEDGER[p].map(r=>`<li>${r[0]}：${r[2]}${r[3]?`（${r[1]}）`:''}</li>`).join('');
+  $('#ledger').innerHTML=`<tr><th>路径</th><th>步骤</th><th>跨 PCIe</th><th>设备间交接</th></tr>`+
+    `<tr><td>proxy（IBRC）</td><td><ul class="plain">${rows('proxy')}</ul></td><td class="n">${pl.pcie}</td><td class="n">${pl.hand}</td></tr>`+
+    `<tr><td>IBGDA</td><td><ul class="plain">${rows('ibgda')}</ul></td><td class="n">${ib.pcie}</td><td class="n">${ib.hand}</td></tr>`;
+})();
+
+const PRESETS=[{name:'默认：W2 先写完',src:PRESET_SRC[0]},{name:'门铃合并',src:PRESET_SRC[1]},{name:'去掉屏障',src:PRESET_SRC[2]},{name:'每 warp 一个 QP',src:PRESET_SRC[3]},{name:'CPU 代敲门铃',src:PRESET_SRC[4]}];
+// rec: first attempt per step (and 'agg'); maxK: furthest step reached, so an answer already shown is never scored
+let T,INP,k=0,maxK=0,rec=new Map(),flash=null,aggSeen=false;
+const presetBox=$('#presets'), choiceBox=$('#choices');
+PRESETS.forEach((p,j)=>{const b=document.createElement('button');b.className='chip';b.textContent=p.name;b.dataset.p=j;b.addEventListener('click',()=>load(p.src));presetBox.append(b,' ')});
+document.querySelectorAll('[data-load]').forEach(b=>b.addEventListener('click',()=>{load(PRESETS[+b.dataset.load].src);$('#lab').scrollIntoView({behavior:'smooth',block:'start'})}));
+$('#custom').addEventListener('submit',e=>{e.preventDefault();load($('#customInput').value)});
+
+function load(src){
+  let inp; try{ inp=parseInput(src); }catch(err){ const e=$('#err'); e.textContent=err.message; e.hidden=false; return; }
+  $('#err').hidden=true; $('#customInput').value=src; INP=inp; T=trace(inp); k=0; maxK=0; rec=new Map(); flash=null; aggSeen=false;
+  presetBox.querySelectorAll('.chip').forEach(b=>b.setAttribute('aria-pressed',String(PRESETS[+b.dataset.p].src===src)));
+  render();
+}
+const last=()=>T.states.length-1;
+const aggPending=()=>!!T.agg&&$('#predict').checked&&k===0&&!aggSeen&&maxK===0; // never after any step was shown
+const predicting=()=>$('#predict').checked&&k<last()&&!!T.states[k].choices&&!aggPending();
+const esc=t=>String(t).replace(/&/g,'&amp;').replace(/</g,'&lt;');
+function tokText(op){ return op.k==='R'?`R${op.w}${op.n>1?':'+op.n:''}`:op.k==='C'?(op.fence?'C':'c')+op.w:op.k; }
+function tokClass(op){ return op.k==='C'&&!op.fence?'c':op.k; }
+function slotState(Q,i){ const sl=Q.slots[i]; if(!sl) return 'free';
+  if(sl.fetched) return sl.stale?'x':'f'; if(i<Q.nicDb) return 'd'; if(i<Q.ready) return 't'; if(sl.written) return 'w'; return 'r'; }
+function changedSlots(s,prev,q){ if(!prev) return []; const a=[]; const Q=s.qps[q], P=prev.qps[q];
+  for(let i=0;i<Math.max(Q.slots.length,P.slots.length);i++) if(slotState(Q,i)!==slotState(P,i)) a.push(i); return a; }
+function stripSVG(s,prev){
+  const multi=s.qps.length>1, S=Math.max(multi?4:8,...s.qps.map(Q=>Q.resv)), bw=38, gap=4, x0=multi?62:28, bh=38;
+  const ptrs=Q=>{ const P=[['ci',Q.ci],['db',Q.nicDb]]; if(T.mode.ring==='cpu') P.push(['req',Q.req]); P.push(['ready',Q.ready],['resv',Q.resv]); return P; };
+  const rowH=bh+18+14*(T.mode.ring==='cpu'?5:4)+8, W=x0+S*(bw+gap)+40;
+  let g='';
+  s.qps.forEach((Q,q)=>{
+    const y0=q*rowH+8, ch=changedSlots(s,prev,q);
+    if(multi) g+=`<text class="qn" x="4" y="${y0+bh/2+4}">QP${q}</text>`;
+    for(let i=0;i<S;i++){
+      const x=x0+i*(bw+gap), sl=Q.slots[i], st=slotState(Q,i);
+      const unf=sl&&sl.written&&!sl.fenced&&!sl.fetched?' unf':'';
+      g+=`<g class="sl s-${st}${unf}${ch.includes(i)?' changed':''}"><rect x="${x}" y="${y0}" width="${bw}" height="${bh}" rx="6"/>`+
+         `<text class="ix" x="${x+4}" y="${y0+10}">${i}</text>`+
+         `<text class="own" x="${x+bw/2}" y="${y0+bh/2+9}" text-anchor="middle">${sl?'W'+sl.w:'·'}</text></g>`;
+    }
+    // boundary ticks: a counter c points at the boundary before slot c
+    const at={}; for(const [nm,v] of ptrs(Q)) (at[v]=at[v]||[]).push(nm);
+    for(const v in at){
+      const x=x0+(+v)*(bw+gap)-gap/2, names=at[v];
+      g+=`<line class="tick t-${names[names.length-1]}" x1="${x}" y1="${y0-4}" x2="${x}" y2="${y0+bh+8}"/>`;
+      names.forEach(nm=>{ const row=ptrs(Q).findIndex(p=>p[0]===nm); g+=`<text class="ptr p-${nm}" x="${x}" y="${y0+bh+20+row*13}" text-anchor="middle">${nm}=${v}</text>`; });
+    }
+  });
+  const H=s.qps.length*rowH+4;
+  return `<svg viewBox="0 0 ${W} ${H}" width="${W}" role="img" aria-label="发送队列：${s.qps.map((Q,q)=>`QP${q} resv ${Q.resv} ready ${Q.ready} 门铃 ${Q.nicDb} 网卡已取 ${Q.ci}`).join('；')}">${g}</svg>`;
+}
+const PH={idle:['空闲','st-idle'],resv:['已预留，写 WQE 中','st-resv'],spin:['自旋：CAS ready 失败','st-spin'],done:['已提交','st-done']};
+const PROXY={R:'proxy 路径：GPU 只把请求描述符写进主存的 proxy 缓冲（跨 PCIe），槽由 CPU 分配。',
+  C:'proxy 路径：CPU 代理线程轮询到请求，在主存里写 WQE、更新 DBR，再由 CPU 做 MMIO 写门铃。',
+  N:'proxy 路径：网卡从主存 DMA 读 WQE，再经 GPUDirect RDMA 从显存读数据。',
+  P:'proxy 路径：整条控制面都在 CPU 上，没有这一跳。'};
+function render(){
+  const s=T.states[k], prev=k>0?T.states[k-1]:null, fb=!!flash, agg=aggPending()&&!fb, pred=predicting()&&!fb, done1=pred&&rec.has(k);
+  $('#lab').classList.toggle('predicting',pred||agg);
+  $('#ops').innerHTML=INP.ops.map((o,j)=>`<span class="op ${tokClass(o)}${(s.done||j<s.opIdx)?' past':''}${!s.done&&j===s.opIdx?' cur':''}">${esc(tokText(o))}</span>`).join('');
+  $('#view').innerHTML=stripSVG(s,prev);
+  const curW=!s.done&&s.op&&s.op.w!==undefined?s.op.w:-1;
+  $('#warps').innerHTML=s.warps.map((W,w)=>{ const [t,c]=PH[W.ph]; const where=W.base>=0?`${T.mode.qp==='warp'?'QP'+w+' ':''}槽 ${W.n>1?W.base+'–'+(W.base+W.n-1):W.base}`:'';
+      const extra=W.ph==='spin'?`，等 ready = ${W.base}`:''; const nf=(W.ph==='spin'||W.ph==='done')&&!W.fenced?' · 无屏障':'';
+      return `<li class="${w===curW?'cur':''}"><span>W${w}</span><span>${where?where+' · ':''}<span class="${c}">${t}${extra}</span>${nf}</span></li>`; }).join('');
+  $('#log').innerHTML=(s.ev.length?s.ev:[{c:'none',d:'',t:'（尚未开始）'}]).map(e=>`<li><span class="dir">${esc(e.d)}</span><span class="${e.c}">${esc(e.t)}</span></li>`).join('');
+  const lastOp=prev?prev.op:null;
+  $('#proxy').innerHTML=lastOp?`<b>对照</b> · ${PROXY[lastOp.k]}`:'';
+  $('#ctrs').innerHTML=`累计：GPU→网卡 MMIO <b>${s.mmio}</b>`+(T.mode.ring==='cpu'?` · CPU→网卡 MMIO <b>${s.cpuMmio}</b>`:'')+` · DMA 读 WQE <b>${s.dmaR}</b>`+(s.stale?` · <span style="color:var(--red)">读到旧内容 <b>${s.stale}</b></span>`:'');
+  // choices: the aggregate question first; while predicting show state k's options; after an answer keep showing that
+  // step's options until “继续”. A step answered before shows its first answer again (only the first attempt counts).
+  choiceBox.innerHTML='';
+  const why=st=>st.auto==='rep'?'（与前面问过的同类，自动执行，不计分）':st.auto==='tick'?'（结果可直接从刻度读出，自动执行，不计分）':'（自动执行，不计分）';
+  const btn=(c,cls,onClick,tab)=>{ const b=document.createElement('button'); b.type='button'; b.className='choice'+(cls?' '+cls:''); b.textContent=c; b.tabIndex=tab?0:-1;
+    b.addEventListener('click',onClick); choiceBox.append(b); };
+  if(agg||(fb&&flash.agg)){
+    T.agg.choices.forEach(c=>btn(c,fb&&c===flash.guess?'fired':'',()=>guessAgg(c),agg));
+    $('#choicesTitle').textContent='整体问题（走完全程再揭晓）';
+    $('#nextop').textContent=T.agg.q;
+  } else {
+    const src=pred?s:(prev||null), r0=done1?rec.get(k):null;
+    if(src&&src.choices) src.choices.forEach(c=>{ let cls='';
+      if(flash){ if(c===flash.guess) cls=flash.ok?'good':'bad'; if(!flash.ok&&c===flash.ans) cls='good'; }
+      else if(r0){ if(c===r0.guess) cls=r0.ok?'good':'bad'; if(!r0.ok&&c===src.rule) cls='good'; }
+      else if(!pred&&c===src.rule) cls='fired';
+      btn(c,cls,()=>guess(c),pred); });
+    else if(src){ const p=document.createElement('p'); p.className='choice'; p.textContent=src.rule; if(!pred&&src!==s) p.classList.add('fired'); choiceBox.append(p); }
+    const nextStep=!s.done&&!pred&&!fb&&!s.choices;
+    $('#choicesTitle').textContent=pred?(done1?'执行后会怎样？（已作答）':maxK>k?'执行后会怎样？（答案已看过，不计分）':'执行后会怎样？'):(fb||prev?(prev&&!prev.choices&&!fb?'刚才这一步的结果（自动执行，不计分）':'刚才这一步的结果'):'下一步');
+    if(pred) $('#nextop').textContent=`第 ${k+1} 步：${s.desc}`;
+    else if(prev) $('#nextop').textContent=`第 ${k} 步：${prev.desc}`+(nextStep?`　→ 接下来第 ${k+1} 步：${s.desc}${why(s)}`:'');
+    else $('#nextop').textContent=s.done?'':`第 ${k+1} 步：${s.desc}${why(s)}`;
+  }
+  $('#nextop').hidden=false;
+  $('#bBack').disabled=k===0; $('#bEnd').disabled=k>=last();
+  $('#bNext').disabled=k>=last()&&!fb; $('#bNext').textContent=fb?(flash.agg?'开始 →':'继续 →'):agg?'跳过整体问题 →':(pred&&!done1?'跳过，直接看答案 →':'下一步 →');
+  const st=$('#status'), where=`第 ${k}/${last()} 步`;
+  const aggRes=()=>{ if(!T.agg) return ''; const g=rec.get('agg'); return ` · 整体问题答案：${T.agg.rule}`+(g?`（你的估计 ${g.guess} ${g.ok?'✓':'✗'}）`:''); };
+  if(flash&&flash.agg) st.textContent='已记下你的估计，走完全程后揭晓';
+  else if(flash) st.innerHTML=(flash.ok?`<span class="good">✓ 正确</span>`:`<span class="bad">✗ 不对</span>，绿色的是正确结果`)+(flash.unscored?' · 答案此前已显示，不计分':flash.again?' · 已作答，只计第一次':'')+` · ${where}`;
+  else if(agg) st.textContent='先估计整次运行的结果，再逐步预测';
+  else if(done1) st.textContent=`已作答（只计第一次）· ${where}`;
+  else if(s.done){ st.textContent=`结束 · 网卡共取 ${s.dmaR} 个 WQE · GPU 敲门铃 ${s.mmio} 次`+(T.mode.ring==='cpu'?` · CPU 敲门铃 ${s.cpuMmio} 次`:'')+(s.stale?` · ${s.stale} 次读到旧内容`:'')+aggRes(); }
+  else st.textContent=where;
+  const sc=scoreOf(rec,maxK); $('#score').textContent=sc.n?`预测 ${sc.ok}/${sc.n}`:'';
+}
+function guess(c){ if(flash||!predicting()) return; const ans=T.states[k].rule, had=rec.has(k);
+  const r=recordGuess(rec,maxK,k,k+1,c,ans); flash={guess:r.guess,ans,ok:r.ok,again:had,unscored:!!r.unscored}; k++; maxK=Math.max(maxK,k); render(); }
+function guessAgg(c){ if(flash||!aggPending()) return; recordGuess(rec,maxK,'agg',last(),c,T.agg.rule); aggSeen=true; flash={agg:true,guess:c}; render(); }
+function step(d){ if(flash&&d>0){ flash=null; render(); return; } flash=null;
+  if(d>0&&aggPending()){ aggSeen=true; render(); return; }
+  k=Math.max(0,Math.min(last(),k+d)); maxK=Math.max(maxK,k); render(); }
+$('#bNext').addEventListener('click',()=>step(1));
+$('#bBack').addEventListener('click',()=>step(-1));
+$('#bReset').addEventListener('click',()=>{k=0;maxK=0;flash=null;rec=new Map();aggSeen=false;render()});
+$('#bEnd').addEventListener('click',()=>{flash=null;aggSeen=true;k=last();maxK=last();render()});
+$('#predict').addEventListener('change',()=>{flash=null;render()});
+document.addEventListener('keydown',e=>{ if(e.target.closest('input,textarea'))return; if(e.key==='ArrowRight')step(1); if(e.key==='ArrowLeft')step(-1); });
+renderTex();
+load(PRESETS[0].src);
+</script>

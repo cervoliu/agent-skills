@@ -1,0 +1,43 @@
+<meta charset="utf-8">
+<title>PL 课程</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;700&family=Noto+Serif+SC:wght@600;900&display=swap">
+<style>
+:root{
+  --bg:#f3f5f6; --panel:#ffffff; --ink:#1a1e23; --muted:#5a6570; --line:#d3dae0; --blue:#1b7aa0; --yellow:#a07400; --edge:#9aa7b2;
+  --f-body:"Noto Sans SC", -apple-system, "PingFang SC", system-ui, sans-serif; --f-head:"Noto Serif SC","Songti SC",serif;
+}
+@media (prefers-color-scheme: dark){ :root:not([data-theme="light"]){ --bg:#101317; --panel:#171b21; --ink:#e7e5e0; --muted:#97a1ab; --line:#29303a; --blue:#58c4dd; --yellow:#f0d25a; --edge:#4a5561; color-scheme:dark } }
+:root[data-theme="dark"]{ --bg:#101317; --panel:#171b21; --ink:#e7e5e0; --muted:#97a1ab; --line:#29303a; --blue:#58c4dd; --yellow:#f0d25a; --edge:#4a5561; color-scheme:dark }
+body{background:var(--bg);color:var(--ink);font-family:var(--f-body);font-size:16px;line-height:1.7;
+  padding-left:max(16px, env(safe-area-inset-left, 0px));padding-right:max(16px, env(safe-area-inset-right, 0px))}
+main{max-width:1080px;margin:0 auto;padding-block:32px 80px}
+h1{font-family:var(--f-head);font-weight:900;font-size:clamp(30px,5vw,44px);margin:0 0 8px;text-wrap:balance}
+h2{font-family:var(--f-head);font-weight:600;font-size:22px;margin:40px 0 8px}
+.lede{color:var(--muted);font-size:17px;max-width:720px}
+.figure{overflow-x:auto;border:1px solid var(--line);border-radius:14px;background:var(--panel);padding:12px;margin:20px 0}
+svg{display:block}
+.edge{fill:none;stroke:var(--edge);stroke-width:1.6}
+.arrow{fill:var(--edge)}
+.node rect{fill:var(--panel);stroke:var(--line);stroke-width:1.2}
+.node.done rect{stroke:var(--blue);stroke-width:1.8}
+.node text{fill:var(--ink);font-family:var(--f-body);font-size:13px}
+.node .sub{fill:var(--muted);font-size:10.5px}
+a.node:hover rect,a.node:focus rect{fill:color-mix(in oklab, var(--blue) 12%, var(--panel))}
+a.node:focus-visible{outline:none} a.node:focus-visible rect{stroke:var(--yellow);stroke-width:2.5}
+.list{display:grid;gap:14px;max-width:760px}
+.item{border-top:1px solid var(--line);padding-top:10px}
+.item h3{margin:0;font-size:16px}
+.item a{color:var(--blue)}
+.item p{margin:4px 0;color:var(--muted);font-size:14px}
+.item .pre{font-size:13px}
+</style>
+<main>
+  <h1>PL 课程</h1>
+  <p class="lede">3 节课，2 条前置依赖，1 个起点。箭头 A → B 表示 B 用到了 A 讲过的内容；每节课只讲一个机制。</p>
+  <div class="figure"><svg viewBox="0 0 208 338" width="208" height="338" role="img" aria-label="PL 课程 的前置依赖图"><defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="arrow" d="M0,0 L10,5 L0,10 z"/></marker></defs><path class="edge" marker-end="url(#ah)" d="M104.0,74.0 C104.0,106.0 104.0,106.0 104.0,138.0"/><path class="edge" marker-end="url(#ah)" d="M104.0,198.0 C104.0,230.0 104.0,230.0 104.0,262.0"/><a class="node done" href="https://claude.ai/artifact/W3dnCnxP7HgKJ6B6er3HsU"><title>把递归解释器的调用栈变成显式数据 K</title><rect x="16.0" y="16.0" width="176" height="58" rx="10"/><text x="104.0" y="49.0" text-anchor="middle"><tspan x="104.0" dy="0">CEK 机器</tspan></text></a><g class="node"><title>图重写的局部规则与最优共享</title><rect x="16.0" y="140.0" width="176" height="58" rx="10"/><text x="104.0" y="165.0" text-anchor="middle"><tspan x="104.0" dy="0">Interaction</tspan><tspan x="104.0" dy="16">Nets</tspan></text><text class="sub" x="184.0" y="153.0" text-anchor="end">待发布</text></g><g class="node"><title>让 token 在 proof net 上游走来计算</title><rect x="16.0" y="264.0" width="176" height="58" rx="10"/><text x="104.0" y="289.0" text-anchor="middle"><tspan x="104.0" dy="0">Geometry</tspan><tspan x="104.0" dy="16">of Interaction</tspan></text><text class="sub" x="184.0" y="277.0" text-anchor="end">待发布</text></g></svg></div>
+  <h2>全部课程</h2>
+  <div class="list"><div class="item"><h3><a href="https://claude.ai/artifact/W3dnCnxP7HgKJ6B6er3HsU">CEK 机器</a></h3><p>把递归解释器的调用栈变成显式数据 K</p><p class="pre">前置：无</p></div><div class="item"><h3>Interaction Nets</h3><p>图重写的局部规则与最优共享</p><p class="pre">前置：CEK 机器</p></div><div class="item"><h3>Geometry of Interaction</h3><p>让 token 在 proof net 上游走来计算</p><p class="pre">前置：Interaction Nets</p></div></div>
+</main>

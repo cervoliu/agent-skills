@@ -1,0 +1,1017 @@
+<meta charset="utf-8">
+<title>RC 可靠传输</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Noto+Sans+SC:wght@400;500;700&family=Noto+Serif+SC:wght@600;900&display=swap">
+<style>
+/* Layout: one reading column (≤720px) interleaved with wide "stage" widgets (≤1080px); sticky top bar */
+:root{
+  --bg:#f3f5f6; --panel:#ffffff; --stage:#e9eef1; --ink:#1a1e23; --muted:#5a6570; --line:#d3dae0;
+  --blue:#1b7aa0; --yellow:#a07400; --teal:#0d7c66; --red:#c0392b; --green:#3b8226; --brown:#985a1c;
+  --f-body:"Noto Sans SC", -apple-system, "PingFang SC", system-ui, sans-serif;
+  --f-head:"Noto Serif SC", "Songti SC", serif;
+  --f-mono:"JetBrains Mono", ui-monospace, Menlo, monospace;
+}
+@media (prefers-color-scheme: dark){ :root:not([data-theme="light"]){
+  --bg:#101317; --panel:#171b21; --stage:#0b0e11; --ink:#e7e5e0; --muted:#97a1ab; --line:#29303a;
+  --blue:#58c4dd; --yellow:#f0d25a; --teal:#5cd0b3; --red:#fc6255; --green:#83c167; --brown:#d1955b; color-scheme:dark } }
+:root[data-theme="dark"]{
+  --bg:#101317; --panel:#171b21; --stage:#0b0e11; --ink:#e7e5e0; --muted:#97a1ab; --line:#29303a;
+  --blue:#58c4dd; --yellow:#f0d25a; --teal:#5cd0b3; --red:#fc6255; --green:#83c167; --brown:#d1955b; color-scheme:dark }
+
+body{background:var(--bg);color:var(--ink);font-family:var(--f-body);font-size:16px;line-height:1.75;
+  padding-left:max(16px, env(safe-area-inset-left, 0px));padding-right:max(16px, env(safe-area-inset-right, 0px))}
+body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top, 0px);z-index:10;background:var(--bg)}
+.top{position:sticky;top:env(safe-area-inset-top, 0px);z-index:5;background:var(--bg);border-bottom:1px solid var(--line);
+  display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;justify-content:space-between;padding-block:10px;max-width:1080px;margin:0 auto}
+.crumb{font-size:13px;color:var(--muted);letter-spacing:.04em}
+.crumb b{color:var(--ink);font-weight:500}
+main{max-width:1080px;margin:0 auto;padding-block:8px 80px}
+.col{max-width:720px;margin:0 auto}
+.kicker{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--blue);margin:40px 0 4px}
+h1{font-family:var(--f-head);font-weight:900;font-size:clamp(30px,5vw,44px);line-height:1.2;margin:0 0 12px;text-wrap:balance}
+h2{font-family:var(--f-head);font-weight:600;font-size:22px;margin:48px 0 8px;text-wrap:balance}
+h3{font-size:12px;font-weight:500;letter-spacing:.1em;color:var(--muted);margin:0 0 8px}
+p{margin:10px 0}
+.lede{font-size:18px;color:var(--muted)}
+code,.mono{font-family:var(--f-mono);font-size:.9em}
+.tex.display{display:block;overflow-x:auto;padding:6px 0;margin:6px 0;font-size:1.12em}
+math{font-family:"STIX Two Math","Cambria Math","Latin Modern Math",math}
+.k-blue{color:var(--blue)} .k-yellow{color:var(--yellow)} .k-teal{color:var(--teal)} .k-red{color:var(--red)}
+.takeaway{border-top:2px solid var(--ink);border-bottom:1px solid var(--line);padding:10px 0;margin:24px 0;font-weight:500}
+pre.code{font-family:var(--f-mono);font-size:13px;line-height:1.6;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 12px;overflow-x:auto}
+ul.plain{padding-left:1.2em;margin:8px 0} ul.plain li{margin:4px 0}
+.loadrow{margin:12px 0 4px}
+
+/* content tree: expandable nodes sit right under the paragraph they deepen; nesting draws the tree */
+details.more{margin:10px 0;border-left:1px solid var(--line);padding-left:14px}
+details.more>summary{cursor:pointer;list-style:none;color:var(--blue);font-weight:500;font-size:15px;padding:2px 0;display:flex;gap:8px;align-items:baseline}
+details.more>summary::-webkit-details-marker{display:none}
+details.more>summary::before{content:"+";font-family:var(--f-mono);color:var(--muted);width:1ch;flex:none}
+details.more[open]>summary::before{content:"−"}
+details.more>summary:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+details.more>.body{padding:2px 0 6px}
+details.more>.body>p:first-child{margin-top:4px}
+details.more details.more>summary{font-size:14.5px}
+.treebtns{display:flex;gap:6px}
+
+/* stage widget (stepper) */
+.stage{background:var(--stage);border:1px solid var(--line);border-radius:14px;padding:18px;margin:24px 0;position:relative}
+.stage-head{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:14px}
+.chip{font:inherit;font-size:13px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:4px 10px;cursor:pointer}
+.chip[aria-pressed="true"]{border-color:var(--blue);color:var(--blue)}
+.chip:focus-visible,.btn:focus-visible,.choice:focus-visible,input:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+#custom{display:flex;gap:6px;flex:1 1 260px;min-width:0}
+#custom input{flex:1;min-width:0;font-family:var(--f-mono);font-size:13px;padding:4px 8px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--ink)}
+.err{color:var(--red);font-size:13px;margin:0 0 10px}
+.pane{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px;min-width:0}
+.lab{display:grid;grid-template-columns:minmax(0,1fr) 260px;gap:14px;align-items:start}
+@media (max-width:760px){.lab{grid-template-columns:minmax(0,1fr)}}
+.choices{display:grid;gap:6px}
+.choice{font:inherit;text-align:left;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:6px 10px;cursor:default}
+.predicting .choice{cursor:pointer}
+.predicting .choice:hover{border-color:var(--yellow)}
+.choice.fired{border-color:var(--ink);box-shadow:0 0 0 1px var(--ink)}
+.choice.good{border-color:var(--green);box-shadow:0 0 0 2px var(--green)}
+.choice.bad{border-color:var(--red);box-shadow:0 0 0 2px var(--red)}
+.controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:16px}
+.btn{font:inherit;font-size:14px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:5px 12px;cursor:pointer}
+.btn.primary{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.btn:disabled{opacity:.4;cursor:default}
+.toggle{display:flex;gap:6px;align-items:center;font-size:14px;margin-left:4px}
+.status{flex:1 1 220px;font-size:14px;color:var(--muted);min-width:0}
+.status .good{color:var(--green)} .status .bad{color:var(--red)}
+.score{font-family:var(--f-mono);font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
+.prereq{font-size:13px;color:var(--muted);margin:-2px 0 0}
+.prereq:empty{display:none}
+.prereq a,.dag a{color:var(--blue)}
+.dag{margin-top:56px;border-top:1px solid var(--line);padding-top:14px;display:grid;gap:6px;font-size:13px;color:var(--muted)}
+.dag .row{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline}
+.dag .lbl{min-width:3.5em}
+.dag .none{opacity:.7}
+@media (prefers-reduced-motion: reduce){*{animation:none!important;transition:none!important}}
+/* ---- rc-transport: requester PSN row, link lanes, responder memory ----
+   lesson colors (same in formulas, widget and prose):
+   blue  #000001 = PSN / data packets (sent by the requester, placed at the responder)
+   yellow #000002 = ePSN (the responder's single expected PSN)
+   teal  #000003 = ACK / acknowledged
+   red   #000004 = loss / NAK
+   ink = current focus (oldest-unacked pointer, current op) */
+.syntax{font-size:12px;color:var(--muted);margin:-4px 0 10px;font-family:var(--f-mono);overflow-wrap:anywhere}
+.nextop{font-family:var(--f-mono);font-size:13px;margin:0 0 10px;padding:6px 8px;border:1px dashed var(--muted);border-radius:8px;overflow-wrap:anywhere}
+.predicting .choice:hover{border-color:var(--ink)}
+.choice{font-size:14px;line-height:1.5}
+.lanes{display:grid;gap:12px}
+.rowlab{font-size:12px;color:var(--muted);margin:0 0 4px;display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline}
+.rowlab b{font-weight:600}
+.cells{overflow-x:auto;padding-bottom:4px}
+.cellrow{display:grid;grid-auto-flow:column;grid-auto-columns:var(--cw,34px);gap:4px;width:max-content}
+.cell{position:relative;height:40px;border:1.5px solid var(--line);border-radius:7px;background:var(--panel);font-family:var(--f-mono);font-size:11px;display:flex;align-items:center;justify-content:center;font-variant-numeric:tabular-nums}
+.cell small{position:absolute;right:3px;top:1px;font-size:9px;color:var(--muted)}
+.cell.unsent{color:var(--muted)}
+.cell.inflight{border-color:var(--blue);color:var(--blue)}
+.cell.acked{border-color:var(--teal);background:color-mix(in oklab,var(--teal) 24%,var(--panel))}
+.cell.uc{border-color:var(--blue);border-style:dashed;color:var(--blue)}
+.cell.placed{border-color:var(--blue);background:color-mix(in oklab,var(--blue) 22%,var(--panel))}
+.cell.una{box-shadow:0 0 0 2px var(--ink)}
+.cell.epsn{box-shadow:0 0 0 2px var(--yellow)}
+.cell.changed{border-width:3px}
+.ptrrow{display:grid;grid-auto-flow:column;grid-auto-columns:var(--cw,34px);gap:4px;width:max-content;font-family:var(--f-mono);font-size:10.5px;height:16px}
+.ptrrow span{text-align:center;white-space:nowrap}
+.k-ink{color:var(--ink);font-weight:600}
+.lane{display:flex;flex-wrap:wrap;gap:4px;min-height:30px;align-items:center}
+.pk{font-family:var(--f-mono);font-size:12px;line-height:1.3;padding:2px 6px;border-radius:6px;border:1.5px solid var(--blue);color:var(--blue);background:var(--panel);display:inline-flex;flex-direction:column;align-items:center}
+.pk small{font-size:9.5px;color:var(--muted);font-family:var(--f-body)}
+.pk.lost{border-color:var(--red);color:var(--red);border-style:dashed;text-decoration:line-through}
+.pk.f-place{background:color-mix(in oklab,var(--blue) 18%,var(--panel))}
+.pk.f-drop,.pk.f-nak,.pk.f-dup{opacity:.7;border-style:dotted}
+.pk.ack{border-color:var(--teal);color:var(--teal)}
+.pk.nak{border-color:var(--red);color:var(--red)}
+.pk.ack.lost,.pk.nak.lost{border-style:dashed;text-decoration:line-through}
+.pk.areq::after{content:"A";font-size:8px;margin-top:-2px;color:var(--muted)}
+.lane .none{font-size:12px;color:var(--muted)}
+.dimlane{opacity:.55}
+.badge{display:inline-block;font-size:11.5px;padding:1px 7px;border-radius:999px;border:1px solid var(--line);color:var(--muted)}
+.badge.nakst{border-color:var(--red);color:var(--red)}
+.badge.ok{border-color:var(--teal);color:var(--teal)}
+.badge.ep{border-color:var(--yellow);color:var(--yellow);font-family:var(--f-mono)}
+.badge.una{border-color:var(--ink);color:var(--ink);font-family:var(--f-mono)}
+.sub{display:grid;grid-template-columns:minmax(0,1fr);gap:14px;margin-top:14px}
+.log{list-style:none;margin:0;padding:0;font-size:13px;line-height:1.6}
+.log li{padding:1px 0;border-bottom:1px dotted var(--line)}
+.log .r{color:var(--red)} .log .t{color:var(--teal)} .log .b{color:var(--blue)} .log .y{color:var(--yellow)} .log .m{color:var(--muted)}
+.ctrs{font-family:var(--f-mono);font-size:12px;color:var(--muted);margin-top:8px;font-variant-numeric:tabular-nums}
+.ctrs b{color:var(--ink);font-weight:600}
+.legend{display:flex;flex-wrap:wrap;gap:4px 12px;font-size:12px;color:var(--muted);margin-top:8px}
+.legend i{display:inline-block;width:11px;height:11px;border-radius:3px;margin-right:4px;vertical-align:-1px;border:1.5px solid}
+.lg-a{background:color-mix(in oklab,var(--teal) 24%,var(--panel));border-color:var(--teal)!important}
+.lg-f{background:var(--panel);border-color:var(--blue)!important}
+.lg-p{background:color-mix(in oklab,var(--blue) 22%,var(--panel));border-color:var(--blue)!important}
+.lg-l{background:var(--panel);border-color:var(--red)!important;border-style:dashed!important}
+table.cmp{border-collapse:collapse;font-size:14px;margin:8px 0;min-width:420px}
+table.cmp th,table.cmp td{border-bottom:1px solid var(--line);padding:4px 10px;text-align:left}
+table.cmp td.n{font-family:var(--f-mono);font-variant-numeric:tabular-nums;text-align:right}
+.tscroll{overflow-x:auto}
+</style>
+
+<div class="top">
+  <div class="crumb">高性能网络与互联课程 · <b>RC 可靠传输</b></div>
+  <div class="treebtns"><button class="chip" id="openAll">全部展开</button><button class="chip" id="closeAll">全部收起</button></div>
+</div>
+
+<main>
+<div class="col">
+  <p class="kicker">InfiniBand Transport</p>
+  <h1>响应端只记一个数：丢一个包，后面的全部重来</h1>
+  <p class="lede">在 RC（Reliable Connected，可靠连接）类型的连接上，网卡把收到的数据直接写进对端内存的最终位置，不留重排缓冲。代价是接收方只能按 PSN（Packet Sequence Number，包序号）顺序一个一个地收：它只维护一个期望值 ePSN（expected PSN），中间缺一个包，后面到的包全部丢弃，由发送方从缺口处整段重发。这种做法叫 go-back-N。</p>
+  <p class="prereq"><!--PREREQ-->前置：<a href="https://claude.ai/artifact/Esdej6yBdUs1L2EBPhQYLj">Verbs 数据通路：队列与门铃</a><!--/PREREQ--></p>
+
+  <h2>问题：数据已经直接写进内存，丢包怎么办</h2>
+  <p>应用在一个 RC 类型的 QP（Queue Pair，一对发送队列 SQ 与接收队列，是一条连接在网卡上的端点）上发一个 32 KB 的 RDMA（Remote Direct Memory Access，远程直接内存访问）WRITE：</p>
+<pre class="code">struct ibv_sge sge = { .addr = (uintptr_t)buf, .length = 32768, .lkey = mr-&gt;lkey };
+struct ibv_send_wr wr = {
+  .wr_id = 7, .sg_list = &amp;sge, .num_sge = 1,
+  .opcode = IBV_WR_RDMA_WRITE,
+  .send_flags = IBV_SEND_SIGNALED,
+  .wr.rdma = { .remote_addr = raddr, .rkey = rkey },  // 对端的目标地址
+};
+ibv_post_send(qp, &amp;wr, &amp;bad);</pre>
+  <p>RDMA WRITE 是单边操作：网卡把本地 <code>buf</code> 直接写进对端内存 <code>raddr</code>，对端 CPU 和应用都不参与；<code>lkey</code>/<code>rkey</code> 是两端注册内存时得到的访问凭证（细节见“单边与双边：SEND/RECV 与 RDMA WRITE/READ”和“内存注册：lkey、rkey 与地址翻译”）。这里只需要知道：数据最终落在 <code>raddr</code> 起的一段连续地址上。</p>
+  <p>路径 MTU（Maximum Transmission Unit，一个包能携带的最大载荷）是 4096 字节时，网卡把这 32 KB 切成 32768 ÷ 4096 = 8 个包发出去。对端网卡收到一个包，就把载荷 DMA（网卡不经 CPU 直接读写内存）到 <code>raddr</code> 加上对应偏移的位置，对端 CPU 全程不参与。</p>
+  <p>现在第 4 个包在交换机里被丢了。TCP 遇到这种情况，接收方内核会把后面先到的段放进重排缓冲，等缺口补上再交给应用。网卡没有这个余地：它同时服务成千上万个 QP，不可能给每个连接都留一块可以无限增长的乱序缓冲。<b>问题是：接收方不缓存任何乱序数据，怎样仍然做到每个字节恰好、按序写一次，并让发送方知道什么时候可以宣布完成？</b></p>
+  <details class="more"><summary>为什么中间的包不能“先写进去再说”</summary><div class="body">
+    <p>RDMA WRITE 只有第一个包带 RETH（RDMA Extended Transport Header，16 字节：远端虚拟地址 8 字节、rkey 4 字节、长度 4 字节），中间的包只有 BTH（基本传输头，下一节定义）和载荷，本身不带地址。响应端靠“这是本消息的第几个包”推算偏移：Linux 软件 RoCE 驱动 rxe 的实现就是在第一个包里取出地址，此后每放置一个包把当前地址加上载荷长度。</p>
+    <p>所以包的位置信息就是它的顺序。缺了一个包，后面的包在不知道缺口有多长时就无从放置；要“先写进去”，就得额外记住每个乱序包对应的偏移，这正是 go-back-N 想省掉的状态。</p>
+  </div></details>
+
+  <h2>出处：IBTA 的可靠连接</h2>
+  <p>InfiniBand（IB）规范（由 IBTA，即 InfiniBand Trade Association 制定，2000 年发布 1.0）为传输层定义了几种服务类型，verbs（应用驱动 RDMA 网卡的编程接口，上面的 <code>ibv_*</code> 函数）里对应 <code>IBV_QPT_RC</code>、<code>IBV_QPT_UC</code>、<code>IBV_QPT_UD</code> 等 QP 类型。RC 的每个包最终都要被对端（累计地）确认，丢包由网卡自己重发；UC（Unreliable Connected）同样按连接收发，但没有确认；UD（Unreliable Datagram）没有连接，一条消息只能是一个包。</p>
+  <p>RC 的恢复方式是经典 ARQ（自动重传请求）协议族里最简单的一种：go-back-N。后来的 RoCE（RDMA over Converged Ethernet）把 InfiniBand 传输层整个搬到以太网上，这套恢复方式也原样继承下来。</p>
+  <p>在“Verbs 数据通路：队列与门铃”里，“网卡执行”被压缩成一个原子动作，执行完就写 CQE。在 RC 上，这一步要展开：网卡发出 WQE（Work Queue Element，应用放进 SQ 的一条工作请求）对应的所有包，<b>等对端确认覆盖了这条 WQE 的最后一个包</b>才写 CQE（Completion Queue Element，网卡告诉应用“这条请求完成了”的记录）。在那之前，这条 WQE 和它的数据缓冲都可能被再读一次用来重发，所以 SQ 槽和 <code>buf</code> 都不能动。</p>
+
+  <h2>定义：PSN、ePSN 与 ACK / NAK</h2>
+  <p>每个 IB 包都带一个 12 字节的 <b>BTH</b>（Base Transport Header，基本传输头），其中 24 位是 <b>PSN</b>（Packet Sequence Number，包序号）。发起操作的一端叫<b>请求端</b>（requester，即上文的发送方），对端叫<b>响应端</b>（responder，接收方）。请求端给一条连接上发出的每个包分配一个递增的 <span class="tex">{\color{#000001}{\mathrm{PSN}}}</span>；同一个字里的最高位是 <b>AckReq</b>，表示“请对这个包回确认”。</p>
+  <p>响应端为这条连接只保存一个数：<b>ePSN</b>（expected PSN，下一个应该到的 PSN），记为 <span class="tex">{\color{#000002}{e}}</span>。一个 PSN 为 <span class="tex">{\color{#000001}{p}}</span> 的包到达时，只有三种情况：</p>
+  <div class="tex display">\begin{cases}
+  {\color{#000001}{p}} = {\color{#000002}{e}}: &amp; \text{放置数据，}\ {\color{#000002}{e}} \leftarrow {\color{#000002}{e}}+1\text{；若带 AckReq，回 } {\color{#000003}{\mathrm{ACK}(p)}} \\[2pt]
+  {\color{#000001}{p}} &lt; {\color{#000002}{e}}: &amp; \text{重复包：丢弃，回 } {\color{#000003}{\mathrm{ACK}(e-1)}} \\[2pt]
+  {\color{#000001}{p}} &gt; {\color{#000002}{e}}: &amp; \text{前面缺包：丢弃；若尚未 NAK，回 } {\color{#000004}{\mathrm{NAK}(e)}}\text{，否则静默}
+  \end{cases}</div>
+  <p>确认放在 4 字节的 AETH（ACK Extended Transport Header）里，由 8 位 syndrome（类型码）区分 ACK（Acknowledgement，确认）和各种 NAK。NAK（Negative Acknowledgement，否定确认）有好几种，这里只用到 <b>NAK-序列错误</b>（PSN sequence error NAK）：它带的 PSN 就是响应端的 <span class="tex">{\color{#000002}{e}}</span>，意思是“我在等这个”。</p>
+  <p>两种回应都是<b>累计</b>的：</p>
+  <div class="tex display">{\color{#000003}{\mathrm{ACK}(a)}} \Rightarrow \text{PSN} \le a \text{ 全部收到},\qquad {\color{#000004}{\mathrm{NAK}(e)}} \Rightarrow \text{PSN} &lt; e \text{ 全部收到，从 } e \text{ 开始重发}</div>
+  <p>第三行最后那个“若尚未 NAK”很关键。响应端发出 NAK 之后进入“丢弃中”状态，直到 <span class="tex">{\color{#000001}{p}}={\color{#000002}{e}}</span> 的包到来才退出；中间再来多少乱序包都不再 NAK。Linux 内核自带一个用 CPU 模拟 RDMA 网卡的软件实现 rxe（soft-RoCE，源码公开，本页多处以它为参照）；在 rxe 里，这就是一个标志位 <code>sent_psn_nak</code>：置位后乱序包直接丢弃，收到按序包时清零。</p>
+  <details class="more"><summary>重复包为什么还要回 ACK</summary><div class="body">
+    <p>重复包出现，说明请求端在重发它以为对方没收到的东西，多半是因为之前的 ACK 丢了。如果响应端只是默默丢弃，请求端会一直超时重发下去。所以响应端丢掉数据（不能再写一次，内存里可能已经被应用改过了），但要再回一个 <span class="tex">{\color{#000003}{\mathrm{ACK}(e-1)}}</span>，把“到哪为止都收到了”重新告诉对方。</p>
+    <p>rxe 对重复的 SEND / WRITE 就是这样做的，源码注释引用的是规范条目 C9-105。重复的 RDMA READ 请求不同：它要求响应端重新读一遍内存、重发读响应，所以响应端需要为最近的 READ 保留资源记录，按 PSN 找回原请求重新执行。</p>
+  </div></details>
+  <details class="more"><summary>24 位 PSN 的回绕与比较</summary><div class="body">
+    <p>PSN 只有 24 位，一条长寿命的连接很快就会绕回 0。所以“<span class="tex">{\color{#000001}{p}} &lt; {\color{#000002}{e}}</span>”不能按普通整数比，而是看模 <span class="tex">2^{24}</span> 的差落在哪一半：</p>
+    <div class="tex display">\operatorname{cmp}({\color{#000001}{p}}, {\color{#000002}{e}}) = \operatorname{sign}\big(\,\text{把 } ({\color{#000001}{p}}-{\color{#000002}{e}}) \bmod 2^{24} \text{ 当作 24 位有符号数}\,\big)</div>
+    <p>rxe 写成 <code>(s32)((psn_a - psn_b) &lt;&lt; 8)</code>：左移 8 位把 24 位差放进 32 位有符号数的高位，符号位就是比较结果。于是 <span class="tex">{\color{#000002}{e}}</span> 之后的 <span class="tex">2^{23}-1</span> 个 PSN 算“未来”，之前的 <span class="tex">2^{23} = 8388608</span> 个算“过去”（重复），各占约一半。起始 PSN 为 16777214 的消息，PSN 依次是 16777214、16777215、0、1……，比较结果与不回绕时完全相同。</p>
+  </div></details>
+
+  <h2>机制：请求端也只记一个数</h2>
+  <p>请求端对应地维护“最老未确认”的 PSN，记为 <span class="tex">\mathit{una}</span>（unacknowledged）。它的全部规则是三行：</p>
+  <div class="tex display">\begin{aligned}
+  {\color{#000003}{\mathrm{ACK}(a)}}\ \text{到达}: &amp;\quad \mathit{una} \leftarrow \max(\mathit{una},\ a+1) \\
+  {\color{#000004}{\mathrm{NAK}(e)}}\ \text{到达}: &amp;\quad \mathit{una} \leftarrow e,\ \ \text{立刻从 } e \text{ 重发到末尾} \\
+  \text{超时}: &amp;\quad \text{从 } \mathit{una} \text{ 重发到末尾}
+  \end{aligned}</div>
+  <p>这就是 go-back-N：不管缺的是哪一个，<b>缺口之后发过的包统统作废重发</b>。响应端因此永远只会看到按序的数据流，放置逻辑和没有丢包时一模一样；代价是一个丢包可能拖着很多本来已经安全到达的包一起重发。rxe 的重发也是这样实现的：重试时从请求端记录的最老未确认 PSN（即 <span class="tex">\mathit{una}</span>）开始，重新走一遍 WQE。</p>
+  <p>超时长度由 QP 属性 <code>timeout</code> 决定：<span class="tex">T_{\text{timeout}} = 4.096\ \mu s \times 2^{\mathit{timeout}}</span>，常见设置（20）约 4.3 s，比微秒级的往返时间长五六个数量级。重试 <code>retry_cnt</code> 次仍无回应，这条请求以错误完成，QP 进入错误状态。</p>
+  <p>谁回 ACK 由 AckReq 位决定。实验台用一个模型：每第 <span class="tex">c</span> 个包和消息的最后一个包带 AckReq，响应端只对带 AckReq 的按序包回 ACK，对每个重复包都回 ACK。因为 ACK 是累计的，几个包共用一个 ACK 也不丢信息，这叫 ACK 合并，<span class="tex">c</span> 就是合并参数。默认 <span class="tex">c=4</span>，8 个包里 103 和 107 带 AckReq。</p>
+  <p>当 <span class="tex">\mathit{una}</span> 越过某条 WQE 的最后一个包，这条 WQE 才算完成，网卡才为它写 CQE。</p>
+  <details class="more"><summary>为什么选 go-back-N：响应端无状态</summary><div class="body">
+    <p>对比选择性重传：响应端要记住哪些 PSN 已经到了、哪些还缺（一张位图），乱序到达的包要么缓存，要么按算出来的偏移先写进内存；请求端要按位图只补缺的那几个。每一项都要在网卡上为每个 QP 留状态。</p>
+    <p>go-back-N 下响应端每个 QP 只要一个 <span class="tex">{\color{#000002}{e}}</span> 和一个“已 NAK”标志位，请求端只要一个 <span class="tex">\mathit{una}</span>。InfiniBand 的链路层本来就是无损的（基于信用的流控，见“InfiniBand 链路层：基于信用的流控”），丢包罕见，用重发的浪费换网卡上的简单，是合理的取舍。</p>
+    <details class="more"><summary>选择性重传：IRN 与新网卡</summary><div class="body">
+      <p>当同一套传输层跑在会丢包的以太网上，这笔账就变了。Mittal 等人在 SIGCOMM 2018 的论文 “Revisiting Network Support for RDMA” 中提出 IRN：网卡改用选择性重传，并把在途包数限制在带宽时延积以内，论文认为这样 RoCE 就可以不依赖 PFC（Priority Flow Control，以太网交换机按优先级向上游发暂停帧的逐跳流控）。此后一些较新的 RDMA 网卡也提供了选择性重传选项，具体型号和开关因厂商而异。</p>
+    </div></details>
+  </div></details>
+  <details class="more"><summary>超时多长、重试几次</summary><div class="body">
+    <p>RC QP 在 <code>ibv_modify_qp</code> 里设置 <code>timeout</code> 和 <code>retry_cnt</code>（man page 中说明它们只对 RC 有效）。<code>timeout</code> 是一个指数：</p>
+    <div class="tex display">T_{\text{timeout}} = 4.096\ \mu s \times 2^{\,\mathit{timeout}}</div>
+    <p>这个公式出自 IB 规范第 1 卷 12.7.34 节（Local Ack Timeout），NCCL 文档对 <code>NCCL_IB_TIMEOUT</code> 的说明里引用了它：取 0 表示无限等待，可取 0–31，NCCL 默认 20，即 <span class="tex">4.096\ \mu s \times 2^{20} \approx 4.3\ s</span>。<code>retry_cnt</code> 可取 0–7，NCCL 默认 7。重试用尽后，这条 WR 以 <code>IBV_WC_RETRY_EXC_ERR</code> 完成（在 verbs 的 <code>ibv_wc_status</code> 枚举里取值为 12，<code>IBV_WC_SUCCESS</code> 为 0，所以 NCCL 报的是“error 12”），QP 进入错误状态。NCCL 文档按“超时 × 重试次数”估算：默认设置下大约 30 秒才报网络错误。</p>
+    <p>和微秒级的往返时间相比，这个超时长了五六个数量级。丢包如果只能靠超时恢复，代价不是多发几个包，而是整条连接停顿数秒。</p>
+    <p>还有一种不同的 NAK：<b>RNR NAK</b>（Receiver Not Ready），表示对端没有预先 post 好接收缓冲，与丢包无关，用单独的 <code>rnr_retry</code> 计数，不在本页的模型里。</p>
+  </div></details>
+  <details class="more"><summary>AckReq 与 ACK 合并（模型）</summary><div class="body">
+    <p>因为确认是累计的，一个 <span class="tex">{\color{#000003}{\mathrm{ACK}(a)}}</span> 同时确认所有 <span class="tex">\le a</span> 的包，响应端不必每包一回。实际多久回一次，取决于实现。在 rxe 中由请求端决定：它在消息的最后一个包上置 AckReq，此外连续超过 64 个包没要求确认时也置一次；响应端只对带 AckReq 的按序包回 ACK。</p>
+  </div></details>
+
+  <h2>实验台</h2>
+  <p>模型按“回合”推进：请求端把能发的包一口气发出，这些包依次到达响应端，回应再依次回到请求端。只要整条消息的发送时间不超过一个往返时间，第一个回应回来之前所有包都已发出；真实网卡虽然是流水线式的，事件顺序也与模型相同。</p>
+  <p>默认场景：一个 32 KB 的 RDMA WRITE，MTU 4096 → 8 个包，PSN 100–107。PSN 103 第一次发送时在链路上丢失；此外，确认 107 的 ACK 第一次返回时会在途中丢失。问题：这条消息一共要发送几个数据包？每批包到达时响应端做什么？每个回应到达时请求端做什么？</p>
+</div>
+
+<section class="stage" id="lab" aria-label="RC 可靠传输实验台">
+  <div class="stage-head">
+    <div role="group" aria-label="预设" id="presets"></div>
+    <form id="custom"><input id="customInput" aria-label="自定义场景：传输 起始PSN 包数 c合并: 丢失列表" placeholder="RC 100 8 c4: 103 a107" spellcheck="false"><button class="chip" type="submit">载入</button></form>
+  </div>
+  <p class="syntax">场景 = RC|UC 起始PSN 包数 [cN]: 丢失列表 · 103 = PSN 103 的数据包第一次发送丢失 · 103*2 = 前两次都丢 · a107 = 第一个 ACK(107) 丢失 · n103 = 第一个 NAK(103) 丢失 · cN = 合并参数：每第 N 个包带 AckReq</p>
+  <p class="err" id="err" hidden></p>
+  <div class="lab">
+    <div class="pane">
+      <div class="lanes">
+        <div><p class="rowlab"><b>请求端</b><span id="reqInfo"></span></p><div class="cells"><div class="cellrow" id="reqRow"></div><div class="ptrrow" id="reqPtr"></div></div></div>
+        <div><p class="rowlab"><b>→ 数据包</b><span id="fwdInfo"></span></p><div class="lane" id="fwd"></div></div>
+        <div><p class="rowlab"><b>← 回应</b><span id="backInfo"></span></p><div class="lane" id="back"></div></div>
+        <div><p class="rowlab"><b>响应端 · 目标内存</b><span id="respInfo"></span></p><div class="cells"><div class="cellrow" id="respRow"></div><div class="ptrrow" id="respPtr"></div></div></div>
+      </div>
+      <div class="legend"><span><i class="lg-f"></i>已发未确认</span><span><i class="lg-a"></i>已确认</span><span><i class="lg-p"></i>已放置</span><span><i class="lg-l"></i>链路上丢失</span><span>角标 ×k = 发送次数 · A = 带 AckReq</span></div>
+    </div>
+    <div class="pane"><h3 id="choicesTitle">下一步</h3><p class="nextop" id="nextop"></p><div class="choices" id="choices"></div></div>
+  </div>
+  <div class="sub">
+    <div class="pane"><h3>这一步发生了什么</h3><ul class="log" id="log"></ul><div class="ctrs" id="ctrs"></div></div>
+  </div>
+  <div class="controls">
+    <button class="btn" id="bReset" title="重置">⟲</button>
+    <button class="btn" id="bBack" title="上一步 (←)">← 上一步</button>
+    <button class="btn primary" id="bNext" title="下一步 (→)">下一步 →</button>
+    <button class="btn" id="bEnd">跳到结尾</button>
+    <label class="toggle"><input type="checkbox" id="predict" checked> 先预测</label>
+    <span class="status" id="status" aria-live="polite"></span>
+    <span class="score" id="score"></span>
+  </div>
+</section>
+
+<div class="col">
+  <h2>默认场景走一遍</h2>
+  <p>两次丢包，响应端走遍了全部四种动作：放置、NAK、静默丢弃、重复包再确认。第 1 步，PSN 100–107 到达响应端，其中 103 已经丢了。响应端放置 100–102，<span class="tex">{\color{#000002}{e}}</span> 推进到 103。接着到的是 104：<span class="tex">{\color{#000001}{104}} &gt; {\color{#000002}{103}}</span>，回 <span class="tex">{\color{#000004}{\mathrm{NAK}(103)}}</span>，进入丢弃状态；105–107 静默丢弃。100–102 虽然已经放好，但没有一个带 AckReq，所以没有单独的 ACK。</p>
+  <p>第 2 步，<span class="tex">{\color{#000004}{\mathrm{NAK}(103)}}</span> 到达请求端。它隐含确认了 100–102，请求端立刻重发 103–107。三种常见的误解会给出别的答案：只重发 103（选择性重传）、从 100 重发（以为 NAK 不确认任何东西）、从 104 重发（以为 NAK 报的是乱序到达的那个包）。</p>
+  <p>第 3 步，103–107 依次到达，全部按序，全部放置，<span class="tex">{\color{#000002}{e}}</span> 变成 108，丢弃状态解除。103 和 107 带 AckReq，于是回 <span class="tex">{\color{#000003}{\mathrm{ACK}(103)}}</span> 和 <span class="tex">{\color{#000003}{\mathrm{ACK}(107)}}</span>。后者在路上丢了。</p>
+  <p>第 4 步，只有 <span class="tex">{\color{#000003}{\mathrm{ACK}(103)}}</span> 到达，<span class="tex">\mathit{una}</span> = 104。请求端不知道 104–107 发生了什么：数据丢了和 ACK 丢了，在它看来完全一样。没有 NAK 可依，只能等超时。</p>
+  <p>第 5 步超时，从 <span class="tex">\mathit{una}</span> = 104 重发 104–107。注意它不是从上一次 NAK 的 103 开始，也不是从头重发。第 6 步这 4 个包对响应端全是重复包（<span class="tex">{\color{#000002}{e}}=108</span>），数据丢弃，每个都回一次 <span class="tex">{\color{#000003}{\mathrm{ACK}(107)}}</span>。第 7 步这些 ACK 到达，<span class="tex">\mathit{una}</span> = 108，写 CQE。</p>
+  <div class="tex display">\underbrace{8}_{\text{首发}} + \underbrace{5}_{\text{NAK 后重发 103–107}} + \underbrace{4}_{\text{超时后重发 104–107}} = 17 \text{ 个数据包}</div>
+  <p>为一条 8 个包的消息发了 17 个数据包，其中 9 个是重发。目标内存里每个包仍然只被写了一次，并且按 PSN 顺序写。</p>
+
+  <h2>实验一：丢在哪里，代价就有多大</h2>
+  <p>只丢一个数据包，而且不是最后一个。8 个包的消息，丢 101 和丢 106：响应端怎样回应？各一共要发送几个数据包？</p>
+  <div class="loadrow"><button class="chip" data-load="1">在实验台载入：丢 101</button> <button class="chip" data-load="2">载入：丢 106</button></div>
+  <p>设消息有 <span class="tex">n</span> 个包，丢的是第 <span class="tex">i</span> 个（从 0 数，PSN = 起始 + <span class="tex">i</span>）。响应端收到第 <span class="tex">i+1</span> 个时回 <span class="tex">{\color{#000004}{\mathrm{NAK}}}</span>，请求端从 <span class="tex">i</span> 重发到末尾：</p>
+  <div class="tex display">\text{重发数} = n - i,\qquad \text{总发送数} = 2n - i</div>
+  <p>8 个包的消息，丢 101（<span class="tex">i=1</span>）要重发 7 个，共发 15 个；丢 106（<span class="tex">i=6</span>）只重发 2 个，共发 10 个。丢得越靠前越贵：被拖累的是缺口之后所有已经安全到达的包。</p>
+  <p>放到一条长期满速的连接上，“缺口之后已经发出的包”就是一个往返时间内在途的包数。设在途窗口为 <span class="tex">W</span> 个包，每个包以概率 <span class="tex">q</span> 独立丢失（模型）。窗口最前面那个包每失败一次，就浪费 <span class="tex">W</span> 个发送机会；失败次数的期望是 <span class="tex">q/(1-q)</span>，成功那次花 1 个。记 <span class="tex">\eta</span> 为有效吞吐，即真正交付的包占全部发送包的比例：</p>
+  <div class="tex display">\mathbb{E}[\text{每交付 1 个包的发送数}] = 1 + W\,\frac{q}{1-q}\quad\Longrightarrow\quad \eta = \frac{1-q}{1-q+W q}</div>
+  <p><span class="tex">q</span> 很小时 <span class="tex">\eta \approx 1 - Wq</span>：丢包率的影响被放大了 <span class="tex">W</span> 倍。<span class="tex">W</span> 约等于带宽 × RTT（Round-Trip Time，往返时间）÷ MTU：100 Gb/s、RTT 10 µs、4 KiB MTU 时约 31 个包；400 Gb/s、RTT 20 µs 时约 244 个包。</p>
+  <div class="tscroll"><table class="cmp">
+    <tr><th>丢包率 <span class="tex">q</span></th><th><span class="tex">W = 31</span> 时的有效吞吐 <span class="tex">\eta</span></th><th><span class="tex">W = 244</span> 时的 <span class="tex">\eta</span></th></tr>
+    <tr><td class="n">0.01%</td><td class="n">99.7%</td><td class="n">97.6%</td></tr>
+    <tr><td class="n">0.1%</td><td class="n">97.0%</td><td class="n">80.4%</td></tr>
+    <tr><td class="n">1%</td><td class="n">76.2%</td><td class="n">28.9%</td></tr>
+  </table></div>
+  <p>这还是乐观估计：公式假设每次丢包都能被 NAK 及时发现。这个假设是否总成立，留给实验三、实验四检验。InfiniBand 靠链路层基于信用的流控（下游先告诉上游自己还有多少缓冲，上游只在有余量时才发）做到基本不丢包，所以这套恢复够用；把它搬到以太网上的 RoCE，就必须先把以太网变成无损的。</p>
+
+  <h2>实验二：ACK 丢了</h2>
+  <p><code>RC 100 8 c4: a103</code>：数据全部到达，但响应端发出的 ACK(103) 在返回途中丢了。请求端还需要重发吗？</p>
+  <div class="loadrow"><button class="chip" data-load="3">在实验台载入：ACK(103) 丢失</button></div>
+  <p>响应端回 <span class="tex">{\color{#000003}{\mathrm{ACK}(103)}}</span> 和 <span class="tex">{\color{#000003}{\mathrm{ACK}(107)}}</span>，前一个丢了。第 2 步后一个到达，<span class="tex">\mathit{una}</span> 直接从 100 跳到 108，消息完成，总共 8 个包，一次重发都没有。</p>
+  <p>累计确认让每个 ACK 都覆盖它之前的全部历史，所以中间的 ACK 丢了无所谓，只要后面还有一个能到。这也是可以放心合并 ACK 的原因。默认场景里丢的是<b>最后</b>一个 ACK，后面没有别的 ACK 来补位，才需要超时。</p>
+
+  <h2>实验三：丢的是最后一个包</h2>
+  <p><code>RC 100 8 c4: 107</code>：丢的是最后一个包 107。响应端会回 NAK 吗？这条消息一共要发送几个包？再把合并参数改成 <code>c1</code>（每个包都带 AckReq），看总数怎样变化。</p>
+  <div class="loadrow"><button class="chip" data-load="4">在实验台载入：尾包丢失</button> <button class="chip" data-load="5">载入：尾包丢失，c1</button></div>
+  <p>响应端放置 100–106，因为 103 带 AckReq 而回了 <span class="tex">{\color{#000003}{\mathrm{ACK}(103)}}</span>。107 丢了，之后再没有包到达，响应端没有任何乱序包可以触发 NAK。第 2 步请求端确认到 103，只能等；第 3 步超时，从 104 重发 104–107。第 4 步 104–106 是重复包，各回一次 <span class="tex">{\color{#000003}{\mathrm{ACK}(106)}}</span>，107 被放置并回 <span class="tex">{\color{#000003}{\mathrm{ACK}(107)}}</span>。共发送 12 个包。</p>
+  <p>请求端不知道丢的是 107，它只知道 104 之后都没被确认。104–106 明明已经到了，只是因为 ACK 被合并而没有被确认，所以也要重发。把合并参数改成 <code>c1</code>（每个包都带 AckReq），<span class="tex">\mathit{una}</span> 会推进到 107，超时后只重发 1 个，共 9 个。合并 ACK 省下的回应流量，在尾部丢包时要用重发的数据来还。</p>
+
+  <h2>实验四：重发的包又丢了</h2>
+  <p><code>RC 100 8 c4: 103*2</code>：103 第一次发送和第一次重发都丢了。重发的 104–107 到达时，响应端会再发一个 NAK 吗？如果第二次丢的不是 103，而是缺口之后的重发包 105（<code>RC 100 8 c4: 103 105*2</code>），又会怎样？</p>
+  <div class="loadrow"><button class="chip" data-load="6">在实验台载入：重发又丢</button> <button class="chip" data-load="8">载入：缺口之后的重发包又丢</button></div>
+  <p>第 1 步、第 2 步与默认场景一样，NAK(103) 换来重发 103–107。第 3 步重发的 103 又丢了，104–107 到达时响应端<b>仍处于已发过 NAK 的丢弃状态</b>（它的 <span class="tex">{\color{#000002}{e}}</span> 还是 103，从没等到过 103），于是全部静默丢弃，什么也不回。</p>
+  <p>第 4 步，请求端在超时之前收不到任何东西，超时后从 <span class="tex">\mathit{una}</span> = 103 重发。第 5 步全部放置，第 6 步完成。共发送 8 + 5 + 5 = 18 个包，并且多等了一个完整的超时。</p>
+  <p>“每个序列错误只 NAK 一次”的好处是：一阵乱序包只换来一个 NAK，请求端不会反复从同一点回退。代价是：NAK 一旦白发（重发的缺口包又丢了，或者 NAK 本身在返回途中丢失），恢复就退化成超时。如果丢的是缺口之后的重发包，缺口包到达时已经解除了丢弃状态，响应端还能再发一个 NAK：<code>RC 100 8 c4: 103 105*2</code> 靠 <span class="tex">{\color{#000004}{\mathrm{NAK}(105)}}</span> 恢复，不经过超时，共发送 16 个包。</p>
+  <p>把实验三、实验四合起来，实验一里 <span class="tex">\eta</span> 公式漏掉的情况是：尾包、最后一个 ACK、NAK 本身或重发的缺口包（PSN = ePSN 的那个）一丢，没有任何乱序包能触发新的 NAK，只能等秒级的超时。</p>
+
+  <h2>实验五：同样的丢包放到 UC 上</h2>
+  <p><code>UC 100 8: 103</code>：同样丢 103，但连接类型换成 UC，它也有 PSN 和 <span class="tex">{\color{#000002}{e}}</span>，却没有 ACK 和 NAK。响应端怎么处理后面的包？请求端最后报告什么？</p>
+  <div class="loadrow"><button class="chip" data-load="7">在实验台载入：UC 丢包</button></div>
+  <p>104 到达时 <span class="tex">{\color{#000001}{p}} \ne {\color{#000002}{e}}</span>，响应端把这条消息剩下的包全部丢弃，直到下一条消息的第一个包到来才重新同步（rxe 里是 <code>drop_msg</code> 标志），不回任何东西。</p>
+  <p>第 1 步响应端只放置了 100–102。第 2 步看请求端：它在最后一个包发出去之后就写了成功的 CQE（rxe 中非 RC 的 WQE 发完即算完成，RC 的则要等确认）。结果是：发送方以为成功，接收方的目标缓冲区里只有前 3 个包的数据，剩下的内容不可信，而且没有任何一方收到错误。UC 适合由上层自己做校验或可以容忍丢失的场景；需要“写进去就一定完整”时只能用 RC。</p>
+  <details class="more"><summary>UD：一条消息只能是一个包</summary><div class="body">
+    <p>UD 没有连接：每个 WR 要自己带上目的地，即 <code>ibv_post_send</code> 的 <code>wr.ud</code> 里的地址句柄 <code>ah</code>、对端 QP 号 <code>remote_qpn</code> 和 <code>remote_qkey</code>。同一个 UD QP 可以发给任意多个对端，这是它的扩展性来源。</p>
+    <p>没有连接就没有跨包的 PSN 状态可以依赖，所以 UD 的一条消息必须装进一个包：长度不能超过 MTU。rxe 引用规范 C10-93.1.1 处理超长 UD 消息：不发出任何包，也不报错。也没有重发，丢了就是丢了。</p>
+    <p>RC 要为每个通信对端建一个 QP：<span class="tex">N</span> 个进程两两全连接需要 <span class="tex">O(N^2)</span> 个 QP，网卡上的连接状态随规模膨胀。UD 一个 QP 就能对所有对端收发，所以一些大规模 MPI 实现曾用 UD 做小消息和控制通道；NVIDIA（Mellanox）网卡的 DC（Dynamically Connected，厂商扩展）则按需临时建立连接，在两者之间折中。这一段只是概括性背景，具体做法因 MPI 库和网卡代际而异。</p>
+  </div></details>
+
+  <h2>小结</h2>
+  <p class="takeaway">RC 的两端各只记一个数：响应端的 <span class="tex">{\color{#000002}{e}}</span> 只接受 <span class="tex">{\color{#000001}{p}}={\color{#000002}{e}}</span> 的包，请求端的 <span class="tex">\mathit{una}</span> 只随累计的 <span class="tex">{\color{#000003}{\mathrm{ACK}}}</span> 前进；<span class="tex">{\color{#000004}{\mathrm{NAK}(e)}}</span> 或超时让请求端从缺口处整段重发。</p>
+  <ul class="plain">
+    <li>数据永远按序、恰好一次地写进最终地址，响应端不需要重排缓冲。</li>
+    <li>一个丢包的代价是缺口之后所有在途的包：单条消息里是 <span class="tex">n-i</span>，满速连接上是窗口 <span class="tex">W</span>，有效吞吐 <span class="tex">\eta = (1-q)/(1-q+Wq)</span>。</li>
+    <li>ACK 累计，所以中间 ACK 丢失无害；尾包、最后一个 ACK、NAK 或重发的缺口包丢失时没有东西能触发 NAK，只能等 <span class="tex">4.096\ \mu s \times 2^{\mathit{timeout}}</span> 的超时。</li>
+    <li>UC 去掉了确认：丢一个包，整条消息作废，两端都不知道。</li>
+  </ul>
+
+  <h2>接下来</h2>
+  <p>本页的结论都建立在“丢包很少”上。InfiniBand 链路层保证了这一点；以太网不行，交换机队列一满就丢。RoCEv2 把同一套 BTH、PSN 和 go-back-N 装进 UDP/IP 包，于是必须在以太网上补一个“满了就喊停、不丢包”的机制，这是“RoCEv2 与 PFC：在以太网上造一张无损网络”的主题。实验一的 <span class="tex">\eta</span> 公式会在那里再出现一次：关掉 PFC（Priority Flow Control，交换机按优先级向上游发暂停帧的逐跳流控）时，交换机丢包会直接变成 go-back-N 的重发。</p>
+
+  <!-- generated by courses/build_nav.py from the course manifest; do not hand-edit -->
+  <nav class="dag" aria-label="课程图"><!--DAGNAV--><div class="row"><span class="lbl">前置</span><a href="https://claude.ai/artifact/Esdej6yBdUs1L2EBPhQYLj">Verbs 数据通路：队列与门铃</a></div><div class="row"><span class="lbl">后续</span><a href="https://claude.ai/artifact/WckXBcANvrDc3AMQNYDSZj">RoCEv2 与 PFC：在以太网上造一张无损网络</a></div><div class="row"><span class="lbl">课程图</span><a href="https://claude.ai/artifact/189ok5G174EYoZ7TNtBHQY">高性能网络与互联课程</a></div><!--/DAGNAV--></nav>
+</div>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
+<script id="logic">
+// ---- pure logic: no DOM. Round model of one RC (or UC) message: requester una, responder ePSN, go-back-N. ----
+const M24=16777216;
+const psnOf=(inp,i)=>(inp.s+i)%M24;
+const ackReq=(inp,i)=>(i+1)%inp.c===0||i===inp.n-1;
+const HELP='格式是“RC|UC 起始PSN 包数 [cN]: 丢失列表”，例如 RC 100 8 c4: 103 a107';
+function parseInput(src){
+  const m=/^\s*(RC|UC)\s+(\d+)\s+(\d+)(?:\s+c\s*(\d+))?\s*(?:[:：]\s*(.*))?$/i.exec(src);
+  if(!m) throw new Error(HELP);
+  const mode=m[1].toUpperCase(), s=+m[2], n=+m[3], c=m[4]===undefined?4:+m[4];
+  if(s>=M24) throw new Error(`PSN 只有 24 位，起始 PSN 要在 0 到 16777215 之间，现在是 ${s}`);
+  if(n<1||n>16) throw new Error(`包数要在 1 到 16 之间，现在是 ${n}`);
+  if(c<1||c>16) throw new Error(`合并参数 c 要在 1 到 16 之间，现在是 ${c}`);
+  const inp={mode,s,n,c,dataLoss:new Array(n).fill(0),respLoss:{}};
+  const toks=(m[5]||'').trim().split(/[\s,，、]+/).filter(Boolean);
+  let total=0;
+  for(const tok of toks){
+    const t=/^([anAN]?)(\d+)(?:[*×xX](\d+))?$/.exec(tok);
+    if(!t) throw new Error(`不认识 “${tok}”：数据包丢失写 PSN（如 103），连丢两次写 103*2；ACK 丢失写 a107，NAK 丢失写 n103`);
+    const psn=+t[2], k=t[3]?+t[3]:1, idx=((psn-s)%M24+M24)%M24;
+    if(psn>=M24||idx>=n) throw new Error(`PSN ${psn} 不在这条消息里：消息的 PSN 是 ${psnOf(inp,0)}–${psnOf(inp,n-1)}`);
+    if(k<1||k>5) throw new Error(`“${tok}”的次数要在 1 到 5 之间`);
+    const kind=t[1].toLowerCase();
+    if(kind&&mode==='UC') throw new Error('UC 没有 ACK 和 NAK，丢失列表里只能写数据包的 PSN');
+    if(kind) inp.respLoss[kind+idx]=(inp.respLoss[kind+idx]||0)+k; else inp.dataLoss[idx]+=k;
+    total+=k;
+  }
+  if(total>12) throw new Error(`丢失次数合计最多 12 次，现在是 ${total} 次`);
+  return inp;
+}
+function idxRanges(inp,xs){ // indices -> "100–102、104"
+  const a=[...new Set(xs)].sort((x,y)=>x-y), out=[]; let i=0;
+  while(i<a.length){ let j=i; while(j+1<a.length&&a[j+1]===a[j]+1) j++;
+    out.push(j>i?`${psnOf(inp,a[i])}–${psnOf(inp,a[j])}`:`${psnOf(inp,a[i])}`); i=j+1; }
+  return out.join('、');
+}
+const range=(a,b)=>{ const r=[]; for(let i=a;i<b;i++) r.push(i); return r; };
+function respList(inp,rs){ const out=[];
+  for(const r of rs){ const l=`${r.t}(${psnOf(inp,r.i)})`, last=out[out.length-1]; if(last&&last.l===l) last.k++; else out.push({l,k:1}); }
+  // runs of >=3 single ACKs with consecutive PSNs: ACK(100)…ACK(106) -> "ACK(100–106) 各一个"
+  const res=[]; for(let j=0;j<out.length;){ let m=j; const a=rs.length&&out[j].k===1&&/^ACK/.test(out[j].l);
+    if(a){ while(m+1<out.length&&out[m+1].k===1&&/^ACK/.test(out[m+1].l)&&+out[m+1].l.slice(4,-1)===(+out[m].l.slice(4,-1)+1)%M24) m++; }
+    if(m-j>=2){ res.push(`ACK(${out[j].l.slice(4,-1)}–${out[m].l.slice(4,-1)}) 各一个`); j=m+1; }
+    else { res.push(out[j].k>1?`${out[j].l}×${out[j].k}`:out[j].l); j++; } }
+  return res.join('、'); }
+
+// responder: processes one burst in order. o = wrong-variant flags (used only to generate distractors;
+// ackOff = AckReq on the first packet of every group of c instead of the last)
+function respond(inp,st,burst,o={}){
+  let e=st.e, nak=st.nak, ucDrop=st.ucDrop; const placed=[], resps=[], fate={};
+  if(o.nakFresh) nak=false; // misconception: the NAK latch resets with every new burst
+  for(const p of burst){ if(p.lost){ fate[p.i]='lost'; continue; } const i=p.i;
+    if(inp.mode==='UC'&&!o.asRC){
+      if(o.ucBuffer){ placed.push(i); if(i===e) e++; fate[i]='place'; continue; }
+      if(ucDrop||i!==e){ if(o.ucAck&&!ucDrop) resps.push({t:'ACK',i:e-1}); ucDrop=true; fate[i]='drop'; continue; }
+      placed.push(i); e++; fate[i]='place'; continue; }
+    if(i===e&&!(o.latch&&nak)){ placed.push(i); e++; nak=false; fate[i]='place';
+      if(!o.noAck&&(o.ackAll||(o.ackLast?i===inp.n-1:o.ackOff?i%inp.c===0||i===inp.n-1:ackReq(inp,i)))) resps.push({t:'ACK',i}); }
+    else if(i<e){ fate[i]='dup';
+      if(o.dupReplace){ placed.push(i); if(ackReq(inp,i)) resps.push({t:'ACK',i}); }
+      else if(o.dupNak){ if(!nak){ nak=true; resps.push({t:'NAK',i:e}); } }
+      else if(!o.dupSilent) resps.push({t:'ACK',i:e-1}); }
+    else { // out of sequence (p > e)
+      if(o.buffer){ placed.push(i); fate[i]='place'; if(!nak){ nak=true; resps.push({t:'NAK',i:e}); } continue; }
+      if(o.silentOOO){ fate[i]='drop'; continue; }
+      if(!nak||o.nakEach){ nak=true; resps.push({t:'NAK',i:e}); fate[i]='nak'; } else fate[i]='drop'; }
+  }
+  if(o.tailNak&&inp.mode==='RC'&&e<inp.n&&!nak) resps.push({t:'NAK',i:e}); // misconception: the responder notices a missing tail
+  return {placed,resps,e,nak,ucDrop,fate};
+}
+function rLabel(inp,r){
+  return (r.placed.length?`放置 ${idxRanges(inp,r.placed)}`:'不放置任何数据')+'；'+(r.resps.length?`回 ${respList(inp,r.resps)}`:'不回任何包'); }
+
+// requester: processes the responses that arrived. o = wrong-variant flags
+function reqProcess(inp,st,resps,o={}){
+  const n=inp.n, acked=st.acked.slice(); let restart=null;
+  const cnt={}; resps.forEach(r=>{ if(!r.lost){ const k=r.t+r.i; cnt[k]=(cnt[k]||0)+1; } });
+  for(const r of resps){ if(r.lost) continue;
+    if(r.t==='ACK'){ if(o.ignoreRep&&cnt[r.t+r.i]>1) continue;
+      if(o.nonCum) acked[r.i]=true; else for(let j=0;j<(o.tcpAck?r.i:r.i+1);j++) acked[j]=true; }
+    else { if(!o.nakNoAck) for(let j=0;j<r.i;j++) acked[j]=true; restart=o.nakAfter?r.i+1:r.i; } }
+  let una=acked.indexOf(false); if(una<0) una=n;
+  let act;
+  if(restart!==null){ const from=o.nakNoAck?una:restart; if(from>=n) return null; act={k:'resend',from,only:!!o.selective}; }
+  else if(una===n) act={k:'done'};
+  else if(o.eager) act={k:'resend',from:una};
+  else if(o.eagerSel) act={k:'resend',from:una,only:true};
+  else act={k:'wait'};
+  return {acked,una,act,restart};
+}
+function actLabel(inp,act,imm){
+  if(act.k==='done') return '全部完成，写 CQE'; if(act.k==='wait') return '等待超时'; if(act.k==='fatal') return 'QP 报错，不再重发'; if(act.k==='idle') return '继续等待，不重发';
+  return (imm?'立刻':'')+(act.only?`只重发 ${psnOf(inp,act.from)}`:`重发 ${idxRanges(inp,range(act.from,inp.n))}`); }
+// a requester label is self-consistent when completion goes with "everything acknowledged" (and only then) and a resend
+// does not start inside the acknowledged range; recombined labels that fail this can be struck without the mechanism
+function qConsistent(inp,l){ const [a,b]=l.split('；'), ix=p=>((+p-inp.s)%M24+M24)%M24, acked=new Set();
+  if(a!=='尚无确认') a.replace('已确认 ','').split('、').forEach(r=>{ const [x,y]=r.split('–'); for(let i=ix(x);i<=ix(y===undefined?x:y);i++) acked.add(i); });
+  const all=acked.size===inp.n, m=/重发 (\d+)/.exec(b);
+  if(/全部完成/.test(b)) return all;
+  if(all) return false;
+  return !m||!acked.has(ix(m[1])); }
+function qLabel(inp,q){ const ak=[]; q.acked.forEach((b,i)=>{ if(b) ak.push(i); });
+  return (ak.length?`已确认 ${idxRanges(inp,ak)}`:'尚无确认')+'；'+actLabel(inp,q.act,true); }
+// semantic key: "只重发 X" and "重发 X" mean the same when only one packet is left
+const canon=l=>l.replace(/只重发/g,'重发');
+// mulberry32-driven Fisher-Yates shuffle: the answer's slot carries no information
+function order(labels,seed){ let a=(seed*2654435761+0x6D2B79F5)>>>0;
+  const rnd=()=>{ a=(a+0x6D2B79F5)>>>0; let t=a; t=Math.imul(t^(t>>>15),t|1); t^=t+Math.imul(t^(t>>>7),t|61); return ((t^(t>>>14))>>>0)/4294967296; };
+  const r=labels.slice(); for(let i=r.length-1;i>0;i--){ const j=Math.floor(rnd()*(i+1)); [r[i],r[j]]=[r[j],r[i]]; } return r; }
+function strHash(str){ let h=2166136261>>>0; for(let i=0;i<str.length;i++){ h^=str.charCodeAt(i); h=Math.imul(h,16777619)>>>0; } return h; }
+// ---- surface guessers: strategies that pick an option without the mechanism. Each returns a score per option; the guesser picks a top scorer.
+const toks=c=>c.split(/[；、：，\s()（）×]+/).filter(Boolean);
+const kindOf=c=>{ const h=c.split('；').pop(); return /完成|成功/.test(h)?'done':/等待|等对端/.test(h)?'wait':/重发/.test(h)?'resend':/错误/.test(h)?'err':/不回/.test(h)?'none':/NAK/.test(h)?'nak':/ACK/.test(h)?'ack':'other'; };
+const GUESS={
+  longest:ch=>ch.map(c=>c.length),
+  shortest:ch=>ch.map(c=>-c.length),
+  sharedTok:ch=>{ const f={}; ch.forEach(c=>new Set(toks(c)).forEach(t=>f[t]=(f[t]||0)+1)); return ch.map(c=>[...new Set(toks(c))].reduce((a,t)=>a+f[t],0)); },
+  majHalf:ch=>{ if(!ch.every(c=>c.includes('；'))) return ch.map(()=>0); const f=[{},{}];
+    ch.forEach(c=>c.split('；').forEach((x,j)=>{ if(j<2) f[j][x]=(f[j][x]||0)+1; })); return ch.map(c=>{ const p=c.split('；'); return (f[0][p[0]]||0)+(f[1][p[1]]||0); }); },
+  majKind:ch=>{ const f={}; ch.forEach(c=>f[kindOf(c)]=(f[kindOf(c)]||0)+1); return ch.map(c=>f[kindOf(c)]); },
+};
+// the odd-one-out strategies: pick the option least like the others
+for(const g of ['sharedTok','majHalf','majKind']) GUESS['odd_'+g]=ch=>GUESS[g](ch).map(v=>-v);
+const topIdx=sc=>{ const mx=Math.max(...sc); return sc.map((v,i)=>v===mx?i:-1).filter(i=>i>=0); };
+// calibrated leak cost: for each guesser a seeded coin with P = 1/m decides whether, on this step, the guesser should hit
+// (target 1) or miss (target 0); the set closest to those targets wins. Over many steps every guesser then hits about 1/m
+// of the time: neither "pick the longest" nor "never pick the longest" beats chance.
+const mix=x=>{ x=Math.imul(x^(x>>>16),0x45d9f3b); x=Math.imul(x^(x>>>16),0x45d9f3b); return ((x^(x>>>16))>>>0)/4294967296; };
+function leakCost(set,ci,seed){ let cost=0, gi=0; const ch=1/set.length;
+  for(const g in GUESS){ const top=topIdx(GUESS[g](set)), h=top.includes(ci)?1/top.length:0, t=mix((seed^0x9e3779b9)+0x632be5ab*(++gi))<ch?1:0;
+    cost+=(g.startsWith('odd_')||g==='shortest'?1:g==='majKind'?3:2)*(h-t)**2; } return cost; }
+function halvesVary(set){ if(!set.every(l=>l.includes('；'))) return true;
+  const h=[0,1].map(j=>new Set(set.map(l=>l.split('；')[j]))); return h[0].size>=2&&h[1].size>=2; }
+function combos(arr,m,start=0,acc=[],out=[]){ if(acc.length===m){ out.push(acc.slice()); return out; }
+  for(let i=start;i<arr.length&&out.length<1500;i++){ acc.push(arr[i]); combos(arr,m,i+1,acc,out); acc.pop(); } return out; }
+// the answer plus distractors: `must` (if any) is always included; the rest is the combination with the lowest guesser leak.
+// The pool is shuffled with the seed first, so no distractor is favoured by its position in `dis`.
+function choiceSet(correct,dis,seed,want=4,must=null,pins=[],okSynth=()=>true){
+  const seen=new Set([canon(correct)]), base=[correct], pool=[];
+  for(const x of [must,...pins]) if(x&&!seen.has(canon(x))){ seen.add(canon(x)); base.push(x); }
+  for(const d of dis){ if(d&&!seen.has(canon(d))){ seen.add(canon(d)); pool.push(d); } }
+  // "X；Y" labels: also offer recombinations of the halves seen in the real misconceptions. Real distractors are single
+  // perturbations of the answer, so the answer tends to be their centre; recombined halves let the set form a grid
+  // (a1；b1, a1；b2, a2；b1, a2；b2) in which no half and no token singles the answer out.
+  const synth=new Set();
+  if([correct,...pool].every(l=>l.includes('；'))){
+    const H=[0,1].map(j=>[...new Set([...base,...pool].map(l=>l.split('；')[j]))]);
+    for(const a of H[0]) for(const b of H[1]){ const l=a+'；'+b; if(okSynth(l)&&!seen.has(canon(l))){ seen.add(canon(l)); pool.push(l); synth.add(l); } } }
+  const sp=order(pool,seed^0x5bd1e995), m=Math.min(want-base.length,sp.length);
+  let best=null, bc=Infinity;
+  for(const c of combos(sp,m)){ const set=[...base,...c], cost=leakCost(set,0,seed)+(halvesVary(set)?0:1)+0.15*c.filter(l=>synth.has(l)).length;
+    if(cost<bc-1e-9){ bc=cost; best=c; } }
+  const out=order([...base,...(best||[])],seed); out.synth=(best||[]).filter(l=>synth.has(l)); return out; }
+// step signature: two steps with the same signature ask the same thing (only the numbers differ)
+const runs=xs=>xs.filter((x,j)=>j===0||x!==xs[j-1]).join(',');
+function sigOf(inp,res,arr){
+  if(res.kind==='R') return `R:${runs(Object.keys(res.fate).sort((a,b)=>a-b).map(i=>res.fate[i]))}|${runs(res.resps.map(r=>r.t))}`;
+  if(res.kind==='Q') return `Q:${runs(arr.map(r=>r.t))}|${res.act}`;
+  return res.kind; }
+
+function clone(s){ return {...s, acked:s.acked.slice(), placed:s.placed.slice(), sent:s.sent.slice(),
+  fwd:s.fwd&&{arrived:s.fwd.arrived,pkts:s.fwd.pkts.map(p=>({...p}))}, back:s.back&&{arrived:s.back.arrived,resps:s.back.resps.map(r=>({...r}))},
+  hist:s.hist, rx:s.rx, ev:[], changedReq:[], changedResp:[]}; }
+// opt.auto: 1-based step numbers that are auto-played (shown, not predicted). Presets carry their own list.
+// Timeout steps are auto-played unless a preset asks for one (pre.ask), and so is any step whose signature an earlier
+// predicted step already had.
+// Outside the presets, the final completion is auto-played unless it is the first requester step (and then on a seeded
+// coin): otherwise "the completion option" would be the answer of most requester predictions.
+function trace(inp,opt={}){
+  const n=inp.n, dl=inp.dataLoss.slice(), rl={...inp.respLoss}, hist=[], rx=[];
+  const pre=presetOf(inp), autoSet=new Set(opt.auto||(pre?pre.auto:[])), pinOf=j=>(!opt.auto&&pre&&pre.pin&&pre.pin[j])||[], scoredSig=new Set(); let nQ=0;
+  const send=(st,from)=>{ const pk=[]; for(let i=from;i<n;i++){ const lost=dl[i]>0; if(lost) dl[i]--; if(st.sent[i]>0) st.retrans++; st.sent[i]++; st.total++; pk.push({i,lost,fate:null}); }
+    st.fwd={arrived:false,pkts:pk}; hist.push({from,pk:pk.map(p=>({i:p.i,lost:p.lost}))}); st.rounds.push(from); };
+  let s={phase:'R',una:0,acked:new Array(n).fill(false),placed:new Array(n).fill(0),e:0,nak:false,ucDrop:false,sent:new Array(n).fill(0),
+    total:0,retrans:0,nAck:0,nNak:0,lastNak:null,fwd:null,back:null,done:false,cqe:null,ev:[],hist,rx,rounds:[],changedReq:[],changedResp:[],placeOrder:[]};
+  send(s,0); s.rounds=[];
+  s.ev=[{c:'b',t:`请求端发出 PSN ${idxRanges(inp,range(0,n))}`}];
+  const states=[], seed0=strHash(JSON.stringify([inp.mode,inp.s,inp.n,inp.c,inp.dataLoss,inp.respLoss]));
+  for(let guard=0;guard<300&&!s.done;guard++){
+    if(s.phase==='R'&&s.fwd.pkts.every(p=>p.lost)){ // nothing reaches the responder: no decision to predict
+      s.fwd.arrived=true; s.fwd.pkts.forEach(p=>p.fate='lost'); s.back=null;
+      s.ev=s.ev.concat([{c:'r',t:'这一轮的数据包全部在链路上丢失，响应端什么也没收到'}]);
+      s.phase=inp.mode==='UC'?'U':'T'; continue; }
+    const snap=clone(s); snap.ev=s.ev; snap.changedReq=s.changedReq; snap.changedResp=s.changedResp; snap.placeOrder=s.placeOrder;
+    const x=clone(s); x.placeOrder=s.placeOrder.slice(); x.rounds=s.rounds.slice();
+    let correct, dis=[], result, must=null, arrQ=[];
+    if(s.phase==='R'){
+      const arr=s.fwd.pkts.filter(p=>!p.lost).map(p=>p.i);
+      snap.desc=arr.length?`PSN ${idxRanges(inp,arr)} ${arr.length>1?'依次':''}到达响应端（ePSN = ${psnOf(inp,s.e)}${s.nak?'，已发过 NAK':''}）`:'这一轮的数据包全部在链路上丢失';
+      const r=respond(inp,s,s.fwd.pkts);
+      correct=rLabel(inp,r);
+      const V=inp.mode==='UC'?[{asRC:true},{ucBuffer:true},{asRC:true,buffer:true},{ucAck:true}]
+        :[{buffer:true},{silentOOO:true},{nakFresh:true},{nakEach:true},{tailNak:true},{dupReplace:true},{dupSilent:true},{dupNak:true},{latch:true},{ackAll:true},{ackLast:true},{noAck:true},
+          {buffer:true,silentOOO:true},{buffer:true,nakEach:true},{nakEach:true,ackAll:true},{silentOOO:true,ackAll:true},{buffer:true,ackAll:true},{dupReplace:true,ackAll:true},{buffer:true,nakFresh:true},{nakFresh:true,ackAll:true},
+          {ackOff:true},{ackOff:true,buffer:true},{ackOff:true,nakEach:true},{ackOff:true,tailNak:true}];
+      dis=V.map(o=>rLabel(inp,respond(inp,s,s.fwd.pkts,o)));
+      if(inp.mode==='UC') dis.push('放置 '+idxRanges(inp,range(s.e,n))+'；不回任何包');
+      dis.push('不放置任何数据；不回任何包');
+      x.e=r.e; x.nak=r.nak; x.ucDrop=r.ucDrop;
+      r.placed.forEach(i=>{ x.placed[i]++; x.changedResp.push(i); x.placeOrder.push(i); });
+      x.fwd.arrived=true; x.fwd.pkts.forEach(p=>p.fate=r.fate[p.i]);
+      const resps=r.resps.map(q=>{ const key=(q.t==='ACK'?'a':'n')+q.i, lost=(rl[key]||0)>0; if(lost) rl[key]--; return {...q,lost}; });
+      resps.forEach(q=>{ if(q.t==='ACK') x.nAck++; else x.nNak++; rx.push({t:q.t,i:q.i,lost:q.lost}); });
+      x.back={arrived:false,resps};
+      const F=r.fate;
+      x.ev=s.fwd.pkts.map(p=>{ const P=psnOf(inp,p.i);
+        if(F[p.i]==='lost') return {c:'r',t:`${P}：在链路上丢失，响应端没看到`};
+        if(F[p.i]==='place') return {c:'b',t:`${P}：PSN = ePSN，放置；ePSN → ${psnOf(inp,p.i+1)}${inp.mode==='RC'&&ackReq(inp,p.i)?'，带 AckReq，回 ACK('+P+')':''}`};
+        if(F[p.i]==='dup') return {c:'t',t:`${P}：PSN < ePSN，重复包，丢弃并回 ACK(${psnOf(inp,r.e-1)})`};
+        if(F[p.i]==='nak') return {c:'r',t:`${P}：PSN > ePSN，丢弃，回 NAK(${psnOf(inp,r.resps.find(q=>q.t==='NAK').i)})，进入丢弃状态`};
+        return {c:'m',t:inp.mode==='UC'?`${P}：本消息已断，丢弃（UC 不回任何包）`:`${P}：PSN > ePSN 且已发过 NAK，静默丢弃`}; });
+      resps.filter(q=>q.lost).forEach(q=>x.ev.push({c:'r',t:`${q.t}(${psnOf(inp,q.i)}) 在返回途中丢失`}));
+      if(inp.mode==='UC') x.phase='U';
+      else x.phase=resps.some(q=>!q.lost)?'Q':'T';
+      result={kind:'R',placed:r.placed.slice(),resps:r.resps.map(q=>({t:q.t,i:q.i})),fate:F};
+    } else if(s.phase==='Q'){
+      const arr=s.back.resps.filter(q=>!q.lost); arrQ=arr;
+      snap.desc=`${respList(inp,arr)} 到达请求端（una = ${psnOf(inp,s.una)}）`;
+      const q=reqProcess(inp,s,s.back.resps);
+      correct=qLabel(inp,q);
+      const V=[{selective:true},{nakNoAck:true},{nakAfter:true},{tcpAck:true},{nonCum:true},{ignoreRep:true},{eager:true},{eagerSel:true},
+               {tcpAck:true,eager:true},{nonCum:true,eager:true},{tcpAck:true,eagerSel:true},{nakNoAck:true,selective:true},{tcpAck:true,selective:true}];
+      const W=V.map(o=>reqProcess(inp,s,s.back.resps,o));
+      dis=W.map(w=>w&&qLabel(inp,w));
+      const keepAck=s.acked.map(Boolean); dis.push(qLabel(inp,{acked:keepAck,act:{k:'wait'}}));
+      // a completion option is in every set, so "全部完成" carries no information by itself: when the answer is not
+      // completion, the completion claim is the forced distractor. When it is, nothing extra is forced (an option that
+      // appeared only on completion steps would itself point at the answer)
+      must=q.act.k!=='done'?qLabel(inp,{acked:q.acked.map(()=>true),act:{k:'done'}}):null;
+      x.acked=q.acked; q.acked.forEach((b,i)=>{ if(b&&!s.acked[i]) x.changedReq.push(i); }); x.una=q.una; x.back.arrived=true;
+      x.ev=arr.map(r=>r.t==='ACK'?{c:'t',t:`ACK(${psnOf(inp,r.i)})：确认 PSN ≤ ${psnOf(inp,r.i)}`}:{c:'r',t:`NAK(${psnOf(inp,r.i)})：确认 PSN < ${psnOf(inp,r.i)}，要求从 ${psnOf(inp,r.i)} 重发`});
+      if(q.restart!==null) x.lastNak=q.restart;
+      if(q.act.k==='done'){ x.done=true; x.cqe='ok'; x.phase='end'; x.ev.push({c:'t',t:`una = ${psnOf(inp,n)}，越过最后一个包：写 CQE`}); }
+      else if(q.act.k==='resend'){ send(x,q.act.from); x.phase='R'; x.ev.push({c:'b',t:`go-back-N：重发 ${idxRanges(inp,range(q.act.from,n))}`}); }
+      else { x.phase='T'; x.ev.push({c:'m',t:`una = ${psnOf(inp,q.una)}，没有 NAK：启动等待，直到超时`}); }
+      result={kind:'Q',una:q.una,act:q.act.k,from:q.act.from};
+    } else if(s.phase==='U'){ // UC requester: what does it report?
+      snap.desc=`请求端发完了 PSN ${idxRanges(inp,range(0,n))}。这条 WQE 在请求端的结局是？`;
+      correct='最后一个包发出后；写成功的 CQE';
+      dis=[`对端确认覆盖 ${psnOf(inp,n-1)} 后；写成功的 CQE`, s.e<n?`超时从 ${psnOf(inp,s.e)} 重发之后；写成功的 CQE`:'超时重发之后；写成功的 CQE',
+           '重试次数用尽后；写错误的 CQE', '最后一个包发出后；不写 CQE', '对端应用处理完数据后；写成功的 CQE'];
+      x.cqe='ok'; x.done=true; x.phase='end'; x.back=null;
+      x.ev=[{c:'m',t:'UC 的 WQE 在最后一个包发出后即算完成：写成功的 CQE，请求端不知道对端丢了什么'}];
+      result={kind:'U'};
+    } else { // T: timeout
+      snap.desc=`超时：迟迟没有新的 ACK 或 NAK${s.lastNak!==null?`（上一个 NAK 是 NAK(${psnOf(inp,s.lastNak)})）`:''}`;
+      correct=actLabel(inp,{k:'resend',from:s.una},false);
+      dis=[actLabel(inp,{k:'resend',from:s.una,only:true}), s.lastNak!==null?actLabel(inp,{k:'resend',from:s.lastNak}):null,
+           actLabel(inp,{k:'resend',from:0}), 'QP 报错，不再重发', '继续等待，不重发'];
+      send(x,s.una); x.phase='R'; x.back=null;
+      x.ev=[{c:'m',t:'超时'},{c:'b',t:`从最老未确认的 ${psnOf(inp,s.una)} 重发 ${idxRanges(inp,range(s.una,n))}`}];
+      result={kind:'T',from:s.una,lastNak:s.lastNak};
+    }
+    if(result.kind==='Q') nQ++;
+    const asked=!!(pre&&!opt.auto&&pre.ask&&pre.ask.includes(states.length+1));
+    const sig=sigOf(inp,result,arrQ), auto=(result.kind==='T'&&!asked)||autoSet.has(states.length+1)||scoredSig.has(sig)
+      ||(!pre&&!opt.auto&&result.kind==='Q'&&result.act==='done'&&(nQ>1||mix(seed0^0x51ed27)<0.5));
+    if(!auto) scoredSig.add(sig);
+    snap.sig=sig; snap.auto=auto; snap.rule=correct; snap.result=result;
+    snap.choices=auto||opt.noChoices?[correct]:choiceSet(correct,dis,seed0+7919*states.length,4,must,pinOf(states.length+1),result.kind==='Q'?l=>qConsistent(inp,l):()=>true);
+    states.push(snap); s=x;
+  }
+  const fin=clone(s); fin.ev=s.ev; fin.changedReq=s.changedReq; fin.changedResp=s.changedResp; fin.placeOrder=s.placeOrder; fin.done=true; states.push(fin);
+  const T={states,inp,hist,rx,agg:null};
+  if(inp.mode==='RC'&&!opt.noAgg) T.agg=aggregate(inp,T,seed0);
+  return T;
+}
+// aggregate question, asked before step 1: how many data packets does the message cost in total?
+// Distractors are totals under misconceptions; the answer's rank among the four is drawn from the seed.
+function aggregate(inp,T,seed){
+  const n=inp.n, total=T.states.at(-1).total, Ts=T.states.filter(s=>s.result&&s.result.kind==='T').map(s=>s.result);
+  const loss=[]; inp.dataLoss.forEach((k,i)=>{ for(let j=0;j<k;j++) loss.push(i); });
+  for(const key in inp.respLoss) for(let j=0;j<inp.respLoss[key];j++) loss.push(+key.slice(1)+(key[0]==='a'?1:0));
+  const alt=o=>trace({...inp,...o},{noAgg:true,noChoices:true,auto:[]}).states.at(-1).total;
+  const cand=[n, 2*n, n+loss.length, n+loss.reduce((a,i)=>a+(n-i),0), loss.length?2*n-Math.min(...loss):null,
+    total+Ts.reduce((a,t)=>a+t.from,0),                                            // a timeout resends the whole message
+    total+Ts.reduce((a,t)=>a+(t.lastNak!==null&&t.lastNak<t.from?t.from-t.lastNak:0),0), // a timeout resends from the last NAK
+    total-Ts.reduce((a,t)=>a+(n-t.from-1),0),                                      // a timeout resends only una
+    alt({c:1}), alt({respLoss:{}})];
+  const below=[...new Set(cand.filter(x=>x!==null&&x>=n&&x<total))].sort((a,b)=>a-b);
+  const above=[...new Set(cand.filter(x=>x!==null&&x>total))].sort((a,b)=>a-b);
+  for(let d=1;above.length<3;d++) if(!above.includes(total+d)) above.push(total+d);
+  for(let d=1;below.length<3&&total-d>n;d++) if(!below.includes(total-d)) below.push(total-d);
+  // rank of the answer among the four: drawn from the seed over the ranks this input allows. A loss-free total equals n,
+  // the least possible, so it is necessarily first; with any resend every rank can be the answer (rank 3 is weighted up
+  // because small n often leaves too few totals below it). Presets fix their rank (aggRank) so the eight spread 2/2/2/2.
+  const pr=presetOf(inp), W=[1,1,1,1.4].map((w,r)=>r<=below.length&&3-r<=above.length?w:0);
+  const u=(order([...Array(1000).keys()],seed^9)[0]+0.5)/1000;
+  let r=0, acc=0; const tw=W.reduce((a,b)=>a+b,0);
+  if(pr&&pr.aggRank!==undefined&&W[pr.aggRank]>0) r=pr.aggRank;
+  else if(tw>0) for(let j=0;j<4;j++){ acc+=W[j]/tw; if(u<acc){ r=j; break; } }
+  const pick=(xs,m,salt)=>order(xs,seed^salt).slice(0,m);
+  const opts=[...pick(below,r,0x1111),total,...pick(above,3-r,0x2222)].sort((a,b)=>a-b);
+  return {q:'这条消息最终一共发送几个数据包（含首发和所有重发）？',rule:`${total} 个`,choices:opts.map(x=>`${x} 个`),total}; }
+
+// ---- independent oracle: tick-based discrete-event simulation on real 24-bit PSNs ----
+function oracle(inp){
+  const n=inp.n, s=inp.s, L=(s+n-1)%M24, D=n+2, TO=4*n+12;
+  const cmp=(a,b)=>((a-b)<<8);               // rxe psn_compare: sign of the 24-bit difference
+  const ix=p=>((p-s)%M24+M24)%M24;
+  const dl=inp.dataLoss.slice(), rl={...inp.respLoss};
+  let una=s, nxt=s, done=false, progress=0, ePSN=s, nak=false, drop=false, sentAll=false;
+  const fwd=[], back=[], tx=[], rx=[], placed=new Array(n).fill(0), order=[];
+  const emit=(t,typ,psn)=>{ const key=(typ==='ACK'?'a':'n')+ix(psn), lost=(rl[key]||0)>0; if(lost) rl[key]--; rx.push({t:typ,i:ix(psn),lost}); back.push({at:t+D,typ,psn,lost}); };
+  for(let t=0;t<200000;t++){
+    while(back.length&&back[0].at===t){ const r=back.shift(); if(r.lost) continue; progress=t;
+      if(r.typ==='ACK'){ if(cmp(r.psn,una)>=0) una=(r.psn+1)%M24; }
+      else { if(cmp(r.psn,una)>0) una=r.psn; nxt=r.psn; } }
+    if(inp.mode==='RC'&&cmp(una,L)>0) done=true;
+    if(inp.mode==='RC'&&!done&&t-progress>=TO){ nxt=una; progress=t; }
+    if(!done&&!sentAll&&cmp(nxt,s)>=0&&cmp(nxt,L)<=0){ const i=ix(nxt), lost=dl[i]>0; if(lost) dl[i]--;
+      tx.push({i,lost}); fwd.push({at:t+D,psn:nxt,lost}); nxt=(nxt+1)%M24; progress=t; if(inp.mode==='UC'&&i===n-1) sentAll=true; }
+    while(fwd.length&&fwd[0].at===t){ const p=fwd.shift(); if(p.lost) continue; const d=cmp(p.psn,ePSN), i=ix(p.psn);
+      if(inp.mode==='UC'){ if(drop||d!==0){ drop=true; continue; } placed[i]++; order.push(i); ePSN=(ePSN+1)%M24; continue; }
+      if(d===0){ placed[i]++; order.push(i); ePSN=(ePSN+1)%M24; nak=false; if((i+1)%inp.c===0||i===n-1) emit(t,'ACK',p.psn); }
+      else if(d<0) emit(t,'ACK',(ePSN-1+M24)%M24);
+      else if(!nak){ nak=true; emit(t,'NAK',ePSN); } }
+    if((done||(inp.mode==='UC'&&sentAll))&&!fwd.length&&!back.length) break;
+  }
+  return {tx,rx,placed,order,done};
+}
+
+// presets: auto = steps that repeat what the default (or an earlier step) already asked, so they are shown but not predicted;
+// ask = timeout steps that are predicted; pin = options a step always offers; aggRank = the aggregate answer's rank (0-3)
+const PRESET_DEF=[
+  // the default asks the timeout (it resends from una, not from the last NAK and not from the start); its step 2 always
+  // offers the misconceptions the walkthrough names (only 103 / from 104)
+  {name:'默认：丢 103 与 ACK(107)',src:'RC 100 8 c4: 103 a107',auto:[],ask:[5],aggRank:0,
+    pin:{1:['放置 100–102；不回任何包','放置 100–102、104–107；回 NAK(103)'],2:['已确认 100–102；立刻只重发 103','已确认 100–102；立刻重发 104–107'],
+      4:['已确认 100–103；立刻重发 104–107','已确认 100–102；立刻重发 103–107'],5:['重发 103–107','重发 100–107','继续等待，不重发']}},
+  // its steps have the same shape as the default's 1-2: only the total is asked
+  {name:'丢 101',src:'RC 100 8 c4: 101',auto:[1,2,3,4],aggRank:3},
+  {name:'丢 106',src:'RC 100 8 c4: 106',auto:[3,4],aggRank:1},
+  // its only scored step: without these pins the answer would be the one option that is not "wait" (a resend and a wait are always offered)
+  {name:'ACK 丢失',src:'RC 100 8 c4: a103',auto:[1],aggRank:0,pin:{2:['尚无确认；立刻重发 100–107','已确认 100–106；等待超时']}},
+  {name:'尾包丢失',src:'RC 100 8 c4: 107',auto:[2,5],aggRank:2},
+  {name:'尾包丢失 c1',src:'RC 100 8 c1: 107',auto:[1,4,5],aggRank:1},
+  {name:'重发又丢',src:'RC 100 8 c4: 103*2',auto:[1,2,5,6],aggRank:2},
+  {name:'UC 丢包',src:'UC 100 8: 103',auto:[],pin:{1:['不放置任何数据；不回任何包','放置 100–102、104–107；回 NAK(103)','放置 100–102、104–107；回 ACK(102)']}},
+  {name:'缺口后的重发包又丢',src:'RC 100 8 c4: 103 105*2',auto:[1,2,5,6],aggRank:3}];
+const PRESET_SRC=PRESET_DEF.map(p=>p.src);
+const inpKey=inp=>JSON.stringify([inp.mode,inp.s,inp.n,inp.c,inp.dataLoss,inp.respLoss]);
+let PRESET_KEYS=null;
+function presetOf(inp){ if(!PRESET_KEYS) PRESET_KEYS=PRESET_DEF.map(p=>inpKey(parseInput(p.src)));
+  const j=PRESET_KEYS.indexOf(inpKey(inp)); return j<0?null:PRESET_DEF[j]; }
+
+// ---- scoring session (pure, driven by the UI): only the first look at a step can score ----
+// hw = furthest state ever shown; a step whose outcome was already shown (k < hw, skipped, or seen with 先预测 off) never scores.
+function sessInit(){ return {k:0,hw:0,rec:{},flash:null}; }
+const sessLast=T=>T.states.length-1;
+function aggPending(S,T,on){ return on&&!!T.agg&&S.k===0&&S.hw===0&&!('A' in S.rec)&&!S.flash; }
+function scorable(S,T,on){ return on&&S.k<sessLast(T)&&!T.states[S.k].auto; }
+function sessAct(S,T,on,a){
+  S={...S,rec:{...S.rec}}; const last=sessLast(T);
+  const reveal=j=>{ if(j<last&&!T.states[j].auto&&!(j in S.rec)) S.rec[j]={skip:true}; };
+  if(a.t==='guess'){
+    if(S.flash) return S;
+    // the aggregate's verdict waits for the end: revealed early, it would settle later steps by subtraction
+    if(aggPending(S,T,on)){ const ok=a.c===T.agg.rule; S.rec.A={guess:a.c,ok}; S.flash={guess:a.c,agg:true}; return S; }
+    if(!scorable(S,T,on)) return S;
+    const ans=T.states[S.k].rule, ok=a.c===ans, fresh=S.k>=S.hw&&!(S.k in S.rec);
+    if(fresh) S.rec[S.k]={guess:a.c,ok};
+    S.flash={guess:a.c,ans,ok,again:!fresh}; S.k++; S.hw=Math.max(S.hw,S.k); return S; }
+  if(a.t==='next'){
+    if(S.flash){ S.flash=null; return S; }
+    if(aggPending(S,T,on)){ S.rec.A={skip:true}; return S; }
+    if(T.agg&&!('A' in S.rec)) S.rec.A={skip:true};
+    if(S.k<last){ reveal(S.k); S.k++; S.hw=Math.max(S.hw,S.k); } return S; }
+  if(a.t==='back'){ S.flash=null; S.k=Math.max(0,S.k-1); return S; }
+  if(a.t==='end'){ S.flash=null; if(T.agg&&!('A' in S.rec)) S.rec.A={skip:true}; for(let j=S.k;j<last;j++) reveal(j); S.k=last; S.hw=last; return S; }
+  if(a.t==='reset') return sessInit();
+  return S; }
+function sessScore(S,T){ const v=Object.entries(S.rec).filter(([j,r])=>!r.skip&&(j!=='A'||S.hw>=sessLast(T))).map(([j,r])=>r);
+  return {ok:v.filter(r=>r.ok).length,n:v.length}; }
+const eta=(W,p)=>(1-p)/(1-p+W*p);
+function selfTest(){
+  const fails=[], traces=[];
+  const check=src=>{ const inp=parseInput(src), T=trace(inp), O=oracle(inp);
+    const tx=[].concat(...T.hist.map(h=>h.pk));
+    if(JSON.stringify(tx)!==JSON.stringify(O.tx)) fails.push(`${src}: transmissions differ\n ${JSON.stringify(tx)}\n ${JSON.stringify(O.tx)}`);
+    if(JSON.stringify(T.rx)!==JSON.stringify(O.rx)) fails.push(`${src}: responses differ`);
+    const fin=T.states.at(-1);
+    if(fin.placed.join()!==O.placed.join()) fails.push(`${src}: placed differ`);
+    if(inp.mode==='RC'){
+      if(!O.done||!fin.cqe) fails.push(`${src}: not completed`);
+      if(O.order.join()!==range(0,inp.n).join()||fin.placed.some(v=>v!==1)) fails.push(`${src}: not in-order exactly-once`);
+      const fromSum=T.hist.slice(1).reduce((a,h)=>a+(inp.n-h.from),0);
+      if(fin.total!==inp.n+fromSum||fin.total!==O.tx.length) fails.push(`${src}: total ${fin.total} vs n+Σ ${inp.n+fromSum}`);
+      // the aggregate question: its answer is the oracle's transmission count, four distinct options
+      if(!T.agg||T.agg.total!==O.tx.length||T.agg.rule!==`${O.tx.length} 个`||!T.agg.choices.includes(T.agg.rule)||new Set(T.agg.choices).size!==4)
+        fails.push(`${src}: aggregate ${T.agg&&T.agg.choices.join('/')} vs ${O.tx.length}`);
+    } else if(T.agg) fails.push(`${src}: UC has no aggregate question`);
+    T.states.slice(0,-1).forEach((st,j)=>{
+      if(st.result.kind==='T'&&!st.auto&&!((presetOf(T.inp)||{}).ask||[]).includes(j+1)) fails.push(`${src} #${j+1}: timeout step must be auto-played`);
+      if(st.auto){ if(st.choices.length!==1||st.choices[0]!==st.rule) fails.push(`${src} #${j+1}: auto step carries choices`); return; }
+      if(!st.choices.includes(st.rule)) fails.push(`${src} #${j+1}: answer not in choices`);
+      if(new Set(st.choices.map(canon)).size!==st.choices.length) fails.push(`${src} #${j+1}: semantically equal choices ${st.choices.join(' | ')}`);
+      if(st.choices.length<3) fails.push(`${src} #${j+1}: <3 choices ${st.choices.join(' | ')}`);
+      if(st.result.kind==='Q'&&!st.choices.some(c=>/全部完成/.test(c))) fails.push(`${src} #${j+1}: Q set without a completion option`);
+    });
+    traces.push(T); return T; };
+  PRESET_SRC.forEach(check);
+  const nPre=traces.length;
+  let seed=11; const rnd=()=>{ seed=(seed*1103515245+12345)%2147483648; return seed/2147483648; };
+  for(let t=0;t<400;t++){
+    const mode=rnd()<0.2?'UC':'RC', n=1+Math.floor(rnd()*12), c=1+Math.floor(rnd()*6), s=rnd()<0.3?M24-1-Math.floor(rnd()*6):Math.floor(rnd()*1000);
+    const toks=[]; const k=Math.floor(rnd()*5);
+    for(let j=0;j<k;j++){ const i=Math.floor(rnd()*n), P=(s+i)%M24, r=rnd();
+      if(mode==='RC'&&r<0.25) toks.push('a'+P); else if(mode==='RC'&&r<0.35) toks.push('n'+P); else toks.push(P+(rnd()<0.3?'*2':'')); }
+    check(`${mode} ${s} ${n} c${c}: ${toks.join(' ')}`);
+  }
+  // parser errors are actionable
+  ['RC 100','XC 1 2','RC 100 20','RC 100 8: 120','UC 100 8: a103','RC 100 8: 103*9','RC 16777216 4'].forEach(src=>{ try{ parseInput(src); fails.push('parser accepted '+src); }catch(e){ if(!/[一-鿿]/.test(e.message)) fails.push('error not Chinese: '+src); } });
+
+  // ---- predictions: which steps are scored, no near-duplicates, no surface leak ----
+  const want=(c,m)=>{ if(!c) fails.push(m); };
+  const scoredOf=T=>T.states.slice(0,-1).map((s,j)=>s.auto?null:j+1).filter(x=>x);
+  const SC={'RC 100 8 c4: 103 a107':'1,2,3,4,5,6,7','RC 100 8 c4: 101':'','RC 100 8 c4: 106':'1,2','RC 100 8 c4: a103':'2','RC 100 8 c4: 107':'1,4',
+    'RC 100 8 c1: 107':'2','RC 100 8 c4: 103*2':'3','UC 100 8: 103':'1,2','RC 100 8 c4: 103 105*2':'3,4'};
+  traces.slice(0,nPre).forEach((T,j)=>want(scoredOf(T).join()===SC[PRESET_SRC[j]],`${PRESET_SRC[j]}: scored steps ${scoredOf(T).join()}`));
+  // near-duplicates: no two scored steps share desc+answer across presets; none repeat within a preset even with digits stripped;
+  // every experiment's preset asks something the default does not
+  const strip=x=>x.replace(/\d+/g,'#'), key=s=>s.desc+'⟂'+s.rule, seen=new Map();
+  const defKeys=new Set(traces[0].states.filter(s=>s.rule&&!s.auto).map(key));
+  traces.slice(0,nPre).forEach((T,j)=>{ const own=new Set();
+    T.states.slice(0,-1).forEach((s,i)=>{ if(s.auto) return; const kk=key(s);
+      if(seen.has(kk)) fails.push(`${PRESET_SRC[j]} #${i+1} repeats ${seen.get(kk)}`); seen.set(kk,`${PRESET_SRC[j]} #${i+1}`);
+      if(own.has(strip(kk))) fails.push(`${PRESET_SRC[j]} #${i+1}: near-duplicate within the preset`); own.add(strip(kk)); });
+    if(j>0){ const nov=T.states.some(s=>s.rule&&!s.auto&&!defKeys.has(key(s)))||(T.agg&&T.agg.total!==traces[0].agg.total);
+      want(nov,`${PRESET_SRC[j]}: predicts nothing the default does not`); } });
+  // same question shape as a scored step of the default (the step signature ignores the numbers): not scored again,
+  // except two steps that test something the default's step does not
+  const SIG_OK={'RC 100 8 c4: a103#2':'the ACK that completes is not the one that was lost: cumulative ACK covers the gap',
+    'RC 100 8 c1: 107#2':'with c1 the ACK reaches 106, so the wait starts one packet before the tail'};
+  const defSig=new Set(traces[0].states.slice(0,-1).filter(s=>!s.auto).map(s=>s.sig));
+  traces.slice(1,nPre).forEach((T,j)=>T.states.slice(0,-1).forEach((s,i)=>{ const id=`${PRESET_SRC[j+1]}#${i+1}`;
+    if(!s.auto&&defSig.has(s.sig)&&!SIG_OK[id]) fails.push(`${id}: same question as a default step (${s.sig})`);
+    if(SIG_OK[id]&&(s.auto||!defSig.has(s.sig))) fails.push(`${id}: whitelist entry is stale`); }));
+  // surface guessers on scored steps: presets (bounded by count) and the 400 random inputs (bounded by rate)
+  const half=(c,j)=>c.split('；')[j]||'', tk=c=>[...new Set(c.split(/[；、：，\s()（）×–]+/).filter(Boolean))];
+  const GS={first:ch=>ch.map((c,i)=>-i),last:ch=>ch.map((c,i)=>i),...GUESS,
+    minKind:ch=>GUESS.majKind(ch).map(v=>-v),
+    sharedTokNorm:ch=>{ const f={}; ch.forEach(c=>tk(c).forEach(t=>f[t]=(f[t]||0)+1)); return ch.map(c=>tk(c).reduce((a,t)=>a+f[t],0)/Math.max(1,tk(c).length)); },
+    majLeft:ch=>ch.map(c=>ch.filter(d=>half(d,0)===half(c,0)).length), minLeft:ch=>ch.map(c=>-ch.filter(d=>half(d,0)===half(c,0)).length),
+    majRight:ch=>ch.map(c=>ch.filter(d=>half(d,1)===half(c,1)).length), minRight:ch=>ch.map(c=>-ch.filter(d=>half(d,1)===half(c,1)).length),
+    centre:ch=>ch.map(c=>ch.filter(d=>d!==c&&(half(d,0)===half(c,0)||half(d,1)===half(c,1))).length)};
+  // conditional tell: an option present only when the answer is completion would decide the step
+  const tell=s=>{ const d=s.choices.find(c=>/全部完成/.test(c)); if(s.choices.some(c=>/对端应用/.test(c))) return d===s.rule?1:0;
+    const rest=s.choices.filter(c=>c!==d); return rest.includes(s.rule)?1/rest.length:0; };
+  const stats=(Ts)=>{ const st={N:0,ch:0,hit:{},exp:{},pos:[0,0,0,0],n4:0,doneOff:0,doneHit:0,nQ:0,pickDone:0,avoidDone:0,agg:[0,0,0,0],nAgg:0};
+    for(const T of Ts){ if(T.agg){ st.nAgg++; st.agg[T.agg.choices.indexOf(T.agg.rule)]++; }
+      for(const s of T.states.slice(0,-1)){ if(s.auto) continue; const a=s.choices.indexOf(s.rule); st.N++; st.ch+=1/s.choices.length;
+        if(s.choices.length===4){ st.n4++; st.pos[a]++; }
+        for(const g in GS){ const t=topIdx(GS[g](s.choices)); st.hit[g]=(st.hit[g]||0)+(t[0]===a?1:0); st.exp[g]=(st.exp[g]||0)+(t.includes(a)?1/t.length:0); }
+        if(s.result.kind==='Q'){ const d=s.choices.filter(c=>/全部完成/.test(c)); st.doneOff+=d.length; st.doneHit+=d.filter(c=>c===s.rule).length;
+          st.tell=(st.tell||0)+tell(s); st.nQ++; if(d.length){ st.pickDone+=d[0]===s.rule?1:0; const rest=s.choices.filter(c=>!d.includes(c)); st.avoidDone+=rest.includes(s.rule)?1/rest.length:0; } } } }
+    return st; };
+  const P=stats(traces.slice(0,nPre)), Rn=stats(traces.slice(nPre));
+  // presets: expected hits with a random tie-break (19 steps are too few for a first-of-ties count), and a cap on that count
+  for(const g in GS){ want(P.exp[g]<=0.33*P.N&&P.hit[g]<=Math.ceil(0.45*P.N),`presets: guesser ${g} expects ${P.exp[g].toFixed(2)}/${P.N} (first-of-ties ${P.hit[g]})`);
+    const r=Rn.hit[g]/Rn.N; want(r>=0.12&&r<=0.33,`random: guesser ${g} hits ${(100*r).toFixed(1)}% (chance ${(100*Rn.ch/Rn.N).toFixed(1)}%)`); }
+  want(Math.max(...P.pos)<=Math.ceil(0.4*P.n4),`presets: answer slot ${P.pos.join('/')}`);
+  want(Math.max(...Rn.pos)<=0.3*Rn.n4&&Math.min(...Rn.pos)>=0.2*Rn.n4,`random: answer slot ${Rn.pos.join('/')}`);
+  want(P.agg.join('/')==='2/2/2/2',`presets: aggregate answer rank ${P.agg.join('/')}`);
+  // a loss-free total is n, necessarily the smallest option; with any resend every rank stays near 1/4
+  const lossy=traces.slice(nPre).filter(T=>T.agg&&T.agg.total>T.inp.n), LR=[0,0,0,0]; lossy.forEach(T=>LR[T.agg.choices.indexOf(T.agg.rule)]++);
+  want(lossy.length>=150&&LR.every(v=>v>=0.18*lossy.length&&v<=0.32*lossy.length),`random: aggregate answer rank with resends ${LR.join('/')}`);
+  // per preset: the default (the preset most learners use) gives no guesser a sure hit on more than 40% of its steps
+  const sc0=traces[0].states.slice(0,-1).filter(s=>!s.auto);
+  for(const g in GS){ const sure=sc0.filter(s=>{ const t=topIdx(GS[g](s.choices)); return t.length===1&&s.choices[t[0]]===s.rule; }).length;
+    want(sure<=Math.ceil(0.4*sc0.length),`default: guesser ${g} sure-hits ${sure}/${sc0.length}`); }
+  for(const [X,nm,hi] of [[P,'presets',0.34],[Rn,'random',0.32]]) want(X.tell/X.nQ<=hi,`${nm}: completion-tell guesser ${(100*X.tell/X.nQ).toFixed(1)}%`);
+  want(P.doneHit>=1&&P.doneOff-P.doneHit>=1&&P.doneHit/P.doneOff<=0.5,`presets: completion option right ${P.doneHit}/${P.doneOff}`);
+  want(Rn.doneHit/Rn.doneOff<=0.4,`random: completion option right ${Rn.doneHit}/${Rn.doneOff}`);
+  // per requester step: "always pick the completion option" and "never pick it" both stay near chance
+  for(const [X,lo,hi,nm] of [[P,0,0.4,'presets'],[Rn,0.15,0.33,'random']]){
+    want(X.pickDone/X.nQ>=lo&&X.pickDone/X.nQ<=hi,`${nm}: pick-completion guesser ${X.pickDone}/${X.nQ}`);
+    want(X.avoidDone/X.nQ<=0.34,`${nm}: avoid-completion guesser ${(100*X.avoidDone/X.nQ).toFixed(1)}%`); }
+  // recombined requester options are self-consistent
+  traces.forEach(T=>T.states.forEach((s,j)=>{ if(s.result&&s.result.kind==='Q'&&!s.auto) (s.choices.synth||[]).forEach(c=>{
+    if(!qConsistent(T.inp,c)) fails.push(`${T.inp.mode} #${j+1}: inconsistent recombined option ${c}`); }); }));
+  traces.forEach(T=>T.states.forEach(s=>{ if(s.result&&s.result.kind==='Q'&&!s.auto&&!qConsistent(T.inp,s.rule)) fails.push(`answer judged inconsistent: ${s.rule}`); }));
+
+  // ---- every number quoted in the prose ----
+  const T0=traces[0], S0=T0.states, R0=S0.map(x=>x.result);
+  want(S0.length===8,'default has 7 steps');
+  want(T0.agg.total===17&&[18,21].every(x=>T0.agg.choices.includes(x+' 个')),'default aggregate 17, offers the timeout misconceptions 18 (from NAK) and 21 (from start)');
+  want(R0[0].kind==='R'&&R0[0].placed.join()==='0,1,2'&&respList(T0.inp,R0[0].resps)==='NAK(103)'&&R0[0].fate[3]==='lost'&&R0[0].fate[4]==='nak'&&[5,6,7].every(i=>R0[0].fate[i]==='drop'),'step 1');
+  want(S0[0].rule==='放置 100–102；回 NAK(103)','step 1 label');
+  want(R0[1].kind==='Q'&&R0[1].act==='resend'&&R0[1].from===3&&R0[1].una===3,'step 2 resend 103-107');
+  // the three misconceptions named in the walkthrough of step 2
+  const q2=(o)=>reqProcess(T0.inp,S0[1],S0[1].back.resps,o).act;
+  want(['已确认 100–102；立刻只重发 103','已确认 100–102；立刻重发 104–107'].every(l=>S0[1].choices.includes(l)),'step 2 offers only-103 and from-104');
+  want(q2({selective:true}).only&&q2({selective:true}).from===3&&q2({nakNoAck:true}).from===0&&q2({nakAfter:true}).from===4,'step 2 misconceptions: only 103 / from 100 / from 104');
+  want(R0[2].kind==='R'&&R0[2].placed.join()==='3,4,5,6,7'&&respList(T0.inp,R0[2].resps)==='ACK(103)、ACK(107)'&&S0[3].back.resps[1].lost,'step 3 + ACK(107) lost');
+  want(R0[3].kind==='Q'&&R0[3].act==='wait'&&R0[3].una===4,'step 4 una 104 wait');
+  want(S0[3].choices.includes('已确认 100–103；立刻重发 104–107'),'step 4 asks wait vs resend with the same acknowledged set');
+  want(R0[4].kind==='T'&&R0[4].from===4&&!S0[4].auto&&!/una|104/.test(S0[4].desc)&&['重发 103–107','重发 100–107'].every(l=>S0[4].choices.includes(l)),'step 5 timeout from 104 (predicted; offers from-NAK 103 and from-start)');
+  want(R0[4].lastNak===3,'step 5: the last NAK was NAK(103)');
+  want(R0[5].kind==='R'&&R0[5].placed.length===0&&respList(T0.inp,R0[5].resps)==='ACK(107)×4','step 6 dup ACK(107)x4');
+  want(R0[6].kind==='Q'&&R0[6].act==='done','step 7 done');
+  const f0=S0.at(-1); want(f0.total===17&&f0.retrans===9&&T0.hist.map(h=>h.pk.length).join()==='8,5,4','17 = 8+5+4, 9 retrans');
+  const acts=new Set(); R0.forEach(r=>{ if(r&&r.kind==='R') Object.values(r.fate).forEach(f=>acts.add(f)); });
+  want(['place','nak','drop','dup'].every(a=>acts.has(a)),'default exercises all four responder actions');
+  const tot=src=>trace(parseInput(src)).states.at(-1).total;
+  want(tot(PRESET_SRC[1])===15&&tot(PRESET_SRC[2])===10&&15===2*8-1&&10===2*8-6&&15-8===7&&10-8===2,'exp1 15 and 10, resend 7 and 2');
+  const W1=Math.round(100e9*10e-6/32768), W2=Math.round(400e9*20e-6/32768);
+  want(W1===31&&W2===244,'W 31 / 244');
+  const pc=x=>(x*100).toFixed(1)+'%';
+  const tab=[[1e-4,'99.7%','97.6%'],[1e-3,'97.0%','80.4%'],[1e-2,'76.2%','28.9%']];
+  tab.forEach(([p,a,b])=>want(pc(eta(31,p))===a&&pc(eta(244,p))===b,'eta table p='+p+' got '+pc(eta(31,p))+' '+pc(eta(244,p))));
+  const T3=traces[3]; want(T3.states.length===3&&T3.states[1].result.act==='done'&&T3.states.at(-1).total===8&&T3.agg.total===8,'exp2 done at step 2, 8 packets');
+  want(T3.states[1].una===0&&T3.states[1].result.una===8&&psnOf(T3.inp,8)===108,'exp2 una 100→108');
+  want(!T3.states[1].auto&&['等待超时','重发'].every(k=>T3.states[1].choices.some(c=>c!==T3.states[1].rule&&c.includes(k))),'exp2 step 2: completion is not the odd kind out');
+  want(T3.states[1].back.resps.length===2&&T3.states[1].back.resps[0].lost&&respList(T3.inp,T3.states[1].back.resps)==='ACK(103)、ACK(107)','exp2 ACK(103) lost, ACK(107) arrives');
+  const T4=traces[4], R4=T4.states.map(x=>x.result);
+  want(R4[0].placed.join()==='0,1,2,3,4,5,6'&&respList(T4.inp,R4[0].resps)==='ACK(103)'&&R4[1].act==='wait'&&R4[1].una===4&&R4[2].kind==='T'&&R4[2].from===4,'exp3 steps 1-3');
+  want(respList(T4.inp,R4[3].resps)==='ACK(106)×3、ACK(107)'&&R4[4].act==='done'&&T4.states.at(-1).total===12,'exp3 steps 4-5, 12 packets');
+  const T5=traces[5]; want(T5.states[1].result.una===7&&T5.states.find(x=>x.result&&x.result.kind==='T').result.from===7&&T5.states.at(-1).total===9,'exp3 c1: una 107, resend 1, total 9');
+  const T6=traces[6], R6=T6.states.map(x=>x.result);
+  want(R6[2].kind==='R'&&R6[2].resps.length===0&&R6[2].fate[3]==='lost'&&[4,5,6,7].every(i=>R6[2].fate[i]==='drop')&&T6.states[2].e===3&&T6.states[2].nak,'exp4 step 3 silent, e still 103');
+  want(R6[3].kind==='T'&&R6[3].from===3&&R6[4].kind==='R'&&R6[5].act==='done'&&T6.states.length===7&&T6.states.at(-1).total===18,'exp4 steps 4-6, 18 packets');
+  want(T6.hist.map(h=>h.pk.length).join()==='8,5,5','exp4 bursts 8+5+5');
+  const T7=traces[7], f7=T7.states.at(-1);
+  want(T7.states.length===3&&f7.placed.join()==='1,1,1,0,0,0,0,0'&&T7.states[0].result.resps.length===0&&T7.states[1].result.kind==='U'&&!T7.states[1].cqe&&f7.cqe==='ok'&&T7.states[1].rule==='最后一个包发出后；写成功的 CQE','exp5 UC: no responses, success CQE predicted last');
+  // exp4 second preset: losing a re-sent packet AFTER the gap packet still gets a fresh NAK (latch cleared by the gap packet)
+  const T8=traces[8], R8=T8.states.map(x=>x.result);
+  want(PRESET_SRC[8]==='RC 100 8 c4: 103 105*2'&&!R8.some(r=>r&&r.kind==='T')&&T8.states.at(-1).total===16&&T8.rx.filter(r=>r.t==='NAK').length===2&&respList(T8.inp,R8[2].resps)==='ACK(103)、NAK(105)','exp4b: NAK(105), no timeout, 16 packets');
+  const noT=src=>{ const T=trace(parseInput(src)); return {T:T.states.some(x=>x.result&&x.result.kind==='T'),tot:T.states.at(-1).total}; };
+  const a2=noT('RC 100 8 c4: 103 104*2'); want(!a2.T&&a2.tot===17&&noT(PRESET_SRC[6]).T,'only losing the re-sent gap packet forces a timeout');
+  want(Math.abs(4.096e-6*2**20-4.295)<0.001&&Math.round(4.096e-6*2**20*7)===30,'timeout 4.3 s, ~30 s');
+  want(2**23===8388608,'2^23');
+  const D0=parseInput(PRESET_SRC[0]); want(range(0,8).filter(i=>ackReq(D0,i)).map(i=>psnOf(D0,i)).join()==='103,107','AckReq on 103,107 for c=4');
+  want(S0[3].e===8&&psnOf(D0,S0[3].e)===108&&S0[6].e===8,'ePSN 108 after step 3');
+  want(f0.una===8&&psnOf(D0,f0.una)===108,'una 108 at end');
+  want(32768/4096===8,'32 KB / 4 KB = 8');
+  const cmpS=(a,b)=>((a-b)<<8); let fut=0,past=0; for(const d of [1,2**23-1,2**23,2**23+1,M24-1]){ const c=cmpS((5+d)%M24,5); if(c>0) fut++; else if(c<0) past++; }
+  want(fut===2&&past===3,'2^23-1 future / 2^23 past boundary');
+  const W=parseInput('RC 16777214 4 c4: 16777215'); const TW=trace(W); want(TW.states.at(-1).total===4+3,'wrap example works');
+
+  // ---- scoring: only the first look at a step can score ----
+  const run=(T,acts,on=true)=>acts.reduce((S,a)=>sessAct(S,T,typeof a==='object'&&'on' in a?a.on:on,a),sessInit());
+  const sc=S=>{ const v=sessScore(S,T0); return v.ok+'/'+v.n; };
+  const ans=j=>({t:'guess',c:T0.states[j].rule}), wrong=j=>({t:'guess',c:T0.states[j].choices.find(c=>c!==T0.states[j].rule)});
+  const A={t:'guess',c:T0.agg.rule}, N={t:'next'}, B={t:'back'};
+  let S=run(T0,[A]); want(S.k===0&&S.flash&&S.flash.agg&&!('ans' in S.flash)&&S.rec.A.ok&&sc(S)==='0/0','session: aggregate recorded, verdict deferred');
+  S=run(T0,[A,N,wrong(0),N,B,ans(0)]); want(sc(S)==='0/1'&&S.k===1&&S.flash.again,'session: re-answer after stepping back does not score');
+  S=run(T0,[A,N,N,B,ans(0)]); want(sc(S)==='0/0','session: a skipped step never scores');
+  S=run(T0,[{t:'end'},B,B,B,ans(4-1)]); want(sc(S)==='0/0','session: after 跳到结尾 nothing scores');
+  S=run(T0,[{t:'next',on:false},{t:'next',on:false},B,ans(1)]); want(sc(S)==='0/0','session: steps seen with 先预测 off never score');
+  { const T2=traces[2], a2=j=>({t:'guess',c:T2.states[j].rule}), A2={t:'guess',c:T2.agg.rule};
+    S=run(T2,[A2,N,a2(0),N,a2(1),N]); want(T2.states[2].auto&&S.k===2&&!scorable(S,T2,true)&&run(T2,[A2,N,a2(0),N,a2(1),N,a2(2)]).k===2,'session: auto-played step takes no guess');
+    S=run(T2,[A2,N,a2(0),N,a2(1),N,N,N]); const v=sessScore(S,T2); want(v.ok===3&&v.n===3&&!('2' in S.rec)&&!('3' in S.rec),'session: auto-played steps are not scored'); }
+  S=run(T0,[A,N,ans(0),N,ans(1),N,ans(2),N,ans(3),N,ans(4),N,ans(5),N,ans(6)]); want(sc(S)==='8/8'&&S.k===7,'session: aggregate + 7 steps scored at the end');
+  S=run(T0,[A,N,wrong(0),N,ans(1),B,B,ans(0),N,N]); want(sc(S)==='1/2'&&S.rec[0].ok===false,'session: stepping back and re-answering cannot raise the score');
+  want(sc(run(T0,[A,N,ans(0),{t:'reset'}]))==='0/0','session: reset clears the record');
+  return fails;
+}
+if(typeof window==='undefined'){ const f=selfTest(); console.log(f.length?'FAIL\n'+f.join('\n'):'self-test ok'); if(f.length) process.exitCode=1; }
+</script>
+<script>
+const $=s=>document.querySelector(s);
+const TEXCOL={'#000001':'var(--blue)','#000002':'var(--yellow)','#000003':'var(--teal)','#000004':'var(--red)'};
+function renderTex(){
+  document.querySelectorAll('.tex').forEach(el=>{
+    const tex=el.dataset.src||el.textContent; el.dataset.src=tex;
+    if(window.katex){ try{ katex.render(tex,el,{output:'mathml',displayMode:el.classList.contains('display'),throwOnError:false,colorIsTextColor:true});
+      el.querySelectorAll('[mathcolor]').forEach(n=>{const c=TEXCOL[n.getAttribute('mathcolor').toLowerCase()]; if(c){n.removeAttribute('mathcolor'); n.style.color=c;}}); return; }catch(e){} }
+    el.textContent=tex;
+  });
+}
+$('#openAll').addEventListener('click',()=>document.querySelectorAll('details.more').forEach(d=>d.open=true));
+$('#closeAll').addEventListener('click',()=>document.querySelectorAll('details.more').forEach(d=>d.open=false));
+
+const PRESETS=PRESET_DEF;
+let T,INP,S=sessInit();
+const presetBox=$('#presets'), choiceBox=$('#choices');
+PRESETS.forEach((p,j)=>{const b=document.createElement('button');b.className='chip';b.textContent=p.name;b.dataset.p=j;b.addEventListener('click',()=>load(p.src));presetBox.append(b,' ')});
+document.querySelectorAll('[data-load]').forEach(b=>b.addEventListener('click',()=>{load(PRESETS[+b.dataset.load].src);$('#lab').scrollIntoView({behavior:'smooth',block:'start'})}));
+$('#custom').addEventListener('submit',e=>{e.preventDefault();load($('#customInput').value)});
+
+function load(src){
+  let inp; try{ inp=parseInput(src); }catch(err){ const e=$('#err'); e.textContent=err.message; e.hidden=false; return; }
+  $('#err').hidden=true; $('#customInput').value=src; INP=inp; T=trace(inp); S=sessInit();
+  presetBox.querySelectorAll('.chip').forEach(b=>b.setAttribute('aria-pressed',String(PRESETS[+b.dataset.p].src===src)));
+  render();
+}
+const last=()=>T.states.length-1;
+const on=()=>$('#predict').checked;
+const esc=t=>String(t).replace(/&/g,'&amp;').replace(/</g,'&lt;');
+const P=i=>psnOf(INP,i);
+const FATE={place:'放置',dup:'重复',nak:'触发 NAK',drop:'丢弃',lost:'丢失'};
+function render(){
+  const k=S.k, s=T.states[k], prev=k>0?T.states[k-1]:null, flash=S.flash, fb=!!flash, n=INP.n;
+  const ag=aggPending(S,T,on()), pred=!ag&&!fb&&scorable(S,T,on());
+  const seen=pred&&(k<S.hw||k in S.rec), old=seen?S.rec[k]:null;   // outcome already shown: no score
+  const autoNow=!ag&&!fb&&on()&&k<last()&&s.auto;
+  $('#lab').classList.toggle('predicting',ag||pred);
+  const cw=Math.max(34,String(P(n-1)).length*7+10,String(P(0)).length*7+10)+'px'; ['#reqRow','#reqPtr','#respRow','#respPtr'].forEach(q=>$(q).style.setProperty('--cw',cw));
+  // requester row
+  $('#reqRow').innerHTML=range(0,n).map(i=>{ const cls=INP.mode==='UC'?'uc':(s.acked[i]?'acked':(s.sent[i]?'inflight':'unsent'));
+    return `<div class="cell ${cls}${!s.done&&INP.mode==='RC'&&i===s.una?' una':''}${s.changedReq.includes(i)?' changed':''}" title="PSN ${P(i)}">${P(i)}${s.sent[i]>1?`<small>×${s.sent[i]}</small>`:''}</div>`; }).join('');
+  $('#reqPtr').innerHTML=range(0,n).map(i=>`<span class="k-ink">${INP.mode==='RC'&&!s.done&&i===s.una?'↑una':''}</span>`).join('');
+  $('#reqInfo').innerHTML=INP.mode==='UC'?(s.cqe?`<span class="badge">UC：发完即写 CQE（成功）</span>`:'')
+    :(s.cqe?`<span class="badge ok">una = ${P(n)} · CQE 已写</span>`:`<span class="badge una">una = ${P(s.una)}</span>${s.phase==='T'?' <span class="badge">等待超时</span>':''}`);
+  // lanes
+  const f=s.fwd;
+  $('#fwd').classList.toggle('dimlane',!!(f&&f.arrived));
+  $('#fwd').innerHTML=f?f.pkts.map(p=>`<span class="pk${p.lost?' lost':''}${f.arrived&&p.fate?' f-'+p.fate:''}${INP.mode==='RC'&&ackReq(INP,p.i)?' areq':''}">${P(p.i)}${p.lost?' ✗':''}${f.arrived&&p.fate&&!p.lost?`<small>${FATE[p.fate]}</small>`:''}</span>`).join(''):'<span class="none">（没有在途的数据包）</span>';
+  $('#fwdInfo').textContent=f?(f.arrived?'已到达':'在路上'):'';
+  const b=s.back;
+  $('#back').classList.toggle('dimlane',!!(b&&b.arrived));
+  $('#back').innerHTML=b&&b.resps.length?b.resps.map(r=>`<span class="pk ${r.t==='ACK'?'ack':'nak'}${r.lost?' lost':''}">${r.t}(${P(r.i)})${r.lost?' ✗':''}</span>`).join(''):`<span class="none">${b?'（响应端没有回任何包）':'（没有在途的回应）'}</span>`;
+  $('#backInfo').textContent=b&&b.resps.length?(b.arrived?'已到达':'在路上'):'';
+  // responder row: state only (whether a NAK is outstanding), never what it will do with the next packets
+  $('#respRow').innerHTML=range(0,n).map(i=>`<div class="cell${s.placed[i]?' placed':''}${i===s.e?' epsn':''}${s.changedResp.includes(i)?' changed':''}">${P(i)}${s.placed[i]>1?`<small>×${s.placed[i]}</small>`:''}</div>`).join('');
+  $('#respPtr').innerHTML=range(0,n).map(i=>`<span class="k-yellow">${i===s.e?'↑ePSN':''}</span>`).join('');
+  $('#respInfo').innerHTML=`<span class="badge ep">ePSN = ${P(s.e)}</span>`+(s.nak?' <span class="badge nakst">已发过 NAK</span>':'')+(s.ucDrop?' <span class="badge nakst">本消息已断</span>':'');
+  $('#log').innerHTML=(prev&&prev.auto?`<li class="m">第 ${k} 步自动播放（不计分）：${esc(prev.rule)}</li>`:'')+s.ev.map(e=>`<li class="${e.c}">${esc(e.t)}</li>`).join('');
+  // running counters count up to the aggregate answer: hidden until that question is answered or passed
+  const hideC=on()&&T.agg&&!('A' in S.rec)&&!s.done;
+  $('#ctrs').innerHTML=hideC?'累计：（先回答总发送数）':`累计：数据包 <b>${s.total}</b>（重发 <b>${s.retrans}</b>） · ACK <b>${s.nAck}</b> · NAK <b>${s.nNak}</b>`;
+  // choices
+  let list=[], mark=null, fired=null, title='下一步', op='', live=false;
+  if(fb&&flash.agg){ list=T.agg.choices; fired=flash.guess; title='已记下你的估计'; op=`开始前：${T.agg.q}`; }
+  else if(ag){ list=T.agg.choices; title='开始前先估计'; op=T.agg.q; live=true; }
+  else if(pred){ list=s.choices; live=true; op=`第 ${k+1} 步：${s.desc}`;
+    if(old&&!old.skip) mark={guess:old.guess,ans:s.rule,ok:old.ok}; else if(seen) fired=s.rule;
+    title=seen?'这一步的答案已经看过':'这一步的结果是？'; }
+  else if(autoNow){ title='自动播放（不计分）'; op=`第 ${k+1} 步：${s.desc}`; }
+  else if(prev){ list=prev.choices; if(fb) mark=flash; else fired=prev.rule; title=prev.auto?'刚才这一步（自动播放）':'刚才这一步的结果'; op=`第 ${k} 步：${prev.desc}`; }
+  choiceBox.innerHTML='';
+  list.forEach(c=>{ const bt=document.createElement('button'); bt.type='button'; bt.className='choice'; bt.textContent=c; bt.tabIndex=live?0:-1;
+    if(mark){ if(c===mark.guess) bt.classList.add(mark.ok?'good':'bad'); if(!mark.ok&&c===mark.ans) bt.classList.add('good'); }
+    else if(fired&&c===fired) bt.classList.add('fired');
+    bt.addEventListener('click',()=>act({t:'guess',c})); choiceBox.append(bt); });
+  $('#choicesTitle').textContent=title;
+  $('#nextop').textContent=op; $('#nextop').hidden=!op;
+  $('#bBack').disabled=k===0; $('#bEnd').disabled=k>=last();
+  $('#bNext').disabled=k>=last()&&!fb; $('#bNext').textContent=fb?'继续 →':(ag?'跳过这一问 →':(pred&&!seen?'跳过，直接看答案 →':'下一步 →'));
+  const st=$('#status'), where=s.done?`共 ${last()} 步`:`已走 ${k} 步`; // the total is an outcome: hidden until the end
+  if(fb&&flash.agg) st.textContent='对不对，走到结尾再揭晓';
+  else if(fb) st.innerHTML=(flash.ok?`<span class="good">✓ 正确</span>`:`<span class="bad">✗ 不对</span>，绿色的是正确结果`)+(flash.again?' · 已看过答案，不再计分':'')+` · ${where}`;
+  else if(seen) st.textContent=`已看过答案，不再计分 · ${where}`;
+  else if(autoNow) st.textContent=`自动播放，不计分 · ${where}`;
+  else if(s.done){ const A=S.rec.A&&!S.rec.A.skip?S.rec.A:null;
+    st.textContent=INP.mode==='UC'?`结束 · 请求端报告成功，响应端只按序收到 ${s.placed.filter(Boolean).length}/${n} 个包`:`结束 · ${n} 个包的消息共发送 ${s.total} 个数据包，其中重发 ${s.retrans} 个`+(A?` · 开始时你估计 ${A.guess}（${A.ok?'✓':'✗'}）`:''); }
+  else st.textContent=where;
+  const sc=sessScore(S,T); $('#score').textContent=sc.n?`预测 ${sc.ok}/${sc.n}`:'';
+}
+function act(a){ S=sessAct(S,T,on(),a); render(); }
+$('#bNext').addEventListener('click',()=>act({t:'next'}));
+$('#bBack').addEventListener('click',()=>act({t:'back'}));
+$('#bReset').addEventListener('click',()=>act({t:'reset'}));
+$('#bEnd').addEventListener('click',()=>act({t:'end'}));
+$('#predict').addEventListener('change',()=>{S={...S,flash:null};render()});
+document.addEventListener('keydown',e=>{ if(e.target.closest('input,textarea'))return; if(e.key==='ArrowRight')act({t:'next'}); if(e.key==='ArrowLeft')act({t:'back'}); });
+renderTex();
+load(PRESETS[0].src);
+</script>

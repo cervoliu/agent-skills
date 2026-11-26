@@ -1,0 +1,949 @@
+<meta charset="utf-8">
+<title>Fat-tree 路由</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Noto+Sans+SC:wght@400;500;700&family=Noto+Serif+SC:wght@600;900&display=swap">
+<style>
+/* Layout: one reading column (≤720px) interleaved with wide "stage" widgets (≤1080px); sticky top bar */
+/* Semantic colors (keep consistent between formulas and widget): blue = coordinates / environment,
+   yellow = strides / current focus, red = stack / continuation, teal = closures / secondary, green = correct, red = wrong */
+:root{
+  --bg:#f3f5f6; --panel:#ffffff; --stage:#e9eef1; --ink:#1a1e23; --muted:#5a6570; --line:#d3dae0;
+  --blue:#1b7aa0; --yellow:#a07400; --teal:#0d7c66; --red:#c0392b; --green:#3b8226; --brown:#985a1c;
+  --f-body:"Noto Sans SC", -apple-system, "PingFang SC", system-ui, sans-serif;
+  --f-head:"Noto Serif SC", "Songti SC", serif;
+  --f-mono:"JetBrains Mono", ui-monospace, Menlo, monospace;
+}
+@media (prefers-color-scheme: dark){ :root:not([data-theme="light"]){
+  --bg:#101317; --panel:#171b21; --stage:#0b0e11; --ink:#e7e5e0; --muted:#97a1ab; --line:#29303a;
+  --blue:#58c4dd; --yellow:#f0d25a; --teal:#5cd0b3; --red:#fc6255; --green:#83c167; --brown:#d1955b; color-scheme:dark } }
+:root[data-theme="dark"]{
+  --bg:#101317; --panel:#171b21; --stage:#0b0e11; --ink:#e7e5e0; --muted:#97a1ab; --line:#29303a;
+  --blue:#58c4dd; --yellow:#f0d25a; --teal:#5cd0b3; --red:#fc6255; --green:#83c167; --brown:#d1955b; color-scheme:dark }
+
+body{background:var(--bg);color:var(--ink);font-family:var(--f-body);font-size:16px;line-height:1.75;
+  padding-left:max(16px, env(safe-area-inset-left, 0px));padding-right:max(16px, env(safe-area-inset-right, 0px))}
+body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top, 0px);z-index:10;background:var(--bg)}
+.top{position:sticky;top:env(safe-area-inset-top, 0px);z-index:5;background:var(--bg);border-bottom:1px solid var(--line);
+  display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;justify-content:space-between;padding-block:10px;max-width:1080px;margin:0 auto}
+.crumb{font-size:13px;color:var(--muted);letter-spacing:.04em}
+.crumb b{color:var(--ink);font-weight:500}
+main{max-width:1080px;margin:0 auto;padding-block:8px 80px}
+.col{max-width:720px;margin:0 auto}
+.kicker{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--blue);margin:40px 0 4px}
+h1{font-family:var(--f-head);font-weight:900;font-size:clamp(30px,5vw,44px);line-height:1.2;margin:0 0 12px;text-wrap:balance}
+h2{font-family:var(--f-head);font-weight:600;font-size:22px;margin:48px 0 8px;text-wrap:balance}
+h3{font-size:12px;font-weight:500;letter-spacing:.1em;color:var(--muted);margin:0 0 8px}
+p{margin:10px 0}
+.lede{font-size:18px;color:var(--muted)}
+code,.mono{font-family:var(--f-mono);font-size:.9em}
+.tex.display{display:block;overflow-x:auto;padding:6px 0;margin:6px 0;font-size:1.12em}
+math{font-family:"STIX Two Math","Cambria Math","Latin Modern Math",math}
+.k-blue{color:var(--blue)} .k-yellow{color:var(--yellow)} .k-teal{color:var(--teal)} .k-red{color:var(--red)}
+.takeaway{border-top:2px solid var(--ink);border-bottom:1px solid var(--line);padding:10px 0;margin:24px 0;font-weight:500}
+pre.code{font-family:var(--f-mono);font-size:13px;line-height:1.6;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 12px;overflow-x:auto}
+ul.plain{padding-left:1.2em;margin:8px 0} ul.plain li{margin:4px 0}
+.loadrow{margin:12px 0 4px}
+
+/* content tree: expandable nodes sit right under the paragraph they deepen; nesting draws the tree */
+details.more{margin:10px 0;border-left:1px solid var(--line);padding-left:14px}
+details.more>summary{cursor:pointer;list-style:none;color:var(--blue);font-weight:500;font-size:15px;padding:2px 0;display:flex;gap:8px;align-items:baseline}
+details.more>summary::-webkit-details-marker{display:none}
+details.more>summary::before{content:"+";font-family:var(--f-mono);color:var(--muted);width:1ch;flex:none}
+details.more[open]>summary::before{content:"−"}
+details.more>summary:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+details.more>.body{padding:2px 0 6px}
+details.more>.body>p:first-child{margin-top:4px}
+details.more details.more>summary{font-size:14.5px}
+.treebtns{display:flex;gap:6px}
+
+/* stage widget (stepper) */
+.stage{background:var(--stage);border:1px solid var(--line);border-radius:14px;padding:18px;margin:24px 0;position:relative}
+.stage-head{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:14px}
+.chip{font:inherit;font-size:13px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:4px 10px;cursor:pointer}
+.chip[aria-pressed="true"]{border-color:var(--blue);color:var(--blue)}
+.chip:focus-visible,.btn:focus-visible,.choice:focus-visible,input:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+#custom{display:flex;gap:6px;flex:1 1 260px;min-width:0}
+#custom input{flex:1;min-width:0;font-family:var(--f-mono);font-size:13px;padding:4px 8px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--ink)}
+.err{color:var(--red);font-size:13px;margin:0 0 10px}
+.pane{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px;min-width:0}
+.lab{display:grid;grid-template-columns:minmax(0,1fr) 260px;gap:14px;align-items:start}
+@media (max-width:760px){.lab{grid-template-columns:minmax(0,1fr)}}
+.choices{display:grid;gap:6px}
+.choice{font:inherit;text-align:left;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:6px 10px;cursor:default}
+.predicting .choice{cursor:pointer}
+.predicting .choice:hover{border-color:var(--yellow)}
+.choice.fired{border-color:var(--ink);box-shadow:0 0 0 1px var(--ink)}
+.choice.good{border-color:var(--green);box-shadow:0 0 0 2px var(--green)}
+.choice.bad{border-color:var(--red);box-shadow:0 0 0 2px var(--red)}
+.controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:16px}
+.btn{font:inherit;font-size:14px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:5px 12px;cursor:pointer}
+.btn.primary{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.btn:disabled{opacity:.4;cursor:default}
+.toggle{display:flex;gap:6px;align-items:center;font-size:14px;margin-left:4px}
+.status{flex:1 1 220px;font-size:14px;color:var(--muted);min-width:0}
+.status .good{color:var(--green)} .status .bad{color:var(--red)}
+.score{font-family:var(--f-mono);font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
+.prereq{font-size:13px;color:var(--muted);margin:-2px 0 0}
+.prereq:empty{display:none}
+.prereq a,.dag a{color:var(--blue)}
+.dag{margin-top:56px;border-top:1px solid var(--line);padding-top:14px;display:grid;gap:6px;font-size:13px;color:var(--muted)}
+.dag .row{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline}
+.dag .lbl{min-width:3.5em}
+.dag .none{opacity:.7}
+@media (prefers-reduced-motion: reduce){*{animation:none!important;transition:none!important}}
+/* ---- fat-tree-routing: topology SVG, LFT grid, flow strip ----
+   lesson colors: blue = DLID / destination, yellow = leaf uplink (chosen by DLID mod k), teal = spine downlink (forced by the
+   destination leaf), muted = host->leaf injection (neutral), red = shared link (load >= 2) / failed cable; ink = current focus (packet, path just revealed) */
+.syntax{font-size:12px;color:var(--muted);margin:-4px 0 10px;font-family:var(--f-mono)}
+.predicting .choice:hover{border-color:var(--ink)}
+.choice{font-size:14px;line-height:1.5;font-family:var(--f-mono)}
+.nextop{font-size:14px;margin:0 0 10px;padding:6px 8px;border:1px dashed var(--muted);border-radius:8px;overflow-wrap:anywhere}
+.flows{display:flex;flex-wrap:wrap;gap:4px;margin:0 0 12px}
+.fl{font-family:var(--f-mono);font-size:12px;line-height:1.4;padding:2px 6px;border:1px solid var(--line);border-radius:6px;background:var(--panel);color:var(--muted)}
+.fl.past{opacity:.5}
+.fl.cur{border-color:var(--ink);box-shadow:0 0 0 2px var(--ink);color:var(--ink);opacity:1}
+.fl.fail{color:var(--red);border-color:var(--red)}
+.topo{overflow-x:auto}
+.topo svg{display:block;width:100%;min-width:460px;height:auto}
+.topo.more-right{-webkit-mask-image:linear-gradient(to right,#000 calc(100% - 32px),transparent);mask-image:linear-gradient(to right,#000 calc(100% - 32px),transparent)}
+.topo text{font-family:var(--f-mono);fill:var(--ink)}
+.topo .sw rect{fill:var(--panel);stroke:var(--muted);stroke-width:1.2}
+.topo .sw text{font-size:12px;font-weight:600}
+.topo .sw.focus rect{stroke:var(--ink);stroke-width:3}
+.topo .host circle{fill:var(--panel);stroke:var(--muted);stroke-width:1.2}
+.topo .host text{font-size:10px}
+.topo .host .sub{font-size:8.5px;fill:var(--muted)}
+.topo .host.src circle{stroke:var(--ink);stroke-width:3}
+.topo .host.dst circle{stroke:var(--blue);stroke-width:3}
+.topo .w{fill:none;stroke-linecap:round}
+.topo .w0{stroke:var(--line)}
+.topo .wu{stroke:var(--yellow)}
+.topo .wd{stroke:var(--teal)}
+.topo .wh{stroke:var(--muted)}
+.topo .wx{stroke:var(--red)}
+.topo .dead{stroke:var(--red);stroke-dasharray:4 4;opacity:.8}
+.topo .x{stroke:var(--red);stroke-width:2.5}
+.topo .ld{font-size:10.5px;font-weight:600}
+.topo .ld.u{fill:var(--yellow)} .topo .ld.d{fill:var(--teal)} .topo .ld.x{fill:var(--red)}
+.topo .lbg{fill:var(--panel);stroke:var(--line);stroke-width:.8}
+.topo .ld{paint-order:stroke;stroke:var(--panel);stroke-width:2.5px}
+.topo .path{fill:none;stroke:var(--ink);stroke-width:2;stroke-dasharray:5 4;opacity:.9}
+.topo .nv{fill:none;stroke:var(--muted);stroke-width:2;stroke-dasharray:2 3}
+.topo .nv.new{stroke:var(--ink)}
+.topo .pkt{fill:var(--ink)}
+.topo .pkttx{font-size:11px;fill:var(--blue);font-weight:600}
+.legend{display:flex;flex-wrap:wrap;gap:4px 12px;font-size:12px;color:var(--muted);margin-top:6px}
+.legend i{display:inline-block;width:16px;height:0;border-top:3px solid;margin-right:4px;vertical-align:3px}
+.lg-h{border-color:var(--muted)!important} .lg-u{border-color:var(--yellow)!important} .lg-d{border-color:var(--teal)!important} .lg-x{border-color:var(--red)!important}
+.lg-p{border-top:2px dashed var(--ink)!important} .lg-f{border-top:2px dashed var(--red)!important} .lg-n{border-top:2px dotted var(--muted)!important}
+.sub{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.2fr);gap:14px;margin-top:14px}
+@media (max-width:760px){.sub{grid-template-columns:minmax(0,1fr)}}
+.lft{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;font-family:var(--f-mono);font-size:12px}
+.lft div{border:1px solid var(--line);border-radius:6px;padding:2px 4px;text-align:center;white-space:nowrap;color:var(--muted)}
+.lft .k{color:var(--blue)}
+.lft .pu{color:var(--yellow);font-weight:600} .lft .pd{color:var(--teal);font-weight:600}
+.lft .cur{border-color:var(--ink);box-shadow:0 0 0 1.5px var(--ink)}
+.lft .unk{opacity:.55}
+.looks{list-style:none;margin:0;padding:0;font-family:var(--f-mono);font-size:12px;line-height:1.7}
+.looks li{border-bottom:1px dotted var(--line)}
+.ctrs{font-family:var(--f-mono);font-size:12px;color:var(--muted);margin-top:8px;font-variant-numeric:tabular-nums}
+.ctrs b{color:var(--ink);font-weight:600}
+table.cmp{border-collapse:collapse;font-size:14px;margin:8px 0;min-width:420px}
+table.cmp th,table.cmp td{border-bottom:1px solid var(--line);padding:4px 10px;text-align:left}
+table.cmp td.n{font-family:var(--f-mono);font-variant-numeric:tabular-nums;text-align:right}
+.tscroll{overflow-x:auto}
+</style>
+
+<div class="top">
+  <div class="crumb">高性能网络与互联课程 · <b>Fat-tree 路由</b></div>
+  <div class="treebtns"><button class="chip" id="openAll">全部展开</button><button class="chip" id="closeAll">全部收起</button></div>
+</div>
+
+<main>
+<div class="col">
+  <p class="kicker">InfiniBand 路由</p>
+  <h1>转发表只看目的地址：D-mod-k 在哪里零冲突、在哪里堵车</h1>
+  <p class="lede">InfiniBand 交换机转发一个包，只拿包头里的目的 LID 去查一张表。这张表由子网管理器事先算好、对所有源都一样。规则一旦定下，哪些流会挤上同一根线就完全确定了：同样是一轮 all-to-all，换一种配对方式，最挤的那根链路上的流数可以完全不同。</p>
+  <p class="prereq"><!--PREREQ-->前置：<a href="https://claude.ai/artifact/9zxFwVtWVnEo3hXZ9nY4zi">InfiniBand 链路层：基于信用的流控</a><!--/PREREQ--></p>
+
+  <h2>问题：16 台机器做 all-to-all，一轮要多久</h2>
+  <p>16 个进程做 all-to-all（每个进程给其余每个进程各发一份不同的数据），常见的写法是分 15 轮，第 <span class="tex">t</span> 轮里每个进程把数据发给“右边第 <span class="tex">t</span> 个”：</p>
+<pre class="code">for (int t = 1; t &lt; P; t++) {          // P = 16
+  int dst = (rank + t) % P, src = (rank - t + P) % P;
+  sendrecv(buf[dst] → dst, buf[src] ← src); // 每一轮都是一个置换：每人恰好发一条、收一条
+}</pre>
+  <p>这种每轮把所有目的整体平移 <span class="tex">t</span> 的置换叫 <b>shift 置换</b>。每一轮里 16 条流同时在网络上跑。16 台主机接不进一台小交换机，于是用两层交换机搭成一棵 fat-tree：主机接 leaf，leaf 再接 spine。一轮的耗时由<b>最挤的那根链路</b>决定：如果有 <span class="tex">\ell</span> 条流共用一根链路，每条只能拿到 <span class="tex">1/\ell</span> 的带宽，这一轮就慢 <span class="tex">\ell</span> 倍。</p>
+  <p>网络拓扑上明明有足够多的链路，流会不会挤在一起，取决于交换机怎样选路。InfiniBand 的选路规则写死在每台交换机的一张表里，所以这个问题可以在纸上精确算出来。</p>
+
+  <h2>出处：从 Clos 网络到子网管理器</h2>
+  <p>用多级小交换机拼出一台大交换机的思路来自 Charles Clos 1953 年为电话交换网写的论文。Charles Leiserson 1985 年提出 <b>fat-tree</b>：一棵越靠近根、链路越“粗”的树，使得任意一半主机向另一半发数据时不会被树根卡住。今天数据中心和超算里的“leaf-spine”网络，就是把 Clos 网络对折后得到的两层 fat-tree。</p>
+  <p>InfiniBand 把选路交给一个集中式的<b>子网管理器</b>（SM，Subnet Manager）。SM 扫描整张网络，给每个端口分配一个 16 位的本地地址 <b>LID</b>（Local Identifier），再为每台交换机算出一张<b>线性转发表 LFT</b>（Linear Forwarding Table）：以包头里的目的 LID（<b>DLID</b>，Destination LID）为下标，表项是出端口号。开源实现 OpenSM 里有好几种算法（路由引擎），默认是 minhop，另有 updn、ftree、dfsssp 等。</p>
+  <p>本课讲其中最直接的一种规则 <b>D-mod-k</b>：包往上走时，按“目的 LID 对上行端口数取模”选上行端口。这种基于目的地的确定性 fat-tree 路由在 2007 年前后的文献里被系统研究过，例如 Gómez 等人 2007 年的“Deterministic versus Adaptive Routing in Fat-Trees”；Zahavi 等人 2010 年专门研究了 InfiniBand fat-tree 上 shift 型 all-to-all 的路由。</p>
+  <p>与“InfiniBand 链路层：基于信用的流控”的关系：那里的每一跳都不丢包，发送端没有信用就停下来等。所以一根链路被几条流共享时，网络不会丢包，而是把多出来的流量堵在上游缓冲里。路由还必须避免“信用环”：一组链路互相等对方的信用，谁也发不出去。fat-tree 上每条路径都先上后下：把上行链路按层次从低到高、下行链路从高到低排序，包经过的链路序号严格递增，等待关系绕不回来，所以不会成环。</p>
+  <details class="more"><summary>up*/down*：为什么这种路由不会形成信用环</summary><div class="body">
+    <p>在“InfiniBand 链路层：基于信用的流控”里，链路缓冲满了发送端就等信用。如果一组链路互相等待对方腾出缓冲，形成一个环，所有人都等不到信用，这就是信用环死锁。</p>
+    <p>fat-tree 上的每条路径都是“先上后下”，从不“先下后上”。给链路排一个序：所有上行链路按层次从低到高，然后所有下行链路按层次从高到低。每个包经过的链路序号严格递增，所以“占着这根链路、等下一根链路的缓冲”这种依赖关系不可能绕回来成环。这正是 1991 年 Autonet 提出的 up*/down* 路由的思想；OpenSM 的 updn 引擎把它推广到任意拓扑，文档也说明 ftree 同样防止信用环死锁。</p>
+  </div></details>
+  <details class="more"><summary>OpenSM 的几个路由引擎</summary><div class="body">
+    <p>OpenSM 文档列出的单播路由引擎有 minhop（默认）、updn、dnup、ftree、lash、dor、torus-2QoS、dfsssp、sssp、nue（另有从文件载入转发表的 file），用 <code>-R</code> 选择。minhop 先算每台交换机到每个目的 LID 的跳数，跳数相同时选“已分到的 LID 较少”的端口来均衡。updn 的目的是防止网络中的环路造成死锁，适合不是纯 fat-tree 的拓扑。</p>
+    <p>ftree 适用于对称或近似对称的 fat-tree（不给 root GUID 文件时要求拓扑是纯 fat-tree），和 updn 一样防止信用环死锁。文档没有逐条写出 ftree 怎样分配端口，所以本课不说“ftree 就是 D-mod-k”；D-mod-k 在这里是一个干净的模型，它的结论（下行无冲突、上行可能冲突）是这一类按目的地分配的路由共有的性质。</p>
+  </div></details>
+
+  <h2>定义：两层 fat-tree 与 LFT</h2>
+  <p>实验台里的网络：16 台主机，4 台 leaf，4 台 spine。每台 leaf 用 4 个端口向下接 4 台主机、4 个端口向上各接一台 spine。交换机的外部端口从 1 编号，于是 leaf 的端口 1–4 向下、端口 5–8 向上；spine 的端口 <span class="tex">L+1</span> 接 leaf <span class="tex">L</span>。</p>
+  <p>模型里主机 <span class="tex">h</span> 的 LID 就记作 <span class="tex">h</span>（0–15），它挂在 leaf <span class="tex">\lfloor h/4 \rfloor</span> 的端口 <span class="tex">(h \bmod 4)+1</span> 上。</p>
+  <details class="more"><summary>真实的 LID 从 1 开始</summary><div class="body">
+    <p>LID 0 是保留值，单播 LID 的范围是 0x0001–0xBFFF；交换机本身也占 LID（交换机的端口 0 是它自己的管理端口）。所以真实子网里主机的 LID 不会恰好是 0–15。把所有主机的 LID 统一加一个常数，等于把 spine 的编号循环平移，冲突结构完全不变；本课为了算式干净，直接用主机编号当 LID。</p>
+  </div></details>
+  <p>记 <span class="tex">\color{#000002}{k}</span> 为每台 leaf 的上行端口数（这里 <span class="tex">\color{#000002}{k}=4</span>），<span class="tex">\color{#000001}{d}</span> 为包的目的 LID（DLID）。D-mod-k 下，每台交换机的 LFT 是这样的：</p>
+  <div class="tex display">\text{leaf } L:\quad \mathrm{LFT}[\color{#000001}{d}] = \begin{cases} (\color{#000001}{d} \bmod 4) + 1 &amp; \lfloor \color{#000001}{d}/4 \rfloor = L \quad(\text{目的在本 leaf，直接向下})\\[2pt] 5 + (\color{#000001}{d} \bmod \color{#000002}{k}) &amp; \text{否则：上行到 spine } \color{#000002}{u} = \color{#000001}{d} \bmod \color{#000002}{k} \end{cases}</div>
+  <div class="tex display">\text{spine } s:\quad \mathrm{LFT}[\color{#000001}{d}] = \color{#000003}{\lfloor \color{#000001}{d}/4 \rfloor} + 1 \qquad(\text{唯一一条通往目的 leaf 的下行链路})</div>
+  <p>一个包的路径因此只有两种：目的在同一台 leaf，就一跳直达；否则先上到 spine <span class="tex">\color{#000002}{u} = \color{#000001}{d} \bmod \color{#000002}{k}</span>（leaf 与目的 leaf 的“共同祖先”），再下到目的 leaf，共经过 3 台交换机。整条路径只取决于目的 LID 和源所在的 leaf。</p>
+  <p>每台 leaf 上行端口数等于下行端口数，所以把主机任意分成两半，两半之间的总容量都够所有主机同时全速发送，这叫<b>全双分带宽</b>（full bisection bandwidth）。</p>
+  <details class="more"><summary>为什么叫 fat-tree：全双分带宽</summary><div class="body">
+    <p>把主机任意分成两半，两半之间能同时跑的总带宽叫双分带宽（bisection bandwidth）。leaf 下的 4 台主机即使全部往外发，4 根上行链路也接得住；每台 spine 给每台 leaf 一根下行链路，spine 层同理。所以拓扑本身不构成瓶颈，越往上“越粗”正是 fat-tree 名字的由来。</p>
+    <p>规模公式：用 <span class="tex">r</span> 口交换机搭两层，leaf 一半端口向下、一半向上，即 <span class="tex">\color{#000002}{k}=r/2</span>；每台 spine 的 <span class="tex">r</span> 个端口各接一台 leaf，于是最多 <span class="tex">r</span> 台 leaf、<span class="tex">r/2</span> 台 spine，主机数</p>
+    <div class="tex display">r \cdot \tfrac{r}{2} = \tfrac{r^2}{2}</div>
+    <p>实验台的 leaf 有 8 个端口（<span class="tex">r=8</span>），满配可以接 <span class="tex">8^2/2 = 32</span> 台主机、8 台 leaf；这里只用了 4 台 leaf，是半配的网络，spine 的 8 个端口只用了 4 个。注意 <span class="tex">r</span> 和 D-mod-k 里的 <span class="tex">\color{#000002}{k}</span> 不是同一个数。三层 fat-tree 能接 <span class="tex">r^3/4</span> 台主机（Al-Fares 等人 2008 年的数据中心 fat-tree 用的就是这个构造）。</p>
+    <details class="more"><summary>全双分带宽不等于任何置换都不冲突</summary><div class="body">
+      <p>双分带宽只说容量够。容量能不能用上，取决于路由把流分到了哪些链路。对两层 Clos 网络，经典结论（Slepian–Duguid 定理，可以用二部图边着色证明）是：只要 spine 数不少于 leaf 的下行端口数，<b>任何一个</b>置换都<b>存在</b>一种无冲突的走法。但这种走法要针对具体的置换来算，而 LFT 是事先算好、对所有置换通用的。下面会看到，确定性路由的最坏情况正出在这里。</p>
+    </div></details>
+  </div></details>
+
+  <h2>机制：链路负载是数出来的</h2>
+  <p>一组并发的流，每条沿自己的路径走。一根有向链路 <span class="tex">e</span> 的负载就是经过它的流数：</p>
+  <div class="tex display">\ell(e) = \#\{\text{流 } f : e \in \mathrm{path}(f)\},\qquad T_{\text{这一轮}} \;\propto\; \max_e \ell(e)</div>
+  <p>后一个式子是一个模型：每条流发同样多的数据，一根链路被 <span class="tex">\ell</span> 条流平分，最慢的流决定这一轮什么时候结束。链路是全双工的，上行和下行分开计数。</p>
+  <p>D-mod-k 下，两类链路的负载有完全不同的上界。先看 spine <span class="tex">s</span> 到 leaf <span class="tex">L</span> 的<b>下行链路</b>。经过它的流，目的 <span class="tex">\color{#000001}{d}</span> 必须同时满足 <span class="tex">\color{#000001}{d} \bmod \color{#000002}{k} = s</span>（才会上到 spine <span class="tex">s</span>）和 <span class="tex">\lfloor \color{#000001}{d}/4 \rfloor = L</span>（才会下到 leaf <span class="tex">L</span>）。leaf <span class="tex">L</span> 的 4 台主机 LID 是 <span class="tex">4L, 4L+1, 4L+2, 4L+3</span>，对 4 取模恰好各不相同，所以满足两个条件的 <span class="tex">\color{#000001}{d}</span> 只有一个：</p>
+  <div class="tex display">\color{#000003}{\ell}(s \to L) \;\le\; \#\{\color{#000001}{d} : \color{#000001}{d} \bmod \color{#000002}{k} = s,\ \lfloor \color{#000001}{d}/4 \rfloor = L\} = 1 \qquad(\text{置换：每个目的只收一条流})</div>
+  <p>每根下行链路只为一台固定的主机服务，任何置换都不会在下行方向冲突。再看 leaf <span class="tex">L</span> 到 spine <span class="tex">u</span> 的<b>上行链路</b>：经过它的是 leaf <span class="tex">L</span> 里的源发往“LID 同余于 <span class="tex">u</span>、且不在 leaf <span class="tex">L</span>”的目的的流。这样的目的每台其它 leaf 各有一个，所以上行链路没有“只服务一台主机”的保证。</p>
+  <p>冲突只可能发生在上行：同一台 leaf 的几个源，恰好发往 LID 同余、分布在其它 leaf 的几个目的地，就会挤上同一根上行链路。作为对照，另一种规则<b>按源取模</b>（S-mod-k）用源 LID 选上行：<span class="tex">\color{#000002}{u} = \text{src} \bmod \color{#000002}{k}</span>。</p>
+  <details class="more"><summary>为什么按目的取模，而不按源取模</summary><div class="body">
+    <p>对称的另一种规则 S-mod-k 按<b>源</b> LID 选上行：<span class="tex">\color{#000002}{u} = \text{src} \bmod \color{#000002}{k}</span>。leaf 里 4 个源的余数各不相同，所以上行永不冲突；但到了 spine，下行链路只看目的 leaf，发往同一台 leaf、经过同一台 spine 的流就会撞在下行链路上。两种规则把冲突从一侧挪到另一侧。</p>
+    <p>D-mod-k 的额外好处是 LFT 本身就能表达它：交换机只看得到目的 LID，看不到源。S-mod-k 要用 LFT 实现，得给每台主机多分几个 LID，让源自己挑目的 LID，靠的是 LMC 机制。</p>
+    <details class="more"><summary>LMC：一个端口多个 LID，一个目的多条路</summary><div class="body">
+      <p>LMC（LID Mask Control）让 SM 给一个端口分配 <span class="tex">2^{\mathrm{LMC}}</span> 个连续的 LID，OpenSM 允许 LMC 取 0–7。这些 LID 指向同一个端口，但 SM 可以在 LFT 里给它们安排不同的上行端口。发送端为不同的连接选不同的目的 LID，就得到通往同一台主机的多条路径。</p>
+      <p>它的代价是 LID 空间被成倍消耗；OpenSM 文档还注明 ftree 引擎不支持 LMC &gt; 0，minhop、dfsssp、sssp 等支持。</p>
+    </div></details>
+  </div></details>
+
+  <h2>实验台</h2>
+  <p>默认的 8 条流是一个<b>部分置换</b>：每台主机至多发一条、至多收一条。每条流的路径完全由它进入的第一台 leaf 查到的出端口决定，后面的 spine 和目的 leaf 都只有一种走法。这 8 条流全部走完后，最重的一根链路上有几条流？</p>
+</div>
+
+<section class="stage" id="lab" aria-label="Fat-tree 路由实验台">
+  <div class="stage-head">
+    <div role="group" aria-label="预设" id="presets"></div>
+    <form id="custom"><input id="customInput" aria-label="自定义流：源>目的，用空格分隔" placeholder="1>8 0>4 2>12 3>1" spellcheck="false"><button class="chip" type="submit">载入</button></form>
+  </div>
+  <p class="syntax">流 = 源&gt;目的（host 0–15，空格分隔，每台主机至多发一条、收一条） · 前缀 rail; 用 rail 编号，源=&gt;目的 表示 PXN · 前缀 fail 叶-脊; 断开一根线缆</p>
+  <p class="err" id="err" hidden></p>
+  <div class="flows" id="flows" aria-label="流列表"></div>
+  <div class="lab">
+    <div class="pane topo"><h3>两层 fat-tree · 线上的数字 = 该方向的流数 · 黑点 = 包当前所在</h3><div id="view"></div>
+      <div class="legend"><span><i class="lg-h"></i>注入 host→leaf</span><span><i class="lg-u"></i>上行 leaf→spine</span><span><i class="lg-d"></i>下行 spine→leaf→host</span><span><i class="lg-x"></i>负载 ≥ 2</span><span><i class="lg-p"></i>刚揭晓的路径</span><span><i class="lg-n"></i>NVLink（节点内）</span><span><i class="lg-f"></i>断开的线缆</span><span id="lgRail" hidden>n2g0 = node2 的 GPU0</span></div>
+    </div>
+    <div class="pane"><h3 id="choicesTitle">下一步</h3><p class="nextop" id="nextop"></p><div class="choices" id="choices"></div></div>
+  </div>
+  <div class="sub">
+    <div class="pane"><h3 id="lftTitle">LFT · 已查过的表项</h3><div class="lft" id="lft"></div></div>
+    <div class="pane"><h3>刚才这条流的逐跳查表</h3><ul class="looks" id="looks"></ul><div class="ctrs" id="ctrs"></div></div>
+  </div>
+  <div class="controls">
+    <button class="btn" id="bReset" title="重置">⟲</button>
+    <button class="btn" id="bBack" title="上一步 (←)">← 上一步</button>
+    <button class="btn primary" id="bNext" title="下一步 (→)">下一步 →</button>
+    <button class="btn" id="bEnd">跳到结尾</button>
+    <label class="toggle"><input type="checkbox" id="predict" checked> 先预测</label>
+    <span class="status" id="status" aria-live="polite"></span>
+    <span class="score" id="score"></span>
+  </div>
+</section>
+
+<div class="col">
+  <h2>默认例子走一遍</h2>
+  <p>第 2 步，流 1→8 进入 leaf0。目的不在本 leaf，<span class="tex">\color{#000001}{8} \bmod \color{#000002}{4} = 0</span>，LFT 给出端口 5，上到 spine0；spine0 的 LFT 对 DLID 8 给出端口 3，下到 leaf2；leaf2 再从端口 1 交给 host8。按源取模会选 spine1，按“目的 leaf 编号”会选 spine2，都不是交换机实际做的事。</p>
+  <p>第 3 步的 0→4 同样是 <span class="tex">\color{#000001}{4} \bmod \color{#000002}{4} = 0</span>。此时 spine0 那根上行已经有一条流，spine1–3 都空着，但 leaf 不会去挑空闲的端口：LFT 是 SM 事先写好的，交换机只查表。第 4 步的 2→12 是第三次落到 spine0，</p>
+  <div class="tex display">\color{#000002}{\ell}(\text{leaf0} \to \text{spine0}) = \#\{\color{#000001}{8}, \color{#000001}{4}, \color{#000001}{12}\} = \color{#000004}{3}</div>
+  <p>而 leaf0 的另外三根上行链路一条流都没有。第 5 步 3→1 的目的就在 leaf0 下面，LFT 给出端口 <span class="tex">(\color{#000001}{1} \bmod 4)+1 = 2</span> 直接向下，根本不上行；端口 4 是 host3 自己接的口。</p>
+  <p>第 6 步 9→5 从 leaf2 上到 spine1，再下到 leaf1。leaf1 现在要收两条流（第 3 步的 4 和这里的 5），它们分别从 spine0 和 spine1 下来，走两根不同的下行链路：这就是 <span class="tex">\color{#000003}{\ell}(s \to L) \le 1</span>。第 7 步的 3 条流：6→14、13→10 都上到 spine2，但它们从不同的 leaf 出发，用的是两根不同的上行链路；7→3 走 spine3。</p>
+  <p>8 条流走完，最大负载是 3，只出现在 leaf0→spine0，所有下行链路的负载都不超过 1。如果交换机按源取模，这组流的上行冲突会消失，但 spine2→leaf3 和 spine1→leaf2 两根下行链路会各挤进 2 条流，瓶颈只是换了位置。</p>
+  <p>上行负载最多能到多少？经过 leaf <span class="tex">L</span>→spine <span class="tex">u</span> 的流，目的每台其它 leaf 至多一个，源至多是 leaf <span class="tex">L</span> 下的 <span class="tex">n</span> 台主机（这里 <span class="tex">n=4</span>）：</p>
+  <div class="tex display">\color{#000002}{\ell}(L \to u) \;\le\; \min(n,\ \#\text{leaf} - 1) = \min(4,\ 3) = \color{#000004}{3}</div>
+  <details class="more"><summary>换一张更聪明的 LFT 也躲不开 3</summary><div class="body">
+    <p>任意一张 leaf <span class="tex">L</span> 的 LFT，都要把 12 个远端目的 LID 分给 4 个上行端口。由鸽巢原理，总有一个端口分到至少 <span class="tex">\lceil 12/4 \rceil = 3</span> 个目的。让 leaf <span class="tex">L</span> 里 3 个源分别发往这 3 个目的，就是一个负载为 3 的置换。所以在这张网络上，D-mod-k 的最坏情况 3 已经是所有“按目的 LID 查表”的路由能做到的最好值。</p>
+    <p>反过来，为某个置换量身定做的 LFT 往往在别处更糟，实验二会给出一个例子。</p>
+  </div></details>
+
+  <h2>实验一：shift 置换</h2>
+  <p>开头那段 all-to-all 代码里，每一轮是一个 shift 置换 <span class="tex">h \to (h+t) \bmod 16</span>。取 <span class="tex">t=5</span>：host 0–3 发往 5、6、7、8，host 4–7 发往 9–12，依此类推。这 16 条流走完，最重的一根链路上有几条流？</p>
+  <div class="loadrow"><button class="chip" data-load="1">在实验台载入实验一</button></div>
+  <p>第 2 步的 6→11：<span class="tex">\color{#000001}{11} \bmod \color{#000002}{4} = 3</span>，上到 spine3。按源取模（6 mod 4 = 2）和按目的 leaf 编号（leaf2）都会选 spine2；挑最空的上行（并列时取编号小的）会选 spine0，因为此时网络还是空的。leaf0 的 4 个源发往 5、6、7、8，余数 1、2、3、0 各不相同，4 条流正好铺满 4 根上行链路，其它 leaf 同理。</p>
+  <p>16 条流走完，全部 16 根上行链路的负载都恰好是 1，最大负载 1：网络的双分带宽被完全用上。对一般的 <span class="tex">t</span>，leaf 里连续 4 个源的目的也是连续的 4 个 LID，余数照样两两不同，所以 shift 型的 all-to-all 在 D-mod-k 下每一轮都不冲突。OpenSM 文档说 ftree 引擎针对 shift 模式优化，追求的也是这种性质。</p>
+  <p>按源取模在这里同样零冲突（leaf 里 4 个源的余数也两两不同），只是每条流走的 spine 不同。所以 shift 的最大负载看不出两种规则的差别；转置才把它们分开。</p>
+
+  <h2>实验二：矩阵转置</h2>
+  <p>把 16 台主机看成 4×4 的矩阵，主机 <span class="tex">4L+i</span> 发往 <span class="tex">4i+L</span>（矩阵转置）。去掉 4 个发给自己的对角元，剩 12 条流。这 12 条流全部走完，16 根上行链路里有几根被用到？</p>
+  <div class="loadrow"><button class="chip" data-load="2">在实验台载入实验二</button></div>
+  <p>leaf <span class="tex">L</span> 的 3 条远端流目的都是 <span class="tex">4i+L</span>，对 4 取模全等于 <span class="tex">L</span>：</p>
+  <div class="tex display">\color{#000002}{\ell}(\text{leaf}L \to \text{spine}L) = \color{#000004}{3},\qquad \color{#000002}{\ell}(\text{leaf}L \to \text{spine}u) = 0 \quad (u \ne L)</div>
+  <p>第 2 步的 8→2 是 leaf2 的一条：<span class="tex">\color{#000001}{2} \bmod \color{#000002}{4} = 2</span>，上到 spine2；第 3 步里同在 leaf2 的 9→6、11→14 也都上到 spine2。按源取模（8 mod 4 = 0）、按目的 leaf 编号（leaf0）、挑最空的上行，都会选 spine0。</p>
+  <p>默认例子里只有 leaf0 吃亏，这里 4 台 leaf 全部达到上界 3，16 根上行链路只用了 4 根，这一轮的耗时是 shift 的 3 倍。下行链路依旧每根最多 1 条流。同样的一组流如果按源取模，上行负载全部降到 1，但 spine <span class="tex">i</span>→leaf <span class="tex">i</span> 这 4 根下行链路各挤进 3 条流：最坏值整体搬到了另一侧。</p>
+  <p>这个置换本身可以零冲突地走，例如让 leaf <span class="tex">L</span> 发往 leaf <span class="tex">D</span> 的流经过 spine <span class="tex">(L+D) \bmod 4</span>；但同一张 LFT 会让 <span class="tex">t=4</span> 的 shift 置换里同一台 leaf 的 4 条流挤上同一根上行链路，负载 4。确定性路由只能在“对哪些通信模式友好”之间取舍。</p>
+  <p>所以 all-to-all 怎样分轮，要配合网络的路由规则：按 shift 分轮，D-mod-k 下每一轮的最大负载都是 1；如果某一轮是转置这样的置换，这一轮就要慢 3 倍。</p>
+  <details class="more"><summary>自适应路由与乱序（概述）</summary><div class="body">
+    <p>另一条路是不把上行端口写死：较新的 InfiniBand 交换机提供自适应路由（Adaptive Routing），允许交换机对去往同一目的的包，在几个候选上行端口里按当前拥塞挑一个。转置这样的模式因此能被摊开。</p>
+    <p>代价是同一条流的包可能走不同的 spine，到达顺序被打乱。“可靠连接：PSN 与 Go-back-N 重传”里的接收端只认按序的 PSN，乱序到达会被当成丢包触发重传；所以开启自适应路由时，网卡必须能容忍乱序，或者只对允许乱序的流量启用。确定性路由的一个重要优点，就是同一对源和目的之间的包永远按序到达。</p>
+  </div></details>
+
+  <h2>实验三：rail-optimized 拓扑与 PXN</h2>
+  <p>GPU 集群里每块 GPU 通常配一块网卡。NVIDIA 在介绍 NCCL（NVIDIA Collective Communications Library，GPU 集合通信库）2.12 版的博客（2022 年）里描述的 <b>rail-optimized</b> 拓扑是：每台服务器的 0 号网卡都接到同一台 leaf（rail 0），1 号网卡都接 rail 1，依此类推。实验台把同一张网络换一种编号：host <span class="tex">h</span> 是 node <span class="tex">h \bmod 4</span> 的 GPU <span class="tex">\lfloor h/4 \rfloor</span>，于是 leaf <span class="tex">L</span> 就是 rail <span class="tex">L</span>。（NVIDIA 的 DGX 服务器每台有 8 块 GPU，这里缩成 4 个节点 × 4 块。）</p>
+  <p>同 rail 的流（相同 GPU 编号、不同节点）只过一台 leaf。跨 rail 的流要走 leaf→spine→leaf 三跳，博客里的例子正是这样一条经过 leaf0、spine1、leaf3 三台交换机的路径，它可能与其它流量争抢链路。</p>
+  <p>NCCL 2.12 的 <b>PXN</b>（PCI × NVLink）改走另一条路：数据先在<b>源节点内部</b>经 NVLink（节点内 GPU 之间的点对点高速互连；NVSwitch 是把一个节点里所有 GPU 的 NVLink 连成全互连的交换芯片）交给与目的处在同一 rail 的那块 GPU，再由它的网卡发出，网络上只过一台 leaf。下面把走 PXN 的流记作 <span class="tex">a \Rightarrow d</span>：</p>
+  <div class="tex display">\text{relay}(a \Rightarrow \color{#000001}{d}) = 4\lfloor \color{#000001}{d}/4 \rfloor + (a \bmod 4)\qquad(\text{与 } a \text{ 同节点、处在目的所在的 rail})</div>
+  <p>实验台里有 4 条流 2→1、0→5、3→9、5⇒14。最重的链路上有几条流？5⇒14 由哪块 GPU 的网卡发进网络？</p>
+  <div class="loadrow"><button class="chip" data-load="3">在实验台载入实验三</button></div>
+  <p>第 3、4 步的 0→5 和 3→9 都从 rail 0 出发、目的都在 node1，LID 同余，在 leaf0→spine1 上负载 2。</p>
+  <p>第 5 步的 5⇒14：host5 是 node1 的 GPU1，目的 host14 在 rail 3，于是数据先在 node1 内交给 GPU3，即 host13；第 6 步它从 leaf3 直接下到 host14。若 3→9 也走 PXN，数据会先交给同节点的 host11，最大负载降到 1，spine 层只剩 0→5 一条流。</p>
+  <p>博客还列出 PXN 的另外两个好处：同一节点发往同一目的的消息可以合并（最多 8 条合成 1 条），连接数也随之减少。节点内这一段的带宽账，见“NVLink 与 NVSwitch：拓扑决定带宽”。</p>
+
+  <h2>实验四：一根线缆断了</h2>
+  <p>leaf0 与 spine0 之间的线缆断开。SM 发现拓扑变化后重算所有 LFT 并重新下发，这一步实验台用一个模型代替：leaf <span class="tex">L</span> 去往 <span class="tex">\color{#000001}{d}</span> 时，只在“与 leaf <span class="tex">L</span> 和目的 leaf 都还连着”的 spine 里按 <span class="tex">\color{#000001}{d}</span> 取模：</p>
+  <div class="tex display">\color{#000002}{u} = \mathrm{opts}[\,\color{#000001}{d} \bmod |\mathrm{opts}|\,],\qquad \mathrm{opts} = \{\, s : \text{leaf}L\text{–}s \text{ 与 } \text{leaf}\lfloor \color{#000001}{d}/4\rfloor\text{–}s \text{ 都完好} \,\}</div>
+  <p>5 条流 0→4、1→8、2→12、5→0、9→3 在重算后的 LFT 下怎么走？最重的链路上有几条流？</p>
+  <div class="loadrow"><button class="chip" data-load="4">在实验台载入实验四</button></div>
+  <p>断的线缆是双向的：不仅 leaf0 不能再上到 spine0，spine0 也下不到 leaf0。所以变的不只是 leaf0 的表（它的所有远端行都要重算），<b>其它每台</b> leaf 里 DLID 0–3 那几行也都要改：leaf1 的 LFT 对 DLID 0、1、2、3 原来指向 spine0、1、2、3，现在只剩 spine1、2、3 可选，变成 spine1、2、3、1。</p>
+  <p>结果出现了两个变化。leaf0 发往 4、8、12 的三条流现在按 <span class="tex">\bmod 3</span> 分到 spine2、3、1，原来负载 3 的上行冲突反而消失了；但第 4、5 步的 5→0 和 9→3 都被分到 spine1，<span class="tex">\color{#000003}{\ell}(\text{spine1} \to \text{leaf0}) = \color{#000004}{2}</span>。“每根下行链路只服务一台主机”的性质依赖于：发往同一台 leaf 的 4 个目的恰好按 mod 4 分到 4 台不同的 spine。可用 spine 只剩 3 台时，4 个目的按 mod 3 分配，必有两个落到同一台 spine。LFT 如果没有重算，leaf0 仍会按 <span class="tex">\color{#000001}{4} \bmod \color{#000002}{4} = 0</span> 把 0→4 送往 spine0，而那根线缆已经断了，包无路可走。</p>
+  <details class="more"><summary>为什么重算时不能只改 leaf0</summary><div class="body">
+    <p>如果只修 leaf0 的表，leaf1 发往 host0 的包仍按 <span class="tex">0 \bmod 4 = 0</span> 上到 spine0，spine0 却已经没有通往 leaf0 的端口。确定性路由没有“走到半路再绕”的能力，路径的每一跳都由沿途各交换机的表决定，所以 SM 必须保证所有表一致。真实的 SM 通过交换机发来的 trap 或周期性的扫描发现变化，重算的范围与具体引擎有关。</p>
+  </div></details>
+
+  <h2>小结</h2>
+  <p class="takeaway">InfiniBand 交换机只按目的 LID 查 SM 预先算好的 LFT。D-mod-k 让 leaf 的上行端口等于 <span class="tex">\color{#000001}{\mathrm{DLID}} \bmod \color{#000002}{k}</span>：每根 spine 下行链路只为一台主机服务，置换在下行方向永不冲突；冲突只发生在上行，同一 leaf 的源发往同余的目的时叠加，这张网络上最多 3 条。</p>
+  <ul class="plain">
+    <li>一轮通信的耗时由最大链路负载决定；全双分带宽只保证容量，不保证路由能用上它。</li>
+    <li>shift 型模式在 D-mod-k 下零冲突，转置型模式让每台 leaf 都达到最坏值 3；任何按目的查表的 LFT 都躲不开某个置换的 3。</li>
+    <li>先上后下的路径没有信用环；rail-optimized 拓扑加 PXN 把跨 rail 的流量挪到节点内的 NVLink 上；故障后 SM 必须重算所有交换机的表，原来的无冲突保证可能失效。</li>
+  </ul>
+
+  <h2>接下来</h2>
+  <p>本课把链路当成按流数平分带宽的管道。在无损网络里，一根负载 3 的上行链路不会丢包，而是让 leaf 的缓冲堆满、信用耗尽；上游拿不到信用也只能停下（这叫反压），一路传回源头，连带堵住本来不经过这根链路的流。以太网上要做同样的无损承诺，需要“RoCEv2 与 PFC：在以太网上造一张无损网络”；要让源头主动降速，而不是靠反压，是“DCQCN：ECN 标记与速率控制”的问题。</p>
+  <p>rail-optimized 拓扑把一部分流量交给了节点内部。节点内的 GPU 之间怎样连、谁是瓶颈，同一套“数每根链路上有几条流”的算法在“NVLink 与 NVSwitch：拓扑决定带宽”里再用一次。all-to-all 本身怎样分轮、怎样和拓扑配合，属于分布式通信课程的内容。</p>
+
+  <!-- generated by courses/build_nav.py from the course manifest; do not hand-edit -->
+  <nav class="dag" aria-label="课程图"><!--DAGNAV--><div class="row"><span class="lbl">前置</span><a href="https://claude.ai/artifact/9zxFwVtWVnEo3hXZ9nY4zi">InfiniBand 链路层：基于信用的流控</a></div><div class="row"><span class="lbl">后续</span><span class="none">暂无</span></div><div class="row"><span class="lbl">课程图</span><a href="https://claude.ai/artifact/189ok5G174EYoZ7TNtBHQY">高性能网络与互联课程</a></div><!--/DAGNAV--></nav>
+</div>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
+<script id="logic">
+// ---- pure logic: no DOM. Model: two-level fat-tree, 16 hosts, 4 leaves (ports 1-4 down, 5-8 up), 4 spines (port L+1 -> leaf L).
+// LID model: host h has DLID h. The SM fills every switch's LFT (DLID -> out port); leaves use D-mod-k over the usable spines.
+const H=16, NL=4, NS=4, K=4;
+const leafOf=h=>h>>2;
+const nodeOf=h=>h&3;           // rail mode: host h = node (h mod 4), GPU/rail floor(h/4)
+function parseInput(src){
+  const segs=String(src).split(/[;；]/).map(x=>x.trim()).filter(Boolean);
+  if(!segs.length) throw new Error('输入是空的。格式：[rail;] [fail 叶-脊;] 流列表，例如 1>8 0>4 3>1');
+  let rail=false; const fails=[]; let flows=null;
+  for(const g of segs){
+    if(/^rail$/i.test(g)){ rail=true; continue; }
+    const fm=/^fail\s*(.*)$/i.exec(g);
+    if(fm){ const parts=fm[1].split(/[\s,，]+/).filter(Boolean);
+      if(!parts.length) throw new Error('fail 后面要写断掉的线缆“叶-脊”，例如 fail 0-0 表示 leaf0 与 spine0 之间断开');
+      for(const p of parts){ const m=/^(\d+)-(\d+)$/.exec(p);
+        if(!m) throw new Error('看不懂线缆 “'+p+'”：写成“叶-脊”，例如 0-2 表示 leaf0 与 spine2 之间');
+        const L=+m[1], s=+m[2];
+        if(L>=NL||s>=NS) throw new Error('线缆 '+p+' 不存在：leaf 编号 0–3，spine 编号 0–3');
+        if(!fails.some(f=>f[0]===L&&f[1]===s)) fails.push([L,s]); }
+      continue; }
+    if(flows) throw new Error('流列表只能写一段；用空格分隔多条流，例如 1>8 0>4 3>1');
+    flows=[];
+    for(const t of g.split(/[\s,，]+/).filter(Boolean)){
+      const m=/^(\d+)(=?>)(\d+)$/.exec(t);
+      if(!m) throw new Error('看不懂 “'+t+'”：一条流写成 源>目的（例如 1>8），PXN 写成 源=>目的');
+      const a=+m[1], b=+m[3], pxn=m[2]==='=>';
+      if(a>=H||b>=H) throw new Error('流 '+t+' 里的主机编号超出范围：只有 host 0–15');
+      if(a===b) throw new Error('流 '+t+' 的源和目的相同');
+      if(pxn&&!rail) throw new Error('“=>”（PXN）只在 rail 拓扑里有意义：在开头加上 rail;');
+      if(pxn&&leafOf(a)===leafOf(b)) throw new Error('流 '+t+'：源和目的已在同一 rail（同一台 leaf），不需要 PXN，改用 >');
+      if(pxn&&nodeOf(a)===nodeOf(b)) throw new Error('流 '+t+'：源和目的在同一节点，节点内直接走 NVLink，不进入 InfiniBand 网络');
+      flows.push({a,b,pxn}); }
+  }
+  if(!flows||!flows.length) throw new Error('还没有流。例如 1>8 0>4 3>1');
+  if(flows.length>16) throw new Error('最多 16 条流（每台主机至多发一条），现在有 '+flows.length+' 条');
+  const seenA=new Set(), seenB=new Set();
+  for(const f of flows){
+    if(seenA.has(f.a)) throw new Error('host '+f.a+' 出现了两次作源：这里只接受置换（每台主机至多发一条、收一条）');
+    if(seenB.has(f.b)) throw new Error('host '+f.b+' 出现了两次作目的：这里只接受置换（每台主机至多发一条、收一条）');
+    seenA.add(f.a); seenB.add(f.b); }
+  const g=fails.length?fails:null;
+  for(const f of flows){ const x=f.pxn?relayOf(f.a,f.b):f.a;
+    if(leafOf(x)!==leafOf(f.b)&&!upOpts(fails,leafOf(x),f.b).length)
+      throw new Error('leaf'+leafOf(x)+' 与 leaf'+leafOf(f.b)+' 之间已没有同时连通两边的 spine，流 '+f.a+'>'+f.b+' 无路可走；少断几根线缆'); }
+  return {rail,fails,flows};
+}
+function relayOf(a,b){ return 4*leafOf(b)+nodeOf(a); } // same node as a, on b's rail
+function alive(fails,L,s){ return !fails.some(f=>f[0]===L&&f[1]===s); }
+function upOpts(fails,L,d){ const D=leafOf(d), o=[]; for(let s=0;s<NS;s++) if(alive(fails,L,s)&&alive(fails,D,s)) o.push(s); return o; }
+// the SM's LFT: switch {t:'leaf'|'spine', i} -> out port for DLID d (null = no route)
+function lft(fails,sw,d){
+  if(sw.t==='leaf'){ if(leafOf(d)===sw.i) return (d&3)+1; const o=upOpts(fails,sw.i,d); return o.length?5+o[d%o.length]:null; }
+  return alive(fails,leafOf(d),sw.i)?leafOf(d)+1:null;
+}
+const lk={hl:h=>`h${h}>L${leafOf(h)}`, lh:h=>`L${leafOf(h)}>h${h}`, up:(L,s)=>`L${L}>S${s}`, dn:(s,L)=>`S${s}>L${L}`};
+function linkName(key){ const m=/^([hLS])(\d+)>([hLS])(\d+)$/.exec(key), nm={h:'host',L:'leaf',S:'spine'}; return `${nm[m[1]]}${m[2]}→${nm[m[3]]}${m[4]}`; }
+// follow the LFTs hop by hop: returns links used, lookups made, spine used
+function walk(fails,x,d){
+  const L=leafOf(x), links=[lk.hl(x)], looks=[]; let spine=null;
+  const p1=lft(fails,{t:'leaf',i:L},d); looks.push({sw:'leaf'+L,d,port:p1});
+  if(p1<=4){ links.push(lk.lh(d)); return {links,looks,spine,hops:1}; }
+  spine=p1-5; links.push(lk.up(L,spine));
+  const p2=lft(fails,{t:'spine',i:spine},d); looks.push({sw:'spine'+spine,d,port:p2});
+  const D=p2-1; links.push(lk.dn(spine,D));
+  const p3=lft(fails,{t:'leaf',i:D},d); looks.push({sw:'leaf'+D,d,port:p3});
+  links.push(lk.lh(d)); return {links,looks,spine,hops:3};
+}
+function addLoads(loads,links){ const n={...loads}; links.forEach(e=>n[e]=(n[e]||0)+1); return n; }
+function maxLoad(loads){ let M=0; for(const e in loads) M=Math.max(M,loads[e]); const at=Object.keys(loads).filter(e=>loads[e]===M).sort(); return {M,at}; }
+// alternative (wrong) routing rules, used to generate distractors: each returns the spine for a remote leg x->d
+const WRONG={
+  smod:(fails,x,d)=>{ const o=upOpts(fails,leafOf(x),d); return o[x%o.length]; },                 // S-mod-k: by source
+  leafidx:(fails,x,d)=>{ const o=upOpts(fails,leafOf(x),d); return o.includes(leafOf(d))?leafOf(d):o[leafOf(d)%o.length]; }, // spine index = dest leaf
+  stale:(fails,x,d)=>d%K,                                                                          // LFT not recomputed after a fault
+};
+function loadsUnder(inp,rule,alwaysUp){ // loads for the whole flow set under a wrong rule
+  let loads={};
+  for(const f of inp.flows){ const x=f.pxn?relayOf(f.a,f.b):f.a, d=f.b, L=leafOf(x);
+    if(L===leafOf(d)&&!alwaysUp){ loads=addLoads(loads,[lk.hl(x),lk.lh(d)]); continue; }
+    const s=rule?rule(inp.fails,x,d):(L===leafOf(d)?d%K:5-5+(lft(inp.fails,{t:'leaf',i:L},d)-5));
+    loads=addLoads(loads,[lk.hl(x),lk.up(L,s),lk.dn(s,leafOf(d)),lk.lh(d)]); }
+  return loads;
+}
+function cableMax(loads){ let M=0, at=''; for(let L=0;L<NL;L++) for(let s=0;s<NS;s++){ const v=(loads[lk.up(L,s)]||0)+(loads[lk.dn(s,L)]||0); if(v>M){M=v;at=`leaf${L}—spine${s}`;} } return {M,at}; }
+const upLabel=s=>`↑ 端口 ${5+s} → spine${s}`;
+const downLabel=p=>`↓ 端口 ${p}（下行）`;
+const maxLabel=m=>`最大负载 ${m}`;
+const usedLabel=n=>`用到 ${String(n).padStart(2,' ')} 根上行链路`;
+const relayLabel=h=>`host${String(h).padStart(2,' ')}（node${nodeOf(h)} GPU${leafOf(h)}）`;   // fixed width: label length says nothing
+const atName=at=>at.slice(0,2).map(linkName).join('、')+(at.length>2?` 等 ${at.length} 条`:'');
+// seeded Fisher-Yates: option order depends only on the input, so a reload shows the same order, but the answer position is uniform
+function hashStr(t){ let h=2166136261; for(const ch of String(t)){ h^=ch.codePointAt(0); h=Math.imul(h,16777619); } return h>>>0; }
+function rng(seed){ return ()=>{ seed|=0; seed=seed+0x6D2B79F5|0; let t=Math.imul(seed^seed>>>15,1|seed); t=t+Math.imul(t^t>>>7,61|t)^t; return ((t^t>>>14)>>>0)/4294967296; }; }
+function shuffle(a,seed){ const r=rng(seed), b=a.slice(); for(let i=b.length-1;i>0;i--){ const j=Math.floor(r()*(i+1)); [b[i],b[j]]=[b[j],b[i]]; } return b; }
+const seedOf=(inp,salt)=>hashStr(JSON.stringify([inp.rail,inp.fails,inp.flows.map(f=>[f.a,f.b,f.pxn]),salt]));
+const MISC=['smod','leafidx','least','stale','srcport'];   // misconceptions about the leaf's choice (srcport: on a local leg, the port the packet came in on)
+const MAX_LEG_ASKS=5, MAX_NV_ASKS=2;
+// two asked steps with the same signature (kind, answer, and which wrong option each live misconception points at) are near-duplicates
+const sigOf=(kind,ans,live,tags)=>kind+'|'+ans+'|'+live.slice().sort().map(t=>t+'='+semKey(tags[t])).join(',');
+// Which states ask for a prediction (R2). Every trace opens with an aggregate question (max link load, or opts.agg='used':
+// how many uplinks carry traffic). A leg is asked only if it is informative (some wrong rule picks a different port) AND it
+//  (a) exercises a misconception not exercised yet, or (b) is the first local leg, or (c) puts load on a final-max link
+//  (max >= 2, at most 3 such asks, and not when the previous scored step had the same answer), or (d) is the first remote leg
+//  from a second source leaf; at most MAX_LEG_ASKS leg asks. A leg whose answer repeats the previous scored answer is asked
+//  only for reason (a).
+// PXN relay choices are asked for the first MAX_NV_ASKS PXN flows. opts.ask = ['a>b',...] replaces (a)-(d) by an explicit list.
+// Everything else is auto-played: consecutive auto legs form one step, which is shown but not scored.
+function trace(inp,opts={}){
+  const fails=inp.fails, states=[], agg=opts.agg||'max';
+  let all={}; inp.flows.forEach(f=>{ all=addLoads(all,walk(fails,f.pxn?relayOf(f.a,f.b):f.a,f.b).links); });
+  const fin=maxLoad(all);
+  let s={loads:{}, paths:[], nv:[], seen:{}, last:null};
+  const push=(snap,next)=>{ states.push(snap); s=next; };
+  const base=()=>({loads:s.loads, paths:s.paths, nv:s.nv, seen:s.seen, last:s.last});
+  // 1. the aggregate question, asked before any flow moves
+  if(agg==='used'){
+    const used=L=>Object.keys(L).filter(e=>/^L\d+>S/.test(e)&&L[e]>0).length, U=used(all);
+    const vals=[...new Set([U,used(loadsUnder(inp,WRONG.smod)),used(loadsUnder(inp,WRONG.leafidx)),2*U,U+2,U+1,U-1].filter(v=>v>0&&v<=NL*NS))].slice(0,4);
+    push({...base(), kind:'used', ask:true, fi:null, desc:`这 ${inp.flows.length} 条流全部走完后，16 根上行链路（leaf→spine）里有几根被用到？`,
+      rule:usedLabel(U), tags:{smod:usedLabel(vals[1])}, choices:shuffle(vals.map(usedLabel),seedOf(inp,'agg')), result:{kind:'used',U}}, {...base()});
+  } else {
+    const lo=Math.max(1,fin.M-3);
+    push({...base(), kind:'max', ask:true, fi:null, desc:`这 ${inp.flows.length} 条流全部走完后，最重的一根链路上有几条流？`,
+      rule:maxLabel(fin.M), tags:{smod:maxLabel(maxLoad(loadsUnder(inp,WRONG.smod)).M), leafidx:maxLabel(maxLoad(loadsUnder(inp,WRONG.leafidx)).M)},
+      choices:shuffle([0,1,2,3].map(i=>maxLabel(lo+i)),seedOf(inp,'agg')), result:{kind:'max',M:fin.M}}, {...base()});
+  }
+  const maxLinks=new Set(fin.M>=2?fin.at.filter(e=>/^[LS]\d+>[LS]\d+$/.test(e)):[]);
+  const exercised=new Set(), leavesAsked=new Set(), sigs=new Set(); let legAsks=0, nvAsks=0, localDone=false, maxAsks=0, otherLeafDone=false;
+  let group=null;   // auto-played legs waiting to be shown as one step
+  const flush=()=>{ if(!group) return; const G=group.legs; group=null;
+    let loads=s.loads, paths=s.paths.slice(); const seen={...s.seen};
+    G.forEach(l=>{ loads=addLoads(loads,l.links); paths.push({fi:l.fi,x:l.x,d:l.d,links:l.links,spine:l.spine});
+      l.looks.forEach(q=>{ seen[q.sw]={...(seen[q.sw]||{}),[q.d]:q.port}; }); });
+    const desc=`${G.length} 条流按 LFT 走完（自动演示）：`+G.map(l=>l.pxn?(l.nvAuto?`${l.a}⇒${l.d}`:`${l.x}→${l.d}（${l.a}⇒${l.d} 的第二段）`):`${l.x}→${l.d}`).join('、');
+    push({...base(), kind:'auto', ask:false, fi:G[0].fi, fis:G.map(l=>l.fi), desc, result:{kind:'auto',legs:G}},
+      {...base(), loads, paths, nv:s.nv.concat(G.filter(l=>l.pxn&&l.nvAuto).map(l=>[l.a,l.x])), seen, last:{kind:'auto',legs:G}});
+  };
+  inp.flows.forEach((f,fi)=>{
+    let x=f.a, nvAuto=false;
+    if(f.pxn){
+      const r=relayOf(f.a,f.b);
+      if(nvAsks<MAX_NV_ASKS){
+        flush(); nvAsks++;
+        // balanced 2x2 choice set: {source node, other node} x {destination rail, source rail}; every node token and GPU token occurs twice
+        const nA=nodeOf(f.a), nO=[0,1,2,3].find(n=>n!==nA&&n!==nodeOf(f.b)), gD=leafOf(f.b), gO=leafOf(f.a), H2=(n,g)=>4*g+n;
+        const correct=relayLabel(r), tags={nopxn:relayLabel(H2(nA,gO)), othernode:relayLabel(H2(nO,gD)), both:relayLabel(H2(nO,gO))};
+        const snap={...base(), kind:'nv', ask:true, fi, x:f.a, d:f.b, desc:`流 ${f.a}⇒${f.b}（PXN）：由哪块 GPU 的网卡把数据发进 InfiniBand 网络？`,
+          rule:correct, tags, choices:shuffle([correct,...Object.values(tags)],seedOf(inp,'nv'+fi)), result:{kind:'nv',relay:r}};
+        push(snap,{...base(), nv:[...s.nv,[f.a,r]], last:{kind:'nv',fi,a:f.a,r}});
+      } else nvAuto=true;
+      x=r;
+    }
+    const d=f.b, L=leafOf(x), W=walk(fails,x,d), local=W.hops===1;
+    let correct, choices, tags={};
+    if(local){
+      correct=downLabel((d&3)+1);
+      // all 4 down ports, nothing else (mirror of the remote legs' 4 uplinks): the set is constant, so knowing only
+      // "same leaf -> go down" leaves 4 candidates; the port (d mod 4)+1 must be computed. Misconception: the source's own port.
+      tags={srcport:downLabel((x&3)+1)};
+      choices=shuffle([1,2,3,4].map(downLabel),seedOf(inp,'leaf'+fi));
+    } else {
+      correct=upLabel(W.spine);
+      const o=upOpts(fails,L,d);
+      // least-loaded uplink right now (a reader who thinks the leaf balances adaptively); pending auto legs count too
+      let now=s.loads; if(group) group.legs.forEach(l=>{ now=addLoads(now,l.links); });
+      let best=null; for(const u of o){ const v=now[lk.up(L,u)]||0; if(best===null||v<best[1]) best=[u,v]; }
+      tags={smod:upLabel(WRONG.smod(fails,x,d)), leafidx:upLabel(WRONG.leafidx(fails,x,d)), least:upLabel(best[0])};
+      if(fails.length) tags.stale=upLabel(WRONG.stale(fails,x,d));
+      // all 4 uplinks, nothing else: the set is the same on every remote leg, so it carries no information;
+      // every misconception (S-mod-k, dest-leaf index, least-loaded, stale LFT) points at one of them
+      choices=shuffle([0,1,2,3].map(upLabel),seedOf(inp,'leaf'+fi));
+    }
+    const leg={fi,x,d,spine:W.spine,links:W.links,looks:W.looks,hops:W.hops,pxn:f.pxn,a:f.a,nvAuto};
+    const live=MISC.filter(t=>tags[t]&&tags[t]!==correct&&choices.includes(tags[t]));
+    const informative=live.length>0;   // a step where every wrong rule agrees with the LFT teaches nothing
+    let ask, why=[];
+    if(opts.ask) ask=opts.ask.includes(`${f.a}>${f.b}`);
+    else {
+      const pa=states.filter(q=>q.ask).at(-1), samePrev=!!pa&&pa.rule===correct;   // previous scored step had this very answer
+      if(live.some(t=>!exercised.has(t))) why.push('tag');
+      if(local&&!localDone) why.push('local');
+      if(maxAsks<3&&!samePrev&&W.links.some(e=>maxLinks.has(e))) why.push('max');
+      if(!local&&!otherLeafDone&&leavesAsked.size&&!leavesAsked.has(L)) why.push('leaf');
+      // a local leg is not asked once the LFT pane of its leaf already shows a down entry (that port is visibly someone else's)
+      const paneDown=local&&[s.seen['leaf'+L]||{},...(group?group.legs.flatMap(l=>l.looks.filter(q=>q.sw==='leaf'+L).map(q=>({[q.d]:q.port}))):[])]
+        .some(t=>Object.values(t).some(p=>p<=4));
+      ask=informative&&!paneDown&&legAsks<MAX_LEG_ASKS&&why.length>0&&!sigs.has(sigOf('leaf',correct,live,tags))   // never a near-duplicate of an earlier asked leg
+        &&!(samePrev&&!why.includes('tag'))   // a repeat of the previous answer is scored only if it exercises a new misconception
+        &&!(()=>{ const q=states.filter(x=>x.ask).slice(-2); return q.length===2&&q.every(x=>x.rule===correct); })();   // and never a 3rd in a row
+    }
+    if(!ask){ if(!group) group={legs:[]}; group.legs.push(leg); return; }
+    flush(); legAsks++; sigs.add(sigOf('leaf',correct,live,tags));
+    live.forEach(t=>exercised.add(t)); if(local) localDone=true; if(why.includes('max')) maxAsks++;
+    if(why.includes('leaf')) otherLeafDone=true; if(!local) leavesAsked.add(L);
+    const desc=(f.pxn?`流 ${f.a}⇒${f.b} 第二段：host${x} 发出`:`流 ${f.a}→${f.b}`)+`，包（DLID = ${d}）进入 leaf${L}：LFT 给出哪个出端口？`;
+    const snap={...base(), kind:'leaf', ask:true, fi, x, d, desc, rule:correct, tags, choices, why, result:{kind:'leaf',...leg}};
+    const seen={...s.seen}; W.looks.forEach(q=>{ seen[q.sw]={...(seen[q.sw]||{}),[q.d]:q.port}; });
+    push(snap,{...base(), loads:addLoads(s.loads,W.links), nv:nvAuto?[...s.nv,[f.a,x]]:s.nv, paths:[...s.paths,{fi,x,d,links:W.links,spine:W.spine}], seen, last:{kind:'leaf',fi,x,d,links:W.links,looks:W.looks}});
+  });
+  flush();
+  // answer positions: seeded i.i.d. draws, redrawn until no position holds more than ceil(n/4)+1 of the n scored steps
+  // (so no fixed position can score well on one trace, while positions stay close to independent: a strict balanced plan
+  // would let "the position not used yet" be deduced). opts.posSalt picks another draw for a preset.
+  { const A=states.filter(q=>q.ask), cap=Math.ceil(A.length/4)+1;
+    let plan=null; for(let r=0;r<64&&!plan;r++){ const g=rng(seedOf(inp,'pos'+(opts.posSalt||'')+r)), p=A.map(()=>Math.floor(g()*4)), c=[0,0,0,0]; p.forEach(v=>c[v]++); if(Math.max(...c)<=cap) plan=p; }
+    if(plan) A.forEach((q,j)=>{ const c=q.choices.filter(y=>y!==q.rule); c.splice(plan[j],0,q.rule); q.choices=c; }); }
+  const {M,at}=maxLoad(s.loads);
+  states.push({...base(), done:true, kind:'done', ask:false, M, at, last:{kind:'max',M,at}});
+  return {states, inp, opts};
+}
+// semantic key of a choice label: the out port, the relay host, or the load value
+function semKey(c){ let m=/端口 (\d+)/.exec(c); if(m) return 'p'+m[1]; m=/^最大负载 (\d+)/.exec(c); if(m) return 'm'+m[1]; m=/^用到\D*(\d+)/.exec(c); if(m) return 'u'+m[1]; m=/^host\D*(\d+)（/.exec(c); if(m) return 'r'+m[1]; return c; }
+const legsOf=T=>T.states.flatMap(s=>s.kind==='leaf'?[s.result]:(s.kind==='auto'?s.result.legs:[]));
+// ---- independent oracle: closed-form paths and per-link counters in plain arrays ----
+function oracle(inp){
+  const dead=(L,s)=>inp.fails.some(f=>f[0]===L&&f[1]===s);
+  const up=[...Array(NL)].map(()=>Array(NS).fill(0)), dn=[...Array(NS)].map(()=>Array(NL).fill(0)), hu=Array(H).fill(0), hd=Array(H).fill(0);
+  const paths=[];
+  for(const f of inp.flows){
+    const x=f.pxn?4*Math.floor(f.b/4)+(f.a%4):f.a, d=f.b, Ls=Math.floor(x/4), Ld=Math.floor(d/4);
+    hu[x]++; hd[d]++;
+    if(Ls===Ld){ paths.push({x,d,spine:null,ports:[d%4+1]}); continue; }
+    let sp;
+    if(!inp.fails.length) sp=d%4;
+    else { const ok=[0,1,2,3].filter(t=>!dead(Ls,t)&&!dead(Ld,t)); sp=ok[d%ok.length]; }
+    up[Ls][sp]++; dn[sp][Ld]++;
+    paths.push({x,d,spine:sp,ports:[5+sp,Ld+1,d%4+1]});
+  }
+  let M=0; up.forEach(r=>r.forEach(v=>M=Math.max(M,v))); dn.forEach(r=>r.forEach(v=>M=Math.max(M,v))); hu.concat(hd).forEach(v=>M=Math.max(M,v));
+  return {up,dn,hu,hd,paths,M};
+}
+const PRESET_SRC=[
+  '1>8 0>4 2>12 3>1 9>5 6>14 13>10 7>3',
+  [...Array(16).keys()].map(i=>(i+6)%16).map(h=>h+'>'+((h+5)%16)).join(' '),   // shift t=5, listed from host 6
+  '8>2 9>6 10>10 11>14 12>3 13>7 14>11 15>15 0>0 1>4 2>8 3>12 4>1 5>5 6>9 7>13'.split(' ').filter(t=>{const [a,b]=t.split('>');return a!==b;}).join(' '),   // transpose, listed from leaf2
+  'rail; 2>1 0>5 3>9 5=>14',
+  'fail 0-0; 0>4 1>8 2>12 5>0 9>3',
+];
+// per-preset trace options: one sampled leg each in the shift (6->11) and the transpose (asks how many uplinks are used, then 8->2);
+// rail samples only the cross-rail leg 0->5 (its local leg 2->1 would repeat the default's 3->1)
+// posSalt picks the answer-position draw of a preset so that, over all 15 preset predictions, positions are balanced (4,3,4,4)
+// and no preset puts two consecutive answers at the same position
+const PRESET_OPTS=[{posSalt:'s1'},{ask:['6>11']},{agg:'used',ask:['8>2']},{ask:['0>5'],posSalt:'s1'},{posSalt:'s3'}];
+// ---- R2 leak guessers. Label-only: first, last, majkind, sharedtok, longest. Screen readers: busiest (most-loaded uplink of the
+// focused leaf), lftcopy (copies an uplink already visible in the LFT pane), capM (uses the revealed aggregate answer plus the drawn
+// loads to rule options out). History: elim (the answer position used least so far in this trace). branch knows only the LFT's case
+// split (same leaf -> down, else up) and picks the first option of that kind: it is measured against its own floor (1/2 local, 1/4 remote).
+const gKind=c=>c.startsWith('↑')?'up':c.startsWith('↓')?'down':c.startsWith('最大')?'max':c.startsWith('用到')?'used':'nv';
+const gTok=c=>c.split(/[\s （）()：:→↑↓,，]+/).filter(Boolean);
+const spineOfLabel=c=>{ const m=/spine(\d)/.exec(c); return m?+m[1]:null; };
+const GUESS={
+  first:cs=>cs[0], last:cs=>cs.at(-1),
+  majkind:cs=>{ const n={}; cs.forEach(c=>n[gKind(c)]=(n[gKind(c)]||0)+1); const k=Object.keys(n).sort((a,b)=>n[b]-n[a])[0]; return cs.find(c=>gKind(c)===k); },
+  sharedtok:cs=>{ const f={}; cs.forEach(c=>new Set(gTok(c)).forEach(t=>f[t]=(f[t]||0)+1)); let b=null,bv=-1; cs.forEach(c=>{ const v=[...new Set(gTok(c))].reduce((a,t)=>a+f[t],0); if(v>bv){bv=v;b=c;} }); return b; },
+  longest:cs=>cs.reduce((a,c)=>c.length>a.length?c:a,''),
+  busiest:(cs,s)=>{ if(s.kind!=='leaf') return cs[0]; const L=leafOf(s.x); let b=null,bv=-1; cs.forEach(c=>{ const u=spineOfLabel(c); const v=u===null?-1:(s.loads[lk.up(L,u)]||0); if(v>bv){bv=v;b=c;} }); return b; },
+  lftcopy:(cs,s)=>{ if(s.kind!=='leaf') return cs[0]; const t=(s.seen&&s.seen['leaf'+leafOf(s.x)])||{}; const ups=Object.keys(t).map(Number).filter(d=>t[d]>4).sort((a,b)=>a-b);
+    if(!ups.length) return cs[0]; const p=t[ups.at(-1)]; return cs.find(c=>spineOfLabel(c)===p-5)||cs[0]; },
+  capM:(cs,s,T)=>capSurvivors(cs,s,T)[0],
+  // on a local leg, a down port already shown in the focused leaf's LFT pane belongs to another destination: rule it out
+  lftdown:(cs,s)=>{ if(s.kind!=='leaf') return cs[0]; const t=(s.seen&&s.seen['leaf'+leafOf(s.x)])||{}; const used=new Set(Object.values(t).filter(p=>p<=4));
+    return cs.find(c=>{ const m=/^↓ 端口 (\d)/.exec(c); return !(m&&used.has(+m[1])); })||cs[0]; },
+  elim:(cs,s,T,posHist)=>{ const c=[0,0,0,0]; posHist.forEach(p=>c[p]++); const m=Math.min(...c); return cs[c.indexOf(m)]; },
+  branch:(cs,s)=>{ if(s.kind!=='leaf') return cs[0]; const want=leafOf(s.x)===leafOf(s.d)?'↓':'↑'; return cs.find(c=>c[0]===want)||cs[0]; },
+};
+const UI_GUESSERS=['first','last','majkind','sharedtok','longest','busiest','lftcopy','lftdown','capM','elim'];
+// options still possible for a reader who knows the revealed aggregate answer (states[0]) and sees the drawn loads, but not D-mod-k.
+// Written independently of trace(): it re-derives the candidate links from the option label.
+function capSurvivors(cs,s,T){
+  if(s.kind!=='leaf') return cs.slice();
+  const A=T.states[0], val=+/(\d+)/.exec(A.rule.replace(/\s/g,''))[1], L=leafOf(s.x), D=leafOf(s.d);
+  const last=s.fi===T.inp.flows.length-1, ld=s.loads;
+  const upKeys=Object.keys(ld).filter(e=>/^L\d+>S\d+$/.test(e)&&ld[e]>0), cur=Math.max(0,...Object.values(ld));
+  return cs.filter(c=>{ const u=spineOfLabel(c);
+    if(u===null){ return true; }   // a down port: host links never exceed 1 in a permutation
+    const add=[lk.up(L,u),lk.dn(u,D)].map(e=>(ld[e]||0)+1);
+    if(A.kind==='max'){ if(Math.max(...add)>val) return false; if(last&&cur<val&&Math.max(...add)<val) return false; }
+    else { const isNew=!(ld[lk.up(L,u)]>0); if(isNew&&upKeys.length>=val) return false; if(last&&upKeys.length<val&&!isNew) return false; }
+    return true; });
+}
+function guessStats(rows){ // rows: {s,T,posHist}; returns {kind:{n,pos:[..],g:{name:rate}}}, plus leaf_local / leaf_remote for the branch floor
+  const out={};
+  const bump=(key,s,T,ph)=>{ const o=out[key]=out[key]||{n:0,pos:[0,0,0,0],g:{}}; o.n++; o.pos[s.choices.indexOf(s.rule)]++;
+    for(const g in GUESS) o.g[g]=(o.g[g]||0)+(GUESS[g](s.choices,s,T,ph)===s.rule?1:0); };
+  for(const {s,T,posHist} of rows){ bump(s.kind,s,T,posHist); if(s.kind==='leaf') bump(leafOf(s.x)===leafOf(s.d)?'leaf_local':'leaf_remote',s,T,posHist); }
+  for(const k in out){ const o=out[k]; for(const g in o.g) o.g[g]=o.g[g]/o.n; o.pos=o.pos.map(v=>v/o.n); }
+  return out;
+}
+function randomInputs(tries,seed0){
+  const rnd=rng(seed0);   // exact 32-bit generator (a double-precision LCG falls into short cycles and repeats inputs)
+  const perm=()=>{ const p=[...Array(H).keys()]; for(let i=H-1;i>0;i--){ const j=Math.floor(rnd()*(i+1)); [p[i],p[j]]=[p[j],p[i]]; } return p; };
+  const out=[];
+  for(let t=0;t<tries;t++){
+    const p=perm(), n=1+Math.floor(rnd()*16), srcs=perm().slice(0,n), rail=rnd()<0.3;
+    const toks=srcs.filter(a=>p[a]!==a).map(a=>{ const b=p[a]; const px=rail&&leafOf(a)!==leafOf(b)&&nodeOf(a)!==nodeOf(b)&&rnd()<0.5; return a+(px?'=>':'>')+b; });
+    if(!toks.length) continue;
+    let fl=''; if(rnd()<0.3){ const L=Math.floor(rnd()*4), sp=Math.floor(rnd()*4); fl=`fail ${L}-${sp}`; if(rnd()<0.3) fl+=` ${(L+1)%4}-${Math.floor(rnd()*4)}`; fl+='; '; }
+    const src=(rail?'rail; ':'')+fl+toks.join(' ');   // PXN relays may collide with other sources; the parser allows it (the relay is a different leg)
+    try{ parseInput(src); out.push(src); }catch(e){}
+  }
+  return out;
+}
+function selfTest(){
+  const fails=[], rows=[], presetRows=[], forced=[0,0];
+  const want0=(c,m)=>{ if(!c) fails.push(m); };
+  const liveOf=s=>MISC.filter(t=>s.tags[t]&&s.tags[t]!==s.rule&&s.choices.includes(s.tags[t]));
+  const check=(src,opts={},isPreset=false)=>{ const inp=parseInput(src), T=trace(inp,opts), O=oracle(inp), fin=T.states.at(-1);
+    const legs=legsOf(T);
+    if(legs.length!==O.paths.length) fails.push(src+': leg count');
+    legs.forEach((r,j)=>{ const o=O.paths[j];
+      if(r.x!==o.x||r.d!==o.d||r.spine!==o.spine) fails.push(`${src} leg ${j}: path ${r.spine} vs ${o.spine}`);
+      if(r.looks.map(q=>q.port).join()!==o.ports.join()) fails.push(`${src} leg ${j}: LFT ports ${r.looks.map(q=>q.port)} vs ${o.ports}`); });
+    for(let L=0;L<NL;L++) for(let t=0;t<NS;t++){
+      if((fin.loads[lk.up(L,t)]||0)!==O.up[L][t]) fails.push(`${src}: up L${L}S${t}`);
+      if((fin.loads[lk.dn(t,L)]||0)!==O.dn[t][L]) fails.push(`${src}: dn S${t}L${L}`); }
+    for(let h=0;h<H;h++){ if((fin.loads[`h${h}>L${leafOf(h)}`]||0)!==O.hu[h]||(fin.loads[`L${leafOf(h)}>h${h}`]||0)!==O.hd[h]) fails.push(`${src}: host link ${h}`); }
+    if(fin.M!==O.M) fails.push(`${src}: max ${fin.M} vs ${O.M}`);
+    if(fin.nv.length!==inp.flows.filter(f=>f.pxn).length) fails.push(src+': every PXN hop drawn once');
+    const S0=T.states[0];
+    if(opts.agg==='used'){ const U=O.up.flat().filter(v=>v>0).length; if(S0.kind!=='used'||S0.rule!==usedLabel(U)) fails.push(src+': aggregate question first, answer = oracle used uplinks'); }
+    else if(S0.kind!=='max'||S0.rule!==maxLabel(O.M)) fails.push(src+': aggregate question first, answer = oracle max');
+    if(!inp.fails.length){ let mu=0,md=0; O.up.forEach(r=>r.forEach(v=>mu=Math.max(mu,v))); O.dn.forEach(r=>r.forEach(v=>md=Math.max(md,v)));
+      if(md>1) fails.push(src+': downlink load >1 without faults'); if(mu>3) fails.push(src+': uplink load >3'); }
+    const sigs=new Set(), exercised=new Set(), posHist=[]; let run=0, prevAns=null;
+    const nAsk=T.states.filter(s=>s.ask).length, cap=Math.ceil(nAsk/4)+1;
+    T.states.forEach((s,j)=>{
+      if(!s.ask){ if(s.choices) fails.push(`${src} #${j}: auto state carries choices`); return; }
+      if(!s.choices.includes(s.rule)) fails.push(`${src} #${j}: answer not in choices`);
+      if(new Set(s.choices).size!==s.choices.length) fails.push(`${src} #${j}: duplicate choices`);
+      if(s.choices.length!==4) fails.push(`${src} #${j}: every asked step offers 4 options`);
+      if(new Set(s.choices.map(semKey)).size!==s.choices.length) fails.push(`${src} #${j}: semantically equal choices`);
+      if(s.kind==='leaf'){ const local=leafOf(s.x)===leafOf(s.d), nd=s.choices.filter(c=>c.startsWith('↓')).length, nu=s.choices.filter(c=>c.startsWith('↑')).length;
+        // constant sets: remote legs offer exactly the 4 uplinks, local legs exactly the 4 down ports
+        if(local?[1,2,3,4].some(p=>!s.choices.includes(downLabel(p))):[0,1,2,3].some(u=>!s.choices.includes(upLabel(u)))) fails.push(`${src} #${j}: leaf step composition (local = the 4 down ports, remote = the 4 uplinks)`);
+        if(!liveOf(s).length) fails.push(`${src} #${j}: no misconception distractor on a predicted leg`); }
+      if(s.choices.some(c=>/host|→/.test(c)&&c.startsWith('↓'))) fails.push(`${src} #${j}: down label names a host`);
+      if(s.kind==='nv'){ const toks=s.choices.flatMap(c=>/node\d/.exec(c).concat(/GPU\d/.exec(c)));
+        const cnt={}; toks.forEach(t=>cnt[t]=(cnt[t]||0)+1); if(Object.values(cnt).some(v=>v!==2)) fails.push(`${src} #${j}: PXN options are not a balanced 2x2 (node x GPU)`);
+        if(new Set(s.choices.map(c=>c.length)).size!==1) fails.push(`${src} #${j}: PXN option lengths differ`); }
+      // near-duplicates: no two scored legs with the same (answer, misconception map); no 3 equal answers in a row; a scored leg that
+      // repeats the previous scored answer must exercise a misconception not exercised before
+      if(s.kind==='leaf'){ const live=liveOf(s), sg=sigOf('leaf',s.rule,live,s.tags);
+        if(sigs.has(sg)) fails.push(`${src} #${j}: near-duplicate of an earlier scored step`); sigs.add(sg);
+        if(!opts.ask&&s.rule===prevAns&&!live.some(t=>!exercised.has(t))) fails.push(`${src} #${j}: repeats the previous answer without a new misconception`);
+        live.forEach(t=>exercised.add(t)); }
+      run=s.rule===prevAns?run+1:1; prevAns=s.rule; if(run>2) fails.push(`${src} #${j}: 3 scored steps in a row with the same answer`);
+      // not forced: the revealed aggregate plus the drawn loads leave at least 2 options
+      if(s.kind==='leaf'){ forced[1]++; const n=capSurvivors(s.choices,s,T).length; if(n<2){ forced[0]++; if(isPreset||opts.ask) fails.push(`${src} #${j}: answer forced by the aggregate answer and the drawn loads`); } }
+      const row={s,T,posHist:posHist.slice()}; rows.push(row); if(isPreset) presetRows.push(row);
+      posHist.push(s.choices.indexOf(s.rule));
+    });
+    { const c=[0,0,0,0]; posHist.forEach(p=>c[p]++); if(Math.max(...c)>cap) fails.push(`${src}: answer position used ${Math.max(...c)} times in ${nAsk} scored steps (cap ${cap})`); }
+    const nLeg=T.states.filter(s=>s.kind==='leaf').length, nNv=T.states.filter(s=>s.kind==='nv').length;
+    if(nLeg>MAX_LEG_ASKS||nNv>MAX_NV_ASKS) fails.push(src+': too many scored steps');
+    return T; };
+  PRESET_SRC.forEach((src,i)=>{ const before=presetRows.length; check(src,PRESET_OPTS[i],true);
+    // per preset: no guesser scores more than ceil(n/4)+1 of its n predictions
+    const P=presetRows.slice(before), n=P.length;
+    for(const g in GUESS){ if(g==='branch') continue; const h=P.filter(r=>GUESS[g](r.s.choices,r.s,r.T,r.posHist)===r.s.rule).length;
+      want0(h<=Math.ceil(n/4)+1,`preset ${i}: guesser ${g} scores ${h}/${n}`); } });
+  const R=randomInputs(1500,11); R.forEach(src=>check(src));
+  want0(new Set(R).size>=200,'only '+new Set(R).size+' distinct random inputs');
+  // ---- R2 leak checks over presets + random runs (thresholds fixed in advance) ----
+  const st=guessStats(rows);
+  for(const k of ['max','leaf','nv']){ const o=st[k]; if(!o||o.n<100){ fails.push(k+': fewer than 100 scored steps'); continue; }
+    o.pos.forEach((p,i)=>{ if(p<0.20||p>0.30) fails.push(`${k}: answer at position ${i} in ${(100*p).toFixed(1)}% of ${o.n} steps`); });
+    for(const g of UI_GUESSERS) if(o.g[g]>0.30) fails.push(`${k}: guesser ${g} scores ${(100*o.g[g]).toFixed(1)}% (chance 25%)`);
+  }
+  want0(st.leaf_local&&st.leaf_local.g.branch<=0.28,'branch guesser on local legs above its floor 1/4');
+  for(const k of ['leaf_local','leaf_remote']) for(const g of UI_GUESSERS) want0(st[k]&&st[k].g[g]<=0.30,`${k}: guesser ${g} scores ${st[k]?(100*st[k].g[g]).toFixed(1):'-'}%`);
+  want0(st.leaf_remote&&st.leaf_remote.g.branch<=0.28,'branch guesser on remote legs above its floor 1/4');
+  want0(forced[0]<=0.10*forced[1],`${forced[0]} of ${forced[1]} scored legs are forced by the aggregate answer`);
+  { const N=presetRows.length, pc=[0,0,0,0]; presetRows.forEach(r=>pc[r.s.choices.indexOf(r.s.rule)]++);
+    want0(Math.max(...pc)<=Math.ceil(N/4)+1,`presets: answer positions ${pc} over ${N} predictions`);
+    const pg=guessStats(presetRows); for(const g in GUESS){ if(g==='branch') continue; let h=0; for(const k of ['max','used','leaf','nv']) if(pg[k]) h+=pg[k].g[g]*pg[k].n;
+      want0(h<=Math.ceil(N/4)+1+1e-9,`presets: guesser ${g} scores ${h.toFixed(0)}/${N}`); }
+    // the same answer label across the experiments' sampled legs
+    const ans=presetRows.filter(r=>r.s.kind==='leaf').map(r=>r.s.rule), cnt={}; ans.forEach(a=>cnt[a]=(cnt[a]||0)+1);
+    want0(Math.max(...Object.values(cnt))<=Math.ceil(ans.length/4)+1,'presets: one leg answer dominates '+JSON.stringify(cnt));
+    // no two presets ask the same kind of leg: (local?, answer, misconception map) differs across all preset legs
+    const sg=presetRows.filter(r=>r.s.kind==='leaf').map(r=>(leafOf(r.s.x)===leafOf(r.s.d)?'L':'R')+sigOf('leaf',r.s.rule,liveOf(r.s),r.s.tags));
+    want0(new Set(sg).size===sg.length,'presets: two sampled legs are near-duplicates'); }
+  // ---- numbers quoted in the prose (step k in the prose = states[k-1]) ----
+  const want=(c,m)=>{ if(!c) fails.push('prose: '+m); };
+  const T0=trace(parseInput(PRESET_SRC[0]),PRESET_OPTS[0]), S0=T0.states, R0=legsOf(T0);
+  want(S0.length===8&&S0[0].kind==='max'&&S0[0].rule===maxLabel(3)&&S0.filter(s=>s.ask).length===5,'default: step 1 asks the max (3); 4 sampled legs');
+  want(S0[1].x===1&&S0[1].d===8&&R0[0].spine===0&&S0[1].tags.smod===upLabel(1)&&S0[1].tags.leafidx===upLabel(2),'step 2: 1->8 spine0, S-mod says 1, leaf index says 2');
+  want(R0[0].looks.map(q=>q.port).join()==='5,3,1','step 2: leaf0 port 5, spine0 port 3, leaf2 port 1');
+  want(S0[2].kind==='leaf'&&S0[2].x===0&&S0[2].d===4&&R0[1].spine===0&&S0[2].tags.least===upLabel(1)&&S0[2].loads[lk.up(0,0)]===1&&[1,2,3].every(u=>!S0[2].loads[lk.up(0,u)]),'step 3: 0->4 spine0 while spine0 already carries one flow and spine1-3 are idle; least-loaded says spine1');
+  want(S0[3].kind==='auto'&&S0[3].result.legs.length===1&&S0[3].result.legs[0].x===2&&R0[2].spine===0&&S0[4].loads[lk.up(0,0)]===3,'step 4 (auto): 2->12 spine0, leaf0->spine0 load 3');
+  want([1,2,3].every(u=>!S0[4].loads[lk.up(0,u)]),'after step 4 leaf0 uplinks 1-3 idle');
+  want(S0[4].kind==='leaf'&&S0[4].x===3&&S0[4].d===1&&R0[3].hops===1&&S0[4].rule===downLabel(2)&&S0[4].tags.srcport===downLabel(4),'step 5: 3->1 local, port 2 (its own port is 4)');
+  want(S0[5].kind==='leaf'&&S0[5].x===9&&R0[4].spine===1&&R0[4].links.includes(lk.dn(1,1))&&S0[6].loads[lk.dn(0,1)]===1,'step 6: 9->5 via spine1 into leaf1, spine0->leaf1 carries 0->4');
+  want(S0[6].kind==='auto'&&S0[6].result.legs.map(l=>l.x+'>'+l.d).join()==='6>14,13>10,7>3'&&R0[5].spine===2&&R0[6].spine===2&&R0[7].spine===3&&leafOf(6)!==leafOf(13),'step 7: 6->14 spine2, 13->10 spine2 from different leaves, 7->3 spine3');
+  const F0=S0.at(-1); want(F0.M===3&&F0.at.join()===lk.up(0,0),'end: max 3 at leaf0->spine0 only');
+  { let md=0; for(const e in F0.loads) if(e.startsWith('S')) md=Math.max(md,F0.loads[e]); want(md===1,'default: every downlink <= 1'); }
+  { const sm=loadsUnder(T0.inp,WRONG.smod); want(maxLoad(sm).M===2&&sm[lk.dn(2,3)]===2&&sm[lk.dn(1,2)]===2,'S-mod-k on default: downlinks spine2->leaf3 and spine1->leaf2 load 2'); }
+  for(const t of ['smod','leafidx','least','srcport']) want(S0.some(s=>s.ask&&s.tags&&s.tags[t]&&s.tags[t]!==s.rule&&s.choices.includes(s.tags[t])),'default exercises '+t);
+  // fat-tree sizes: radix r=8 -> leaves k=r/2 up + k down, r leaves, r/2 spines, r^2/2 hosts; ours is half of it
+  const r=8, k=r/2, n=4; want(k===K&&r*r/2===32&&16===32/2&&r*r*r/4===128,'r=8: k=4, 32 hosts max, ours 16');
+  want(Math.min(n,NL-1)===3,'uplink worst case min(n, leaves-1) = min(4,3) = 3');
+  want(Math.ceil(12/4)===3,'pigeonhole: 12 remote destinations over 4 uplinks');
+  // every experiment has its own predictions: its (kind, answer) sequence differs from the default's
+  const seqOf=i=>trace(parseInput(PRESET_SRC[i]),PRESET_OPTS[i]).states.filter(s=>s.ask).map(s=>s.kind+':'+s.rule).join('|');
+  for(let i=1;i<PRESET_SRC.length;i++) want(seqOf(i)!==seqOf(0)&&!seqOf(i).startsWith(seqOf(0).split('|').slice(0,2).join('|')),'preset '+i+' asks its own predictions');
+  // exp 1: shift t=5, listed from host 6
+  const shift=t=>[...Array(16).keys()].map(h=>h+'>'+((h+t)%16)).join(' ');
+  const T1=trace(parseInput(PRESET_SRC[1]),PRESET_OPTS[1]), S1=T1.states, F1=S1.at(-1);
+  want(T1.inp.flows.every(f=>f.b===(f.a+5)%16)&&T1.inp.flows.length===16&&T1.inp.flows[0].a===6,'exp 1 is the shift t=5');
+  want([0,1,2,3].map(i=>(i+5)%16).join()==='5,6,7,8'&&[4,5,6,7].map(i=>(i+5)%16).join()==='9,10,11,12','t=5: host 0-3 -> 5-8, host 4-7 -> 9-12');
+  want([5,6,7,8].map(d=>d%4).join()==='1,2,3,0','leaf0 destinations 5-8: residues 1,2,3,0');
+  want(F1.M===1&&[0,1,2,3].every(L=>[0,1,2,3].every(u=>F1.loads[lk.up(L,u)]===1)),'shift: every uplink exactly 1');
+  want(S1.length===4&&S1.filter(s=>s.ask).length===2&&S1[0].rule===maxLabel(1)&&S1[1].kind==='leaf'&&S1[1].x===6&&S1[1].d===11&&S1[1].rule===upLabel(3)&&S1[1].tags.smod===upLabel(2)&&S1[1].tags.leafidx===upLabel(2)&&S1[1].tags.least===upLabel(0)&&Object.keys(S1[1].loads).length===0&&S1[2].kind==='auto'&&S1[2].result.legs.length===15,
+    'shift: step 1 max 1; step 2 6->11 spine3 (by source / dest leaf spine2, least-loaded spine0) on an empty network; step 3 auto 15 flows');
+  want(maxLoad(loadsUnder(T1.inp,WRONG.smod)).M===1,'shift t=5 under S-mod-k: also max 1');
+  for(let sh=1;sh<16;sh++) want(trace(parseInput(shift(sh))).states.at(-1).M===1,'shift by '+sh+' conflict-free');
+  // exp 2: transpose, listed from leaf2
+  const T2=trace(parseInput(PRESET_SRC[2]),PRESET_OPTS[2]), S2=T2.states, F2=S2.at(-1);
+  want(T2.inp.flows.length===12&&T2.inp.flows.every(f=>f.b===4*(f.a&3)+(f.a>>2)),'transpose: 12 remote flows (4 fixed points dropped)');
+  want(S2.length===4&&S2.filter(s=>s.ask).length===2&&S2[0].kind==='used'&&S2[0].rule===usedLabel(4)&&S2[0].choices.includes(usedLabel(12)),'transpose: step 1 asks how many uplinks are used (4); by-source would use 12');
+  want(S2[1].kind==='leaf'&&S2[1].x===8&&S2[1].d===2&&leafOf(8)===2&&S2[1].rule===upLabel(2)&&S2[1].tags.smod===upLabel(0)&&S2[1].tags.leafidx===upLabel(0)&&S2[1].tags.least===upLabel(0)&&Object.keys(S2[1].loads).length===0,'transpose step 2: 8->2 goes up spine2; by source, dest leaf and least-loaded all say spine0');
+  want(S2[2].kind==='auto'&&S2[2].result.legs.slice(0,2).map(l=>l.x+'>'+l.d).join()==='9>6,11>14'&&R2spine(T2,1)===2&&R2spine(T2,2)===2,'transpose: 9->6 and 11->14 (step 3) also go up spine2');
+  function R2spine(T,j){ return legsOf(T)[j].spine; }
+  want([0,1,2,3].every(L=>F2.loads[lk.up(L,L)]===3&&[0,1,2,3].filter(u=>u!==L).every(u=>!F2.loads[lk.up(L,u)])),'transpose: leaf L -> spine L load 3, others 0');
+  want(F2.M===3,'transpose: max 3 = 3x the shift');
+  const tailored=src=>{ const ld={}; parseInput(src).flows.forEach(f=>{ const a=leafOf(f.a), b=leafOf(f.b); if(a===b) return; const sp=(a+b)%4; [lk.up(a,sp),lk.dn(sp,b)].forEach(e=>ld[e]=(ld[e]||0)+1); }); return Math.max(...Object.values(ld)); };
+  want(tailored(PRESET_SRC[2])===1,'transpose: routing via spine (La+Lb) mod 4 is conflict-free');
+  want(tailored(shift(4))===4,'transpose-tailored LFT gives load 4 on the shift t=4');
+  { const sm=loadsUnder(T2.inp,WRONG.smod); let mu=0; const dn=[]; for(const e in sm){ if(/^L\d+>S/.test(e)) mu=Math.max(mu,sm[e]); if(/^S/.test(e)&&sm[e]) dn.push(e+'='+sm[e]); }
+    want(mu===1&&dn.sort().join()===[0,1,2,3].map(i=>lk.dn(i,i)+'=3').sort().join(),'transpose under S-mod-k: uplinks 1, only the 4 downlinks spine i->leaf i carry load, 3 each'); }
+  // exp 3 rail
+  const T3=trace(parseInput(PRESET_SRC[3]),PRESET_OPTS[3]), S3=T3.states;
+  want(S3.length===7&&S3[0].rule===maxLabel(2)&&S3.filter(s=>s.ask).length===3,'rail: step 1 asks the max (2), 6 steps');
+  want(S3[1].kind==='auto'&&S3[1].result.legs[0].x===2&&S3[1].result.legs[0].hops===1,'rail step 2: 2->1 same rail, one switch');
+  want(S3[2].kind==='leaf'&&S3[2].x===0&&S3[2].result.spine===1&&S3[3].kind==='auto'&&S3[3].result.legs[0].x===3&&S3[3].result.legs[0].spine===1&&S3[3].result.legs[0].hops===3&&S3[4].loads[lk.up(0,1)]===2&&nodeOf(5)===1&&nodeOf(9)===1,'rail steps 3-4: 0->5 and 3->9 both from rail 0 to node1, via spine1, load 2');
+  want(S3[4].kind==='nv'&&S3[4].x===5&&S3[4].result.relay===13&&S3[5].kind==='auto'&&S3[5].result.legs.length===1&&S3[5].result.legs[0].x===13&&S3[5].result.legs[0].hops===1,'rail steps 5-6: 5=>14 relay host13, then one switch');
+  want(nodeOf(5)===1&&leafOf(5)===1&&nodeOf(14)===2&&leafOf(14)===3&&nodeOf(13)===1&&leafOf(13)===3,'rail: host5=node1 GPU1, host14 on rail 3, host13 = node1 GPU3');
+  want(S3.at(-1).M===2,'rail: max 2');
+  want(['13','5','12','4'].every(h=>S3[4].choices.some(c=>c.replace(/\u2007/g,'').startsWith('host'+h+'（')))&&S3[4].choices.length===4,'rail step 5: relay options host13/5/12/4');
+  { const T=trace(parseInput('rail; 2>1 0>5 3=>9 5=>14')), sp=legsOf(T).filter(x=>x.spine!==null);
+    want(sp.length===1&&sp[0].x===0&&sp[0].d===5,'rail with 3=>9: only 0->5 uses a spine');
+    want(T.states.at(-1).M===1&&T.states.filter(x=>x.kind==='nv')[0].result.relay===11,'rail with 3=>9: relay host11, max 1'); }
+  // exp 4 fault
+  const T4=trace(parseInput(PRESET_SRC[4]),PRESET_OPTS[4]), S4=T4.states, F4=S4.at(-1);
+  want(legsOf(T4).map(l=>l.spine).join()==='2,3,1,1,1'&&S4[0].rule===maxLabel(2),'fault: spines 2,3,1,1,1; max question answer 2');
+  want(S4[1].x===0&&S4[1].rule===upLabel(2)&&S4[1].tags.stale===upLabel(0)&&S4[1].choices.includes(upLabel(0)),'fault step 2: 0->4 spine2, stale LFT (spine0) is offered');
+  want(S4[2].kind==='auto'&&S4[3].kind==='leaf'&&S4[3].x===5&&S4[3].rule===upLabel(1)&&S4[4].kind==='auto'&&S4[4].result.legs[0].x===9&&S4[4].result.legs[0].spine===1,'fault steps 4-5: 5->0 and 9->3 both go up to spine1');
+  want(F4.loads[lk.dn(1,0)]===2&&F4.M===2&&F4.at.join()===lk.dn(1,0),'fault: spine1->leaf0 load 2 is the max');
+  want([0,1,2,3].map(d=>lft(T4.inp.fails,{t:'leaf',i:1},d)-5).join()==='1,2,3,1','fault: leaf1 LFT for DLID 0-3 -> spines 1,2,3,1');
+  want([0,1,2,3].map(d=>lft([],{t:'leaf',i:1},d)-5).join()==='0,1,2,3','no fault: leaf1 LFT for DLID 0-3 -> spines 0-3');
+  want([4,8,12].map(d=>lft(T4.inp.fails,{t:'leaf',i:0},d)-5).join()==='2,3,1','fault: leaf0 sends 4,8,12 via spines 2,3,1 (mod 3)');
+  { const nf=parseInput('0>4 1>8 2>12 5>0 9>3'), O=oracle(nf); want(O.up[0][0]===3&&O.M===3,'same flows without fault: leaf0->spine0 load 3'); }
+  selfTest.stats={st,runs:R.length,distinct:new Set(R).size,presets:guessStats(presetRows),forced};
+  return fails;
+}
+if(typeof window==='undefined'){ const f=selfTest(); console.log(f.length?'FAIL\n'+f.join('\n'):'self-test ok'); if(f.length) process.exitCode=1; }
+</script>
+<script>
+const $=s=>document.querySelector(s);
+const TEXCOL={'#000001':'var(--blue)','#000002':'var(--yellow)','#000003':'var(--teal)','#000004':'var(--red)'};
+function renderTex(){
+  document.querySelectorAll('.tex').forEach(el=>{
+    const tex=el.dataset.src||el.textContent; el.dataset.src=tex;
+    if(window.katex){ try{ katex.render(tex,el,{output:'mathml',displayMode:el.classList.contains('display'),throwOnError:false,colorIsTextColor:true});
+      el.querySelectorAll('[mathcolor]').forEach(n=>{const c=TEXCOL[n.getAttribute('mathcolor').toLowerCase()]; if(c){n.removeAttribute('mathcolor'); n.style.color=c;}}); return; }catch(e){} }
+    el.textContent=tex;
+  });
+}
+$('#openAll').addEventListener('click',()=>document.querySelectorAll('details.more').forEach(d=>d.open=true));
+$('#closeAll').addEventListener('click',()=>document.querySelectorAll('details.more').forEach(d=>d.open=false));
+
+const PRESETS=['默认：8 条流','shift 置换','转置置换','rail 与 PXN','线缆故障'].map((name,j)=>({name,src:PRESET_SRC[j],opts:PRESET_OPTS[j]}));
+// rec: per-step record of the FIRST attempt (k -> {guess, ok} or {seen:true} when the answer was revealed without a guess); only it is scored
+let T,INP,k=0,rec=new Map(),flash=null;
+const presetBox=$('#presets'), choiceBox=$('#choices');
+PRESETS.forEach((p,j)=>{const b=document.createElement('button');b.className='chip';b.textContent=p.name;b.dataset.p=j;b.addEventListener('click',()=>load(p.src,j));presetBox.append(b,' ')});
+document.querySelectorAll('[data-load]').forEach(b=>b.addEventListener('click',()=>{load(PRESETS[+b.dataset.load].src,+b.dataset.load);$('#lab').scrollIntoView({behavior:'smooth',block:'start'})}));
+$('#custom').addEventListener('submit',e=>{e.preventDefault();load($('#customInput').value)});
+
+function load(src,pi){
+  let inp; try{ inp=parseInput(src); }catch(err){ const e=$('#err'); e.textContent=err.message; e.hidden=false; return; }
+  if(pi===undefined){ const j=PRESETS.findIndex(p=>p.src===src.trim()); pi=j<0?null:j; }
+  $('#err').hidden=true; $('#customInput').value=src; INP=inp; T=trace(inp,pi===null?{}:PRESETS[pi].opts); k=0; rec.clear(); flash=null;
+  presetBox.querySelectorAll('.chip').forEach(b=>b.setAttribute('aria-pressed',String(+b.dataset.p===pi)));
+  render();
+}
+const score=()=>{ const r=[...rec.values()].filter(x=>!x.seen); return {ok:r.filter(x=>x.ok).length,n:r.length}; };
+const markSeen=j=>{ if(T.states[j]&&T.states[j].ask&&!rec.has(j)) rec.set(j,{seen:true}); };   // answer revealed without a guess: never scored later
+const last=()=>T.states.length-1;
+const predicting=()=>$('#predict').checked&&k<last()&&!!T.states[k].ask;
+const esc=t=>String(t).replace(/&/g,'&amp;').replace(/</g,'&lt;');
+
+// ---- topology drawing ----
+const SX=s=>80+160*s, LX=L=>80+160*L, HX=h=>20+40*h, YS=36, YL=160, YH=278;
+const LP=(L,sp)=>LX(L)-30+20*sp, SP=(sp,L)=>SX(sp)-30+20*L; // port positions: leaf top (ports 5-8), spine bottom (ports 1-4)
+function pair(x1,y1,x2,y2,off){ const dx=x2-x1, dy=y2-y1, n=Math.hypot(dx,dy), nx=-dy/n*off, ny=dx/n*off; return [x1+nx,y1+ny,x2+nx,y2+ny]; }
+function wire(c,ld,dir){ // dir 'u' (leaf->spine), 'd' (downward), 'h' (host->leaf injection, neutral)
+  const cls=ld>=2?'wx':(ld?({u:'wu',d:'wd',h:'wh'})[dir]:'w0'), w=ld?1.6+1.5*ld:1.2;
+  return `<line class="w ${cls}" x1="${c[0]}" y1="${c[1]}" x2="${c[2]}" y2="${c[3]}" stroke-width="${w}"/>`;
+}
+function loadTag(c,t,ld,dir){ if(!ld) return ''; const x=c[0]+(c[2]-c[0])*t, y=c[1]+(c[3]-c[1])*t, cl=ld>=2?'x':dir;
+  return `<rect class="lbg" x="${x-7.5}" y="${y-9}" width="15" height="16" rx="4"/><text class="ld ${cl}" x="${x}" y="${y+3.5}" text-anchor="middle">${ld}</text>`; }
+const topoPane=document.querySelector('.topo');
+function edgeFade(){ topoPane.classList.toggle('more-right',topoPane.scrollLeft+topoPane.clientWidth<topoPane.scrollWidth-2); }
+topoPane.addEventListener('scroll',edgeFade,{passive:true}); window.addEventListener('resize',edgeFade);
+function topoSVG(s,cur){
+  const rail=INP.rail, fails=INP.fails, ld=s.loads, Hh=rail?356:312, nvY=rail?YH+32:YH+14;
+  let g='', tags='';
+  // leaf <-> spine cables
+  for(let L=0;L<NL;L++) for(let sp=0;sp<NS;sp++){
+    const x1=LP(L,sp), y1=YL-14, x2=SP(sp,L), y2=YS+14;
+    if(!alive(fails,L,sp)){ g+=`<line class="w dead" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke-width="1.6"/>`;
+      const mx=(x1+x2)/2, my=(y1+y2)/2; g+=`<path class="x" d="M${mx-6} ${my-6}L${mx+6} ${my+6}M${mx+6} ${my-6}L${mx-6} ${my+6}"/>`; continue; }
+    const u=pair(x1,y1,x2,y2,-2.6), d=pair(x2,y2,x1,y1,-2.6), lu=ld[lk.up(L,sp)]||0, lD=ld[lk.dn(sp,L)]||0;
+    g+=wire(u,lu,'u')+wire(d,lD,'d'); tags+=loadTag(u,0.2,lu,'u')+loadTag(d,0.2,lD,'d');
+  }
+  // host <-> leaf
+  for(let h=0;h<H;h++){ const L=leafOf(h), x1=HX(h), y1=YH-12, x2=LX(L)-30+20*(h&3), y2=YL+14;
+    const u=pair(x1,y1,x2,y2,-2.2), d=pair(x2,y2,x1,y1,-2.2), lu=ld[`h${h}>L${L}`]||0, lD=ld[`L${L}>h${h}`]||0;
+    g+=wire(u,lu,'h')+wire(d,lD,'d'); }
+  // NVLink hops (PXN)
+  const nvNew=s.last&&s.last.kind==='nv'?s.last:null;
+  for(const [a,r] of s.nv){ const xa=HX(a), xr=HX(r), mid=(xa+xr)/2, dip=nvY+24;
+    g+=`<path class="nv${nvNew&&nvNew.a===a?' new':''}" d="M${xa} ${nvY} Q${mid} ${dip} ${xr} ${nvY}"/>`; }
+  // path just revealed
+  const shown=!cur&&s.last?(s.last.kind==='leaf'?[s.last]:(s.last.kind==='auto'?s.last.legs:[])):[];
+  for(const P of shown){ const L=leafOf(P.x), pts=[[HX(P.x),YH-12],[LX(L),YL]];
+    const up=P.links.find(e=>/^L\d+>S/.test(e)); if(up){ const sp=+up.split('>S')[1], D=leafOf(P.d); pts.push([LP(L,sp),YL-14],[SP(sp,L),YS+14],[SX(sp),YS],[SP(sp,D),YS+14],[LP(D,sp),YL-14],[LX(D),YL]); }
+    pts.push([LX(leafOf(P.d))-30+20*(P.d&3),YL+14],[HX(P.d),YH-12]); g+=`<polyline class="path" points="${pts.map(p=>p.join(',')).join(' ')}"/>`; }
+  // switches
+  for(let sp=0;sp<NS;sp++) g+=`<g class="sw"><rect x="${SX(sp)-36}" y="${YS-14}" width="72" height="28" rx="6"/><text x="${SX(sp)}" y="${YS+4}" text-anchor="middle">spine${sp}</text></g>`;
+  for(let L=0;L<NL;L++){ const f=cur&&cur.leaf===L;
+    g+=`<g class="sw${f?' focus':''}"><rect x="${LX(L)-(rail?50:40)}" y="${YL-14}" width="${rail?100:80}" height="28" rx="6"/><text x="${LX(L)}" y="${YL+4}" text-anchor="middle">${rail?'leaf'+L+'·rail'+L:'leaf'+L}</text></g>`; }
+  for(let h=0;h<H;h++){ const c=cur&&cur.src===h?' src':(cur&&cur.dst===h?' dst':'');
+    g+=`<g class="host${c}"><circle cx="${HX(h)}" cy="${YH}" r="12"/><text x="${HX(h)}" y="${YH+3.5}" text-anchor="middle">${h}</text>`+
+       (rail?`<text class="sub" x="${HX(h)}" y="${YH+26}" text-anchor="middle">n${nodeOf(h)}g${leafOf(h)}</text>`:'')+`</g>`; }
+  // packet waiting at a switch (prediction pending)
+  if(cur&&cur.leaf!==undefined){ const r=cur.leaf<2, x=LX(cur.leaf)+(r?48:-48), y=YL; g+=`<circle class="pkt" cx="${x}" cy="${y}" r="5"/><text class="pkttx" x="${x+(r?8:-8)}" y="${y+4}" text-anchor="${r?'start':'end'}">DLID ${cur.dst}</text>`; }
+  if(cur&&cur.nv){ g+=`<circle class="pkt" cx="${HX(cur.src)}" cy="${nvY+4}" r="5"/>`; }
+  return `<svg viewBox="0 0 640 ${Hh}" role="img" aria-label="两层 fat-tree 与链路负载">${g}${tags}</svg>`;
+}
+function lftGrid(sw,curD,reveal,s){
+  const seen=(s.seen&&s.seen[sw])||{}; let h='';
+  for(let d=0;d<H;d++){ const known=d in seen&&!(d===curD&&!reveal), p=known?seen[d]:null;
+    const cls=(d===curD?' cur':'')+(known?'':' unk');
+    h+=`<div class="${cls.trim()}"><span class="k">${d}</span>→<span class="${p===null?'':(p>4?'pu':'pd')}">${known?(p>4?p+'↑':p+'↓'):(d===curD?'?':'·')}</span></div>`; }
+  return h;
+}
+function focusOf(s){ // what is highlighted while state s is pending
+  if(s.kind==='leaf') return {leaf:leafOf(s.x), src:s.x, dst:s.d};
+  if(s.kind==='nv') return {nv:true, src:s.x, dst:s.d};
+  return null;
+}
+function render(){
+  const s=T.states[k], prev=k>0?T.states[k-1]:null, fb=!!flash, pred=predicting()&&!fb;
+  $('#lab').classList.toggle('predicting',pred);
+  const curSet=s.kind==='auto'?s.fis:((s.kind==='leaf'||s.kind==='nv')?[s.fi]:[]), first=curSet.length?curSet[0]:(s.done?Infinity:-1);
+  $('#flows').innerHTML=INP.flows.map((f,j)=>`<span class="fl${j<first&&!curSet.includes(j)?' past':''}${curSet.includes(j)?' cur':''}">${f.a}${f.pxn?'⇒':'→'}${f.b}</span>`).join('')+
+    INP.fails.map(f=>`<span class="fl fail">✕ leaf${f[0]}–spine${f[1]}</span>`).join('');
+  const cur=pred||(!fb&&!s.done&&!prev)?focusOf(s):null;
+  $('#view').innerHTML=topoSVG(s,cur); edgeFade();
+  // LFT grid: the leaf being queried now, or the source leaf of the step just answered
+  let sw=null, curD=null, reveal=true;
+  if(pred&&s.kind==='leaf'){ sw='leaf'+leafOf(s.x); curD=s.d; reveal=false; }
+  else if(prev&&prev.kind==='leaf'){ sw='leaf'+leafOf(prev.x); curD=prev.d; }
+  else if(prev&&prev.kind==='auto'){ sw='leaf'+leafOf(prev.result.legs[0].x); }
+  else if(s.kind==='leaf'){ sw='leaf'+leafOf(s.x); curD=s.d; reveal=false; }
+  if(sw){ $('#lftTitle').textContent=`LFT · ${sw} · DLID→出端口（↑ 上行，↓ 下行；· = 还没查过）`; $('#lft').innerHTML=lftGrid(sw,curD,reveal,s); }
+  else { $('#lftTitle').textContent='LFT · 已查过的表项'; $('#lft').innerHTML=''; }
+  const L=s.last;
+  if(L&&L.kind==='leaf') $('#looks').innerHTML=L.looks.map(q=>`<li>${q.sw} · LFT[<span class="k-blue">${q.d}</span>] = ${q.port} → ${q.sw.startsWith('spine')?'<span class="k-teal">leaf'+(q.port-1)+'</span>':(q.port>4?'<span class="k-yellow">spine'+(q.port-5)+'</span>':'host'+q.d)}</li>`).join('');
+  else if(L&&L.kind==='nv') $('#looks').innerHTML=`<li>NVLink：host${L.a} → host${L.r}（同在 node${nodeOf(L.a)}，不经过 InfiniBand 交换机）</li>`;
+  else if(L&&L.kind==='auto') $('#looks').innerHTML=L.legs.map(q=>{ const p=q.looks[0].port; return `<li>${q.x}→<span class="k-blue">${q.d}</span> · ${q.looks[0].sw} · LFT[<span class="k-blue">${q.d}</span>] = ${p} → ${p>4?'<span class="k-yellow">spine'+(p-5)+'</span>':'host'+q.d}</li>`; }).join('');
+  else if(L&&L.kind==='max') $('#looks').innerHTML=`<li>瓶颈：${esc(atName(L.at.filter(e=>!/h/.test(e)).length?L.at.filter(e=>!/h/.test(e)):L.at))} · 负载 <b class="${L.M>=2?'k-red':''}">${L.M}</b></li>`;
+  else $('#looks').innerHTML='<li class="score">（还没有流走完）</li>';
+  let mu=0,md=0; for(const e in s.loads){ if(/^L\d+>S/.test(e)) mu=Math.max(mu,s.loads[e]); if(/^S/.test(e)) md=Math.max(md,s.loads[e]); }
+  $('#ctrs').innerHTML=`已走完 <b>${s.paths.length}</b> 条 · 最重上行 <b class="k-yellow">${mu}</b> · 最重下行 <b class="k-teal">${md}</b>`;
+  const autoNext=!pred&&!fb&&!s.done&&!s.ask&&(!!prev||$('#predict').checked);   // the pending step is auto-played: announce it
+  const src=pred?s:(autoNext?null:(prev||null));
+  choiceBox.innerHTML='';
+  if(src&&src.choices) src.choices.forEach(c=>{ const b=document.createElement('button'); b.type='button'; b.className='choice'; b.textContent=c; b.tabIndex=pred?0:-1;
+    if(flash){ if(c===flash.guess) b.classList.add(flash.ok?'good':'bad'); if(!flash.ok&&c===flash.ans) b.classList.add('good'); }
+    else if(!pred&&c===src.rule) b.classList.add('fired');
+    b.addEventListener('click',()=>guess(c)); choiceBox.append(b); });
+  $('#choicesTitle').textContent=pred?'预测':(autoNext?'下一步（自动演示，不计分）':(prev?(prev.choices?'刚才这一步的答案':(prev.kind==='auto'?'刚才这一步（自动演示，不计分）':'刚才这一步')):'下一步'));
+  $('#nextop').textContent=pred?`第 ${k+1} 步：${s.desc}`:(autoNext?`第 ${k+1} 步：${s.desc}`:(prev?`第 ${k} 步：${prev.desc}`:`第 1 步：${s.desc}`));
+  $('#nextop').hidden=false;
+  $('#bBack').disabled=k===0; $('#bEnd').disabled=k>=last();
+  $('#bNext').disabled=k>=last()&&!fb; $('#bNext').textContent=fb?'继续 →':(pred?'跳过，直接看答案 →':'下一步 →');
+  const st=$('#status'), where=`第 ${k}/${last()} 步`;
+  if(flash) st.innerHTML=(flash.ok?`<span class="good">✓ 正确</span>`:`<span class="bad">✗ 不对</span>，绿色的是正确答案`)+(flash.again?'（这一步已作答或已看过答案，不重新计分）':'')+` · ${where}`;
+  else if(s.done) st.textContent=`结束 · 最大链路负载 ${s.M}`;
+  else st.textContent=where;
+  const sc=score(); $('#score').textContent=sc.n?`预测 ${sc.ok}/${sc.n}`:'';
+  $('#lgRail').hidden=!INP.rail;
+}
+function guess(c){ if(flash||!predicting()) return; const ans=T.states[k].rule, ok=c===ans, again=rec.has(k);
+  if(!again) rec.set(k,{guess:c,ok}); flash={guess:c,ans,ok,again}; k++; render(); }
+function step(d){ if(flash&&d>0){ flash=null; render(); return; } flash=null; if(d>0) markSeen(k); k=Math.max(0,Math.min(last(),k+d)); render(); }
+$('#bNext').addEventListener('click',()=>step(1));
+$('#bBack').addEventListener('click',()=>step(-1));
+$('#bReset').addEventListener('click',()=>{k=0;flash=null;rec.clear();render()});
+$('#bEnd').addEventListener('click',()=>{flash=null;for(let j=k;j<last();j++) markSeen(j);k=last();render()});
+$('#predict').addEventListener('change',()=>{flash=null;render()});
+document.addEventListener('keydown',e=>{ if(e.target.closest('input,textarea'))return; if(e.key==='ArrowRight')step(1); if(e.key==='ArrowLeft')step(-1); });
+renderTex();
+load(PRESETS[0].src,0);
+</script>

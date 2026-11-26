@@ -1,0 +1,696 @@
+<meta charset="utf-8">
+<title>Happens-Before 与跨块同步</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Noto+Sans+SC:wght@400;500;700&family=Noto+Serif+SC:wght@600;900&display=swap">
+<style>
+/* Layout: one reading column (≤720px) interleaved with wide "stage" widgets (≤1080px); sticky top bar */
+/* Semantic colors: teal = token / restricted program order, blue = reads-from / observation order,
+   yellow = happens-before / tile blocks, red = data race / UB, green = correct */
+:root{
+  --bg:#f3f5f6; --panel:#ffffff; --stage:#e9eef1; --ink:#1a1e23; --muted:#5a6570; --line:#d3dae0;
+  --blue:#1b7aa0; --yellow:#a07400; --teal:#0d7c66; --red:#c0392b; --green:#3b8226; --brown:#985a1c;
+  --f-body:"Noto Sans SC", -apple-system, "PingFang SC", system-ui, sans-serif;
+  --f-head:"Noto Serif SC", "Songti SC", serif;
+  --f-mono:"JetBrains Mono", ui-monospace, Menlo, monospace;
+}
+@media (prefers-color-scheme: dark){ :root:not([data-theme="light"]){
+  --bg:#101317; --panel:#171b21; --stage:#0b0e11; --ink:#e7e5e0; --muted:#97a1ab; --line:#29303a;
+  --blue:#58c4dd; --yellow:#f0d25a; --teal:#5cd0b3; --red:#fc6255; --green:#83c167; --brown:#d1955b; color-scheme:dark } }
+:root[data-theme="dark"]{
+  --bg:#101317; --panel:#171b21; --stage:#0b0e11; --ink:#e7e5e0; --muted:#97a1ab; --line:#29303a;
+  --blue:#58c4dd; --yellow:#f0d25a; --teal:#5cd0b3; --red:#fc6255; --green:#83c167; --brown:#d1955b; color-scheme:dark }
+
+body{background:var(--bg);color:var(--ink);font-family:var(--f-body);font-size:16px;line-height:1.75;
+  padding-left:max(16px, env(safe-area-inset-left, 0px));padding-right:max(16px, env(safe-area-inset-right, 0px))}
+body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top, 0px);z-index:10;background:var(--bg)}
+.top{position:sticky;top:env(safe-area-inset-top, 0px);z-index:5;background:var(--bg);border-bottom:1px solid var(--line);
+  display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;justify-content:space-between;padding-block:10px;max-width:1080px;margin:0 auto}
+.crumb{font-size:13px;color:var(--muted);letter-spacing:.04em}
+.crumb b{color:var(--ink);font-weight:500}
+main{max-width:1080px;margin:0 auto;padding-block:8px 80px}
+.col{max-width:720px;margin:0 auto}
+.kicker{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--blue);margin:40px 0 4px}
+h1{font-family:var(--f-head);font-weight:900;font-size:clamp(30px,5vw,44px);line-height:1.2;margin:0 0 12px;text-wrap:balance}
+h2{font-family:var(--f-head);font-weight:600;font-size:22px;margin:48px 0 8px;text-wrap:balance}
+h3{font-size:12px;font-weight:500;letter-spacing:.1em;color:var(--muted);margin:0 0 8px}
+p{margin:10px 0}
+.lede{font-size:18px;color:var(--muted)}
+code,.mono{font-family:var(--f-mono);font-size:.9em}
+.tex.display{display:block;overflow-x:auto;padding:6px 0;margin:6px 0;font-size:1.12em}
+math{font-family:"STIX Two Math","Cambria Math","Latin Modern Math",math}
+.k-blue{color:var(--blue)} .k-yellow{color:var(--yellow)} .k-teal{color:var(--teal)} .k-red{color:var(--red)}
+.takeaway{border-top:2px solid var(--ink);border-bottom:1px solid var(--line);padding:10px 0;margin:24px 0;font-weight:500}
+pre.code{font-family:var(--f-mono);font-size:13px;line-height:1.6;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 12px;overflow-x:auto}
+ul.plain{padding-left:1.2em;margin:8px 0} ul.plain li{margin:4px 0}
+.loadrow{margin:12px 0 4px}
+
+/* content tree: expandable nodes sit right under the paragraph they deepen; nesting draws the tree */
+details.more{margin:10px 0;border-left:1px solid var(--line);padding-left:14px}
+details.more>summary{cursor:pointer;list-style:none;color:var(--blue);font-weight:500;font-size:15px;padding:2px 0;display:flex;gap:8px;align-items:baseline}
+details.more>summary::-webkit-details-marker{display:none}
+details.more>summary::before{content:"+";font-family:var(--f-mono);color:var(--muted);width:1ch;flex:none}
+details.more[open]>summary::before{content:"−"}
+details.more>summary:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+details.more>.body{padding:2px 0 6px}
+details.more>.body>p:first-child{margin-top:4px}
+details.more details.more>summary{font-size:14.5px}
+.treebtns{display:flex;gap:6px}
+
+/* stage widget (stepper) */
+.stage{background:var(--stage);border:1px solid var(--line);border-radius:14px;padding:18px;margin:24px 0;position:relative}
+.stage-head{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:14px}
+.chip{font:inherit;font-size:13px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:4px 10px;cursor:pointer}
+.chip[aria-pressed="true"]{border-color:var(--blue);color:var(--blue)}
+.chip:focus-visible,.btn:focus-visible,.choice:focus-visible,input:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+#custom{display:flex;gap:6px;flex:1 1 260px;min-width:0}
+#custom input{flex:1;min-width:0;font-family:var(--f-mono);font-size:13px;padding:4px 8px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--ink)}
+.err{color:var(--red);font-size:13px;margin:0 0 10px}
+.pane{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px;min-width:0}
+.lab{display:grid;grid-template-columns:minmax(0,1fr) 260px;gap:14px;align-items:start}
+@media (max-width:760px){.lab{grid-template-columns:minmax(0,1fr)}}
+.choices{display:grid;gap:6px}
+.choice{font:inherit;text-align:left;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:6px 10px;cursor:default}
+.predicting .choice{cursor:pointer}
+.predicting .choice:hover{border-color:var(--yellow)}
+.choice.fired{border-color:var(--ink);box-shadow:0 0 0 1px var(--ink)}
+.choice.good{border-color:var(--green);box-shadow:0 0 0 2px var(--green)}
+.choice.bad{border-color:var(--red);box-shadow:0 0 0 2px var(--red)}
+.controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:16px}
+.btn{font:inherit;font-size:14px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:5px 12px;cursor:pointer}
+.btn.primary{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.btn:disabled{opacity:.4;cursor:default}
+.toggle{display:flex;gap:6px;align-items:center;font-size:14px;margin-left:4px}
+.status{flex:1 1 220px;font-size:14px;color:var(--muted);min-width:0}
+.status .good{color:var(--green)} .status .bad{color:var(--red)}
+.score{font-family:var(--f-mono);font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
+.prereq{font-size:13px;color:var(--muted);margin:-2px 0 0}
+.prereq:empty{display:none}
+.prereq a,.dag a{color:var(--blue)}
+.dag{margin-top:56px;border-top:1px solid var(--line);padding-top:14px;display:grid;gap:6px;font-size:13px;color:var(--muted)}
+.dag .row{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline}
+.dag .lbl{min-width:3.5em}
+.dag .none{opacity:.7}
+@media (prefers-reduced-motion: reduce){*{animation:none!important;transition:none!important}}
+/* lesson-specific: semantic colors — teal = token / rpo, blue = reads-from / observation, yellow = happens-before, red = race / UB */
+.tbl{overflow-x:auto;margin:8px 0}
+.tbl table{border-collapse:collapse;font-size:13.5px;font-variant-numeric:tabular-nums}
+.tbl th,.tbl td{border-bottom:1px solid var(--line);padding:3px 12px 3px 0;text-align:left;vertical-align:top}
+.tbl th{color:var(--muted);font-weight:500;white-space:nowrap}
+.tbl td:first-child{white-space:nowrap}
+#presets{display:flex;flex-wrap:wrap;gap:6px}
+@media (min-width:761px){.lab{grid-template-columns:minmax(0,1fr) 300px}}
+#graph svg{min-width:360px}
+.stack2{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:14px;margin-top:14px}
+@media (max-width:760px){.stack2{grid-template-columns:minmax(0,1fr)}}
+.scroll{overflow-x:auto}
+#graph svg{display:block;width:100%;min-width:420px;height:auto}
+.legend{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:12px;margin:8px 0 0;color:var(--muted)}
+.lg.tk{color:var(--teal)} .lg.bl{color:var(--blue)} .lg.yl{color:var(--yellow)} .lg.rd{color:var(--red)}
+.choice{font:inherit;font-size:13.5px;cursor:pointer}
+.side{font-size:14px;display:grid;gap:10px}
+.side .sec{border-top:1px solid var(--line);padding-top:8px}
+.side .sec:first-child{border-top:0;padding-top:0}
+.side .good{color:var(--green)} .side .bad{color:var(--red)}
+.status .good{color:var(--green)} .status .bad{color:var(--red)}
+.listing{font-family:var(--f-mono);font-size:12px;line-height:1.55;width:max-content;min-width:100%}
+.ln{white-space:pre;padding:0 4px;border-radius:4px}
+.ln.hd{color:var(--muted);font-family:var(--f-body);font-size:12px;margin-top:6px}
+.ln.hd:first-child{margin-top:0}
+.ln.mark{background:color-mix(in oklab, var(--yellow) 16%, var(--panel))}
+.tk{color:var(--teal)} .od{color:var(--blue);font-weight:600}
+.ptab{border-collapse:collapse;font-size:13px;width:100%}
+.ptab th,.ptab td{border-bottom:1px solid var(--line);padding:4px 8px 4px 0;text-align:left;white-space:nowrap}
+.ptab th{color:var(--muted);font-weight:500}
+.ptab .y{color:var(--green)} .ptab .n{color:var(--muted)} .ptab .r{color:var(--red);font-weight:600} .ptab .u{color:var(--muted)}
+.vals{font-family:var(--f-mono);font-size:12.5px}
+p code,li code,.body code{overflow-wrap:anywhere}
+</style>
+
+<div class="top">
+  <div class="crumb">Tile IR 课程 · <b>Happens-Before</b></div>
+  <div class="treebtns"><button class="chip" id="openAll">全部展开</button><button class="chip" id="closeAll">全部收起</button></div>
+</div>
+
+<main>
+<div class="col">
+  <p class="kicker">CUDA Tile IR · Memory Model</p>
+  <h1>Happens-Before 与跨块同步</h1>
+  <p class="lede">两个 tile block 之间唯一的通道是全局内存。块 0 写一份数据、再举一面旗，块 1 看见旗子才去读数据——这件事什么时候是对的？Tile IR 的 Memory Model 用一个关系 happens-before 回答：它由块内的 token 链和块间的 release / acquire 拼成，冲突的访问对若不被它排序、两边又不是互相覆盖 scope 的“强”访问，就是数据竞争，整个程序未定义。</p>
+  <p class="prereq"><!--PREREQ-->前置：<a href="https://claude.ai/artifact/VdKUdDv85v9CXM2TRU8VaE">Tile IR 抽象机</a><!--/PREREQ--></p>
+
+  <h2>问题：块 1 怎样才能读到块 0 的数据</h2>
+  <p>在“Tile IR 抽象机”里，块内访存的先后只看 token 链；跨块访问同一地址、至少一个是写的，只要用的都是 <code>weak</code>，一律判为数据竞争。可真实的 kernel 常常需要块与块传递结果，最经典的形状是<b>消息传递</b>：</p>
+<pre class="code">块 0：  data ← 42          块 1：  f ← flag
+        flag ← 1                   if f == 1:  d ← data</pre>
+  <p>直觉上，块 1 只要看见 <code>flag == 1</code>，就一定能读到 42。但在 Tile IR 里，这个直觉有三处可能落空：编译器和硬件可以把块 0 的两次 store 重排；块 1 的 <code>if</code> 只是控制依赖，对 token 序操作不提供顺序；而 <code>weak</code> 访问允许编译器假设没有别的线程并发访问。要让程序有定义，需要一套规则精确说出“块 0 的写先于块 1 的读”是什么意思。</p>
+  <p>Memory Model 一章开头说，这套模型派生自 PTX（CUDA 的底层虚拟指令集）的内存模型，同步原语刻意与之相似。</p>
+  <p>历史上，Lamport 1978 年的论文 <i>Time, Clocks, and the Ordering of Events in a Distributed System</i> 定义了 happened-before 关系；后来 Java 和 C++11 的内存模型也用 happens-before 来定义数据竞争。Tile IR 版本与通常的线程模型不同的一点是：块内的“先于”不看程序文本的先后，而看 token 链。</p>
+  <details class="more"><summary>与 PTX 内存模型的关系</summary><div class="body">
+    <p>8.11 节说，Tile IR 内存模型的公理和关系意在成为 PTX 内存模型的严格弱化，并且设计成可以与 PTX 线程通信：Tile IR 里的 release / acquire 会与 PTX 里的 acquire / release 配对，同时建立 PTX 的 causality 和 Tile IR 的 happens-before。数据竞争也一样，Tile IR 程序与 PTX 程序之间的竞争同样是未定义行为，就像竞争全在 Tile IR 之内。</p>
+  </div></details>
+  <details class="more"><summary>规范里没有这个例子</summary><div class="body">
+    <p>Memory Model 一章只给定义、公理和几条直觉，不附 litmus 测试，也没有跨块消息传递的例子。本课的程序是按这些定义构造的，实验台上的每一个判断都可以从下面列出的定义推出来。Programming Model 一章 3.6 节有一个真实的跨 GPU 例子：一个计数器屏障，用 <code>multimem_reduce_view_tko release sys</code> 报到，再用 <code>atomic_cas_tko acquire sys</code> 自旋等待。它不是消息传递，但同样靠一对 release / acquire 建立跨方的先后。</p>
+  </div></details>
+
+  <h2>两个旋钮：ordering 与 scope</h2>
+  <p>每个访存操作带一个<b>内存序</b>（ordering），除 <code>weak</code> 外还必须带一个 <b>scope</b>。Memory Model 8.2、8.3 节的定义：</p>
+  <div class="tbl"><table>
+    <thead><tr><th>ordering</th><th>含义</th></tr></thead>
+    <tbody>
+      <tr><td><code>weak</code></td><td>该位置没有并发访问；不带 scope</td></tr>
+      <tr><td><code>relaxed</code></td><td>可以有并发访问，但不建立 happens-before</td></tr>
+      <tr><td><code>release</code></td><td>可以有并发访问；被一个 acquire 观察到时建立 happens-before</td></tr>
+      <tr><td><code>acquire</code></td><td>可以有并发访问；观察到一个 release 时建立 happens-before</td></tr>
+      <tr><td><code>acq_rel</code></td><td>同时具有 release 和 acquire 的作用</td></tr>
+    </tbody></table></div>
+  <div class="tbl"><table>
+    <thead><tr><th>scope</th><th>通信范围</th></tr></thead>
+    <tbody>
+      <tr><td><code>tl_blk</code></td><td>单个 tile block 之内</td></tr>
+      <tr><td><code>device</code></td><td>同一块 GPU 之内</td></tr>
+      <tr><td><code>sys</code></td><td>系统内任何地方</td></tr>
+    </tbody></table></div>
+  <p>同步是两方的事：一个 releaser 和一个 acquirer 观察同一个位置。本课用到的两条指针访存，各自只支持一部分内存序（Operations 9.6.3、9.6.6）：</p>
+  <div class="tex display">\texttt{store\_ptr\_tko}:\ \{\texttt{weak},\ \texttt{relaxed},\ \texttt{release}\}\qquad \texttt{load\_ptr\_tko}:\ \{\texttt{weak},\ \texttt{relaxed},\ \texttt{acquire}\}</div>
+  <p>8.2 节说 <code>weak</code> 访问不能用来在线程之间通过内存通信，编译器可以假设用 <code>weak</code> 访问的 tile 没有被别的线程并发访问。消息传递里的数据本身却是用 <code>weak</code> 读写的。这不矛盾的依据是 8.10 节的竞争定义（下文）：竞争要求两个访问<b>既不</b>被 happens-before 关联、<b>也不</b> morally strong，所以一对被 happens-before 排序的 weak 访问按定义不是竞争。把它读作“weak 自己不建立同步，通信靠 flag 上的 release / acquire，被 happens-before 排序的访问不算 8.2 节说的‘并发’”，是本课的推断。</p>
+  <details class="more"><summary>为什么连同一个块里也需要 tl_blk</summary><div class="body">
+    <p>8.2 节的注释和 8.12.2 节指出：同一个 tile block 内，两个不被 token 排序的操作访问同一位置，或者一次 store 的目标 tile 内部有重叠，都可能构成数据竞争。很多语言里单线程内部天然有序，Tile IR 不是。块内需要通过内存通信、又不想用 token 排序时，就要用带 <code>tl_blk</code> scope 的操作。</p>
+    <p><code>atomic_cas_tko</code> 支持 relaxed、acquire、release、acq_rel，不支持 weak（Operations 9.10.1）。</p>
+  </div></details>
+
+  <h2>Morally strong：两个访问“互相知情”</h2>
+  <p>8.4 节：同一位置上的两个访问是 <b>morally strong</b> 的，当且仅当它们被 restricted program order（下一节定义，此处可以先理解为“同一块里被 token 链排了序”）关联，或者两边都带 scope，且各自的 scope 包含执行另一方的块：</p>
+  <div class="tex display">\operatorname{ms}(A,B) \iff A \mathrel{\color{#000003}{\to_{\text{rpo}}}} B \;\vee\; B \mathrel{\color{#000003}{\to_{\text{rpo}}}} A \;\vee\; \big(\operatorname{blk}(B)\in \operatorname{scope}(A) \;\wedge\; \operatorname{blk}(A)\in\operatorname{scope}(B)\big)</div>
+  <p><code>weak</code> 没有 scope，跨块的 weak 访问永远不是 morally strong；<code>tl_blk</code> 只包含自己的块，跨块也不行；两边都是 <code>device</code> 或 <code>sys</code> 才行（本课假设两个块在同一块 GPU 上）。</p>
+
+  <h2>关系：从 token 到 happens-before</h2>
+  <p>一个 tile 访存为每个元素产生一个读事件或写事件（8.1 节），模型就是这些事件之间的几种关系。8.6 节先给出<b>基本关系</b>，本课用到三种：</p>
+  <ul class="plain">
+    <li><b>program order</b>：产生 A 的指令在源程序里位于产生 B 的指令之前。</li>
+    <li><b class="k-teal">waits-for</b>：产生 A 的指令输出了 token t，产生 B 的指令依赖 t；或经由中间事件传递。</li>
+    <li><b class="k-blue">reads-from</b>：读 R 读到的正是写 W 写下的值。</li>
+  </ul>
+  <p>8.7 节再由它们<b>算出</b>五种关系，主线用到其中三种。第一种是 <b class="k-teal">restricted program order</b>（rpo）：A 在程序序上先于 B，并且两者都是程序序操作，或 B waits-for A，或经由中间事件传递。目前所有公开的访存操作都是 token 序的，所以对它们来说 rpo 就是 token 链：</p>
+  <div class="tex display">A \mathrel{\color{#000003}{\to_{\text{rpo}}}} B \iff A \to_{\text{po}} B \;\wedge\; B \text{ waits-for } A</div>
+  <p>第二种是 <b class="k-blue">observation order</b>：morally strong 的 reads-from（或 morally strong 的 read-modify-write 序，即一次原子操作对同一元素产生的读与写之间的配对）及其传递闭包。不是 morally strong 的 reads-from 仍然存在，只是不算“观察到”。</p>
+  <div class="tex display">\color{#000001}{\to_{\text{obs}}} \;=\; \big(\,(\to_{\text{rf}} \cup \to_{\text{rmw}}) \cap \operatorname{ms}\,\big)^{+}</div>
+  <p>第三种就是 <b class="k-yellow">happens-before</b>：rpo，加上一条同步规则，再取传递闭包。同步规则说，若 A 带 release 语义、B 带 acquire 语义，且从 A 沿 rpo 走零步或多步到 C，C 经一步或多步 observation order 到 D，D 再沿 rpo 走零步或多步到 B，则 A happens-before B：</p>
+  <div class="tex display">\color{#000002}{\to_{\text{hb}}} \;=\; \Big(\color{#000003}{\to_{\text{rpo}}} \;\cup\; \big\{(A,B) \;\big|\; A\ \text{release},\ B\ \text{acquire},\ A \mathrel{\color{#000003}{\to_{\text{rpo}}^{*}}} C \mathrel{\color{#000001}{\to_{\text{obs}}^{+}}} D \mathrel{\color{#000003}{\to_{\text{rpo}}^{*}}} B\big\}\Big)^{+}</div>
+  <p>8.12.3 节给出用法上的直觉：release 之前必须保持在前的事件，要 token 序到 release；acquire 之后必须保持在后的事件，要 token 序在 acquire 之后。</p>
+  <details class="more"><summary>8.12.1：token 序操作“从未来读值”</summary><div class="body">
+    <p>8.12.1 节说：不加 token 约束的 token 序操作会表现出 store buffering 和 load buffering。规范没有给出例子，下面是本课构造的 store buffering 形状：</p>
+<pre class="code">块 0：  x ← 1  (relaxed device)      块 1：  y ← 1  (relaxed device)
+        r0 ← y (relaxed device)              r1 ← x (relaxed device)</pre>
+    <p>每个块内两次访问之间没有 token，也就没有 rpo；relaxed 不建立同步。happens-before 里没有任何跨块的边，Causality 不排除 r0 = r1 = 0，也就是两个读都“越过”了本块更早的写（推断，由上面的公理推出）。各对访问都 morally strong，所以这不是竞争，而是允许的结果。</p>
+    <p>同一节还说，用不同的虚拟地址访问同一块物理内存时，token 序本身不足以排序这些访问，必须在 token 链上插入 <code>memory_fence_alias_tko</code>。Operations 9.6.5 节把它定义为 token 序的代理别名栅栏：沿 token 链，它之前访问别名内存的操作在它之后都已完成。Programming Model 3.6 节的多 GPU 例子就在 multicast 归约更新（<code>multimem_reduce_view_tko</code>）和本地自旋等待之间插了这样一道栅栏。</p>
+  </div></details>
+  <details class="more"><summary>coherence、from-reads 与 communication order</summary><div class="body">
+    <p><b>Coherence order</b>（8.6）是一个在运行时确定的偏序，关联互相重叠的写：两个重叠的写如果 morally strong，或者被 happens-before 关联，就在 coherence order 里有先后。<b>Read-modify-write order</b> 把一个原子操作对每个元素产生的读和写配成一对。</p>
+    <p>由此再算出两种关系（8.7）：</p>
+    <div class="tex display">A \to_{\text{fr}} C \iff \exists B:\ B \to_{\text{rf}} A \;\wedge\; B \to_{\text{co}} C,\qquad \to_{\text{com}} \;=\; \to_{\text{rf}} \cup \to_{\text{co}} \cup \to_{\text{fr}}</div>
+    <p>from-reads 的意思是：A 读到的值“早于”C 写下的值。communication order 汇总了值在位置上流动的全部方式，它是下面几条公理的约束对象。</p>
+    <details class="more"><summary>三条公理与 no-thin-air</summary><div class="body">
+      <ul class="plain">
+        <li><b>Coherence</b>：写 A happens-before 重叠的写 B，则 A 在 coherence order 里先于 B。</li>
+        <li><b>Atomicity</b>：原子操作 A 与写 W 重叠且 morally strong 时，“A 读的写在 coherence order 里先于 W”与“A 在 coherence order 里位于 W 之后”不能同时出现在一个执行里。</li>
+        <li><b>Causality</b>：communication order 不能与 happens-before 矛盾。具体两条：读 R happens-before 重叠的写 W，则 R 不能读 W；写 W happens-before R，则 R 不能读任何在 coherence order 里先于 W 的写。</li>
+      </ul>
+      <p>实验台用 Causality 的第二条决定数据读能读到什么：初值和 W_d 都写 data，初值先于一切（模型），所以初值在 coherence order 里先于 W_d；一旦 W_d happens-before R_d，R_d 就不能读初值，只能读 42。</p>
+      <p>8.9 节说，精确地写出 no-thin-air 公理会挡住有用的编译器优化，所以只非正式地保证实现不会凭空造出值来满足执行。</p>
+    </div></details>
+  </div></details>
+
+  <h2>数据竞争：一个执行有竞争，整个程序 UB</h2>
+  <p>8.10 节：同一位置、至少一个是写的两个访问<b>冲突</b>；冲突的两个访问若既不被 happens-before 关联，也不是 morally strong，就构成<b class="k-red">数据竞争</b>，有数据竞争的程序是未定义行为。</p>
+  <div class="tex display">\color{#000004}{\operatorname{race}(A,B)} \iff \operatorname{conflict}(A,B) \;\wedge\; \neg(A \mathrel{\color{#000002}{\to_{\text{hb}}}} B) \;\wedge\; \neg(B \mathrel{\color{#000002}{\to_{\text{hb}}}} A) \;\wedge\; \neg\operatorname{ms}(A,B)</div>
+  <p>happens-before 依赖 reads-from，而 reads-from 是运行时才确定的：块 1 的 flag load 可能读到块 0 写的 1，也可能读到初值 0。一个程序对应<b>一组</b>执行，判断它有没有定义，要把每个读的每种合法取值都走一遍：</p>
+  <div class="tex display">\text{程序 UB} \iff \exists\ \text{执行 } X:\ \exists (A,B)\in X:\ \color{#000004}{\operatorname{race}(A,B)}</div>
+
+  <h2>实验台</h2>
+  <p>默认程序是上面的消息传递，写成 Tile IR（示意：操作名、内存序、scope 和 token 写法取自规范，指针与类型标注做了简化）。块 0 用 <code>store_ptr_tko weak</code> 写 data（事件 W_d），再用 <code>store_ptr_tko release device</code> 写 flag（W_f），后者的输入 token 是前者的输出；块 1 用 <code>load_ptr_tko acquire device</code> 读 flag（R_f），只有 <code>%f == 1</code> 时才用 <code>load_ptr_tko weak</code> 读 data（R_d），输入 token 来自 acquire。两个执行分支：分支 A 里 R_f 读到 W_f 写的 1，分支 B 里读到初值 0。问题是：关系一类一类加进来之后，哪些事件被 happens-before 排序，程序有没有数据竞争。</p>
+  <p>实验台是本课对 8.4–8.10 节定义的一个模型，做了这些简化：每个 tile 都是标量 <code>tile&lt;i32&gt;</code>，一次访存只产生一个事件；规范没有讲内存的初值，本课约定 data 和 flag 的初值 0 是在启动前完成的写，happens-before 所有 kernel 事件、不参与竞争判定；<code>device</code> 和 <code>sys</code> 都包含两个块；数据读 R_d 是 weak 的，它的 reads-from 永远不是 morally strong，不进入 observation order。关系的闭包和竞争判定按定义计算，并在页面的自检里与一个独立的矩阵算法逐一核对。</p>
+</div>
+
+<section class="stage" id="lab" aria-label="Happens-Before 实验台">
+  <div class="stage-head">
+    <div role="group" aria-label="预设" id="presets"></div>
+    <form id="custom"><input id="customInput" aria-label="自定义：flag store 的 ordering scope / flag load 的 ordering scope 选项" spellcheck="false"><button class="chip" type="submit">载入</button></form>
+  </div>
+  <p class="err" id="err" hidden></p>
+  <div class="lab">
+    <div class="pane"><h3 id="gTitle">事件与关系</h3><div class="scroll"><div id="graph"></div></div>
+      <p class="legend"><span class="lg tk">— token：waits-for = rpo</span><span class="lg bl">— reads-from（实线 = observation，虚线 = 非 morally strong）</span><span class="lg yl">— happens-before</span><span class="lg rd">— 数据竞争</span><span class="lg mu">┆ 程序序</span></p></div>
+    <div class="pane side" id="side"></div>
+  </div>
+  <div class="stack2">
+    <div class="pane"><h3>Mod · 两个块走的代码（示意）</h3><div class="scroll"><div class="listing" id="listing"></div></div></div>
+    <div class="pane"><h3>冲突的访问对 · 当前分支 · ? = 尚未揭晓</h3><div class="scroll"><div id="pairs"></div></div></div>
+  </div>
+  <div class="controls">
+    <button class="btn" id="bReset" title="重置">⟲</button>
+    <button class="btn" id="bBack" title="上一步 (←)">← 上一步</button>
+    <button class="btn primary" id="bNext" title="下一步 (→)">下一步 →</button>
+    <button class="btn" id="bEnd">跳到结尾</button>
+    <label class="toggle"><input type="checkbox" id="predict" checked> 先预测</label>
+    <span class="status" id="status" aria-live="polite"></span>
+    <span class="score" id="score"></span>
+  </div>
+</section>
+
+<div class="col">
+  <p>默认程序的 7 个判断依次是：两条 token 边都在；分支 A 的 reads-from 两端都是 <code>device</code>，进入 observation order；W_f 是 release、R_f 是 acquire，取 A = C = W_f、D = B = R_f，同步边 W_f →hb R_f；块 0 的数据写靠 token 连到 release 之前，块 1 的数据读靠 token 连到 acquire 之后，于是 W_d →hb R_d；两对冲突一对被 happens-before 排序、一对 morally strong，没有竞争。分支 B 里守卫为假，R_d 根本不发生，flag 对仍然 morally strong，也没有竞争。两个执行都没有 8.10 节意义下的竞争，于是程序有定义。再按 Causality 公理（读不能读到被它 happens-before 之前的写“覆盖”掉的旧值），加上本课对初值的约定（初值先于 W_d），分支 A 里 R_d 只能读到 42。</p>
+  <div class="tex display">W_d \mathrel{\color{#000003}{\to_{\text{rpo}}}} W_f \mathrel{\color{#000001}{\to_{\text{obs}}}} R_f \mathrel{\color{#000003}{\to_{\text{rpo}}}} R_d \quad\Longrightarrow\quad W_d \mathrel{\color{#000002}{\to_{\text{hb}}}} R_d</div>
+
+  <h2>实验一：flag 用 weak</h2>
+  <p>把 flag 的 store 和 load 都改成 <code>weak</code>（weak 不能是 release 或 acquire）。token 链原样保留，块 1 也照样只在读到 1 时才去读 data。会有几对竞争？</p>
+  <div class="loadrow"><button class="chip" data-load="1">在实验台载入实验一</button></div>
+  <p>reads-from 还在，但 weak 没有 scope，跨块的 W_f 与 R_f 不是 morally strong，observation order 是空的，同步规则的中段 <span class="tex">C \color{#000001}{\to_{\text{obs}}^{+}} D</span> 无从谈起。分支 A 里两对冲突都不被 happens-before 排序、都不 morally strong，两对都竞争；分支 B 里 flag 对仍然竞争。这正是“Tile IR 抽象机”里只用 weak 访存时、跨块冲突一律判为竞争的来源：没有 release / acquire，就没有跨块的 happens-before。</p>
+
+  <h2>实验二：release 之前断了 token</h2>
+  <p>flag 恢复 <code>release device</code> / <code>acquire device</code>，只把块 0 的 release store 的输入 token 从 <code>%t1</code> 换成 <code>%t0</code>。源程序里 data store 仍然写在 release 之前。W_d 还 happens-before R_d 吗？哪些冲突对竞争？</p>
+  <div class="loadrow"><button class="chip" data-load="2">在实验台载入实验二</button></div>
+  <p>同步边 W_f →hb R_f 照样成立，flag 对也不竞争；可是 W_d 与 W_f 之间没有 waits-for，也就没有 rpo，happens-before 链在第一环就断了。分支 A 只有 data 对竞争，程序 UB。源程序里的先后不算数：工具链可以把 data store 挪到 release 之后。镜像情形（实验台记作“断链1”）是 data load 的 token 不接 acquire、只靠 <code>if</code> 的控制依赖，结论相同。</p>
+
+  <h2>实验三：一端用 tl_blk</h2>
+  <p>release / acquire 都保留，块 0 的 release 仍是 <code>device</code>，只把块 1 的 acquire 的 scope 换成 <code>tl_blk</code>。W_f 的 scope 覆盖了块 1；这对 flag 访问还是 morally strong 吗？程序还有定义吗？</p>
+  <div class="loadrow"><button class="chip" data-load="3">在实验台载入实验三</button></div>
+  <p><code>tl_blk</code> 只包含执行它的那个块。8.4 节的条件是<b>各自</b>的 scope 包含对方的块：W_f 的 <code>device</code> 包含块 1，但 R_f 的 <code>tl_blk</code> 不包含块 0，所以这对访问不是 morally strong，reads-from 进不了 observation order，同步边也就没有。竞争的结果与实验一相同，两对都竞争，原因却不同：实验一是“没有 scope”，这里是“有一端的 scope 不够大”，一端够大不能替另一端补上。两端都用 <code>tl_blk</code> 自然更不行。Operations 一章 9.6.3、9.6.6 节说的是同一个意思：scope 必须宽到覆盖所有参与通信的线程，否则可能出现数据竞争。</p>
+
+  <h2>实验四：relaxed device</h2>
+  <p>flag 两端都改用 <code>relaxed device</code>，token 链和守卫不变。flag 对、data 对各自会竞争吗？</p>
+  <div class="loadrow"><button class="chip" data-load="4">在实验台载入实验四</button></div>
+  <p>这对 flag 访问是 morally strong 的，reads-from 也进入了 observation order，所以 flag 对本身不竞争。但同步规则要求一端 release、一端 acquire，这里没有同步边，W_d 与 R_d 之间没有 happens-before，分支 A 只有 data 对竞争。morally strong 只保证“不竞争”，不保证“有序”。</p>
+
+  <h2>实验五：去掉守卫</h2>
+  <p>回到默认的 release / acquire，但块 1 不看 <code>%f</code>，无条件读 data。这个程序有定义吗？如果没有，竞争出现在哪个执行里？</p>
+  <div class="loadrow"><button class="chip" data-load="5">在实验台载入实验五</button></div>
+  <p>分支 A 里的一切与默认程序相同，依然没有竞争：同步边、token 链都在，W_d →hb R_d。问题出在分支 B：flag load 读到初值 0，没有观察到 release，同步边不存在；R_d 照样执行，它与 W_d 冲突、不被 happens-before 排序、又都是 weak，构成竞争。竞争的定义只要求<b>存在</b>一个有竞争的执行，于是整个程序 UB，分支 A 里读到的值也不再有任何保证，实验台把它显示成 ?。<code>if f == 1</code> 的作用不是排序，而是让读 data 的事件只在同步确实发生的执行里出现。</p>
+
+  <h2>小结</h2>
+  <p class="takeaway">跨块通信 = token 把数据访问钉在 release 之前、acquire 之后 + 一对 scope 互相覆盖的 release / acquire + 让读数据只发生在观察到 release 的执行里。缺任何一环，就有某个执行出现数据竞争，整个程序 UB。</p>
+  <div class="tex display">\color{#000002}{\to_{\text{hb}}} = \big(\color{#000003}{\to_{\text{rpo}}} \cup \text{sync}\big)^{+},\qquad \text{sync}:\ \text{release} \mathrel{\color{#000003}{\to_{\text{rpo}}^{*}}} \cdot \mathrel{\color{#000001}{\to_{\text{obs}}^{+}}} \cdot \mathrel{\color{#000003}{\to_{\text{rpo}}^{*}}} \text{acquire}</div>
+  <p>五个实验各拿掉一环：实验一拿掉 scope（weak），实验二拿掉 release 前的 token，实验三让一端的 scope 不覆盖对方，实验四拿掉 release / acquire，实验五拿掉守卫。实验台的自定义输入覆盖 7 × 7 × 8 = 392 种组合（flag store 与 flag load 各 7 种合法的 ordering + scope 写法，两条 token 边和守卫各有或无），其中只有 4 种没有数据竞争：release 配 acquire、两边 scope 都是 device 或 sys、两条 token 边和守卫都在。</p>
+
+  <h2>接下来</h2>
+  <p>本课只有一个写者和一个读者，coherence order（重叠的写之间在运行时确定的先后）和 Atomicity 公理（原子操作的读和写之间不能插进别的 morally strong 的写）都没有真正出场。多个块同时更新一个计数器、自旋锁、跨 GPU 的屏障，需要原子操作（<code>atomic_cas_tko</code>、<code>atomic_rmw_tko</code>）和 read-modify-write 序；用别名地址访问同一内存时还需要 <code>memory_fence_alias_tko</code>。这些操作各自支持哪些内存序和 scope，以 Operations 一章为准。</p>
+
+  <!-- generated by courses/build_nav.py from the course manifest; do not hand-edit -->
+  <nav class="dag" aria-label="课程图"><!--DAGNAV--><div class="row"><span class="lbl">前置</span><a href="https://claude.ai/artifact/VdKUdDv85v9CXM2TRU8VaE">Tile IR 抽象机</a></div><div class="row"><span class="lbl">后续</span><span class="none">暂无</span></div><div class="row"><span class="lbl">课程图</span><a href="https://claude.ai/artifact/P6bRuZv252BbRi3M7QFpPj">Tile IR 课程</a></div><!--/DAGNAV--></nav>
+</div>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
+<script id="logic">
+// ---- pure logic: no DOM. The lesson's model of Memory Model 8.4-8.10 on a two-block message-passing program. ----
+// Events (one memory-model op each; every tile here is a scalar tile<i32>):
+//   Id, If : initial values of data / flag (model: writes that happen before every kernel event; not counted as racing accesses)
+//   Wd : block 0  store_ptr_tko weak data <- 42
+//   Wf : block 0  store_ptr_tko <o0> <s0> flag <- 1
+//   Rf : block 1  load_ptr_tko  <o1> <s1> flag
+//   Rd : block 1  load_ptr_tko  weak data      (only if the guard is off, or Rf read 1)
+const ORD_ST=['weak','relaxed','release'], ORD_LD=['weak','relaxed','acquire'], SCOPES=['tl_blk','device','sys'];
+const OPTS='选项可选 断链0（release 不接 data store 的 token）、断链1（data load 不接 acquire 的 token）、无守卫';
+function parseInput(src){
+  const m=/^\s*([A-Za-z_]+)(?:\s+([A-Za-z_]+))?\s*\/\s*([A-Za-z_]+)(?:\s+([A-Za-z_]+))?(.*)$/.exec(src);
+  if(!m) throw new Error('格式是“flag store 的 ordering [scope] / flag load 的 ordering [scope] 选项”，例如 release device / acquire device 无守卫；'+OPTS);
+  const c={o0:m[1].toLowerCase(),s0:m[2]?m[2].toLowerCase():null,o1:m[3].toLowerCase(),s1:m[4]?m[4].toLowerCase():null,link0:true,link1:true,guard:true};
+  if(c.o0==='acquire'||c.o0==='acq_rel') throw new Error(`store_ptr_tko 不支持 ${c.o0}（Operations 9.6.6），flag store 可选 weak、relaxed、release`);
+  if(!ORD_ST.includes(c.o0)) throw new Error(`不认识的 ordering “${m[1]}”；flag store 可选 weak、relaxed、release`);
+  if(c.o1==='release'||c.o1==='acq_rel') throw new Error(`load_ptr_tko 不支持 ${c.o1}（Operations 9.6.3），flag load 可选 weak、relaxed、acquire`);
+  if(!ORD_LD.includes(c.o1)) throw new Error(`不认识的 ordering “${m[3]}”；flag load 可选 weak、relaxed、acquire`);
+  for(const [o,s,who] of [[c.o0,c.s0,'flag store'],[c.o1,c.s1,'flag load']]){
+    if(o==='weak'&&s) throw new Error(`${who} 是 weak，不能带 scope：把 “weak ${s}” 改成 “weak”`);
+    if(o!=='weak'&&!s) throw new Error(`${who} 是 ${o}，必须带 scope：在后面写 tl_blk、device 或 sys`);
+    if(s&&!SCOPES.includes(s)) throw new Error(`不认识的 scope “${s}”；可选 tl_blk、device、sys`);
+  }
+  let rest=m[5];
+  rest=rest.replace(/断链0|nolink0/i,()=>{c.link0=false;return ' '});
+  rest=rest.replace(/断链1|nolink1/i,()=>{c.link1=false;return ' '});
+  rest=rest.replace(/无守卫|noguard/i,()=>{c.guard=false;return ' '});
+  if(rest.trim()) throw new Error(`看不懂的选项：“${rest.trim()}”；`+OPTS);
+  return c;
+}
+function cfgText(c){ const s=(o,sc)=>o+(sc?' '+sc:''); return `${s(c.o0,c.s0)} / ${s(c.o1,c.s1)}`+(c.link0?'':' 断链0')+(c.link1?'':' 断链1')+(c.guard?'':' 无守卫'); }
+
+const BRANCHES=[{name:'A',rfRf:'Wf',fval:1},{name:'B',rfRf:'If',fval:0}];
+const isRel=o=>o==='release'||o==='acq_rel', isAcq=o=>o==='acquire'||o==='acq_rel';
+function events(c,br){
+  const E=[
+    {id:'Id',blk:-1,loc:'data',w:true,init:true,ord:null,scope:null,val:0},
+    {id:'If',blk:-1,loc:'flag',w:true,init:true,ord:null,scope:null,val:0},
+    {id:'Wd',blk:0,loc:'data',w:true,ord:'weak',scope:null,val:42},
+    {id:'Wf',blk:0,loc:'flag',w:true,ord:c.o0,scope:c.s0,val:1},
+    {id:'Rf',blk:1,loc:'flag',w:false,ord:c.o1,scope:c.s1}];
+  if(!c.guard||br.fval===1) E.push({id:'Rd',blk:1,loc:'data',w:false,ord:'weak',scope:null});
+  return E;
+}
+// waits-for edges = the token flow (every op here is token-ordered, so restricted program order = waits-for)
+function tokenEdges(c,E){ const has=id=>E.some(e=>e.id===id), out=[];
+  if(c.link0) out.push(['Wd','Wf']); if(c.link1&&has('Rd')) out.push(['Rf','Rd']); return out; }
+const incl=(scope,own,other)=>scope==='tl_blk'?own===other:true;   // device / sys: both blocks run on one GPU (model)
+
+// ---- the stepper's computation: adjacency lists + graph search ----
+function reach(adj,from){ const seen=new Set(), st=[...(adj[from]||[])]; while(st.length){ const x=st.pop(); if(seen.has(x)) continue; seen.add(x); (adj[x]||[]).forEach(y=>st.push(y)); } return seen; }
+function adjOf(edges){ const a={}; edges.forEach(([x,y])=>(a[x]=a[x]||[]).push(y)); return a; }
+function analyze(c,br){
+  const E=events(c,br), ev=Object.fromEntries(E.map(e=>[e.id,e])), ids=E.map(e=>e.id);
+  const rpo=tokenEdges(c,E), rpoA=adjOf(rpo);
+  const rpoPlus=id=>reach(rpoA,id), rpoStar=id=>new Set([id,...rpoPlus(id)]);
+  const ms=(a,b)=>{ const A=ev[a],B=ev[b]; if(A.loc!==B.loc) return false;
+    if(rpoPlus(a).has(b)||rpoPlus(b).has(a)) return true;
+    return !!(A.scope&&B.scope&&incl(A.scope,A.blk,B.blk)&&incl(B.scope,B.blk,A.blk)); };
+  const rf=[[br.rfRf,'Rf']];                        // Rd's reads-from is weak (never morally strong) and is chosen below by Causality
+  const obs=rf.filter(([w,r])=>ms(w,r)), obsA=adjOf(obs);
+  const sync=[];
+  for(const a of ids) if(isRel(ev[a].ord)) for(const b of ids) if(isAcq(ev[b].ord)){
+    let ok=false; for(const cc of rpoStar(a)) for(const d of reach(obsA,cc)) if(rpoStar(d).has(b)) ok=true;
+    if(ok) sync.push([a,b]); }
+  const pre=[]; E.filter(e=>e.init).forEach(i=>E.filter(e=>!e.init).forEach(e=>pre.push([i.id,e.id])));
+  const hbA=adjOf([...rpo,...sync,...pre]), hb=(a,b)=>reach(hbA,a).has(b);
+  const pairs=[];
+  for(const [a,b] of [['Wd','Rd'],['Wf','Rf']]) if(ev[a]&&ev[b]){
+    const h=hb(a,b)||hb(b,a), m=ms(a,b); pairs.push({a,b,loc:ev[a].loc,hb:h,hbAB:hb(a,b),ms:m,race:!h&&!m}); }
+  // Causality (8.8) picks the values Rd may read: candidates Id (0) and Wd (42); co: Id before Wd (Coherence axiom, Id hb Wd)
+  let rdVals=null;
+  if(ev.Rd){ rdVals=[];
+    for(const w of ['Id','Wd']){ let bad=hb('Rd',w);
+      if(w==='Id'&&hb('Wd','Rd')) bad=true;          // Wd hb Rd and Id precedes Wd in coherence order
+      if(!bad) rdVals.push(ev[w].val); } }
+  return {E,ids,rpo,obs,rf,sync,hbEdges:ids.flatMap(a=>ids.filter(b=>a!==b&&hb(a,b)).map(b=>[a,b])),pairs,rdVals,
+    hasRd:!!ev.Rd,raceSet:pairs.filter(p=>p.race).map(p=>p.loc)};
+}
+
+// ---- oracle: boolean matrices, Floyd-Warshall closures, brute force over all pairs ----
+function oracle(c,br){
+  const E=events(c,br), n=E.length, ix=Object.fromEntries(E.map((e,i)=>[e.id,i]));
+  const Z=()=>Array.from({length:n},()=>Array(n).fill(false));
+  const floyd=M=>{ const R=M.map(r=>r.slice()); for(let k=0;k<n;k++) for(let i=0;i<n;i++) for(let j=0;j<n;j++) if(R[i][k]&&R[k][j]) R[i][j]=true; return R; };
+  const mul=(A,B)=>{ const R=Z(); for(let i=0;i<n;i++) for(let j=0;j<n;j++) for(let k=0;k<n;k++) if(A[i][k]&&B[k][j]) R[i][j]=true; return R; };
+  // waits-for: an op waits for another iff its input token was produced (transitively) by that op
+  const tokIn={Wf:c.link0?'Wd':null, Rd:c.link1?'Rf':null}, W=Z();
+  E.forEach(e=>{ const p=tokIn[e.id]; if(p&&ix[p]!==undefined) W[ix[e.id]][ix[p]]=true; });   // W[b][a]: b waits for a
+  const WF=floyd(W), RPO=Z(); for(let a=0;a<n;a++) for(let b=0;b<n;b++) RPO[a][b]=WF[b][a];
+  const RS=floyd(RPO); for(let i=0;i<n;i++) RS[i][i]=true;             // rpo*
+  const scopeHas=(s,o,t)=>s==='sys'||s==='device'||(s==='tl_blk'&&o===t);
+  const MS=Z(); for(let a=0;a<n;a++) for(let b=0;b<n;b++){ const A=E[a],B=E[b]; if(a===b||A.loc!==B.loc) continue;
+    MS[a][b]=RPO[a][b]||RPO[b][a]||(A.scope!=null&&B.scope!=null&&scopeHas(A.scope,A.blk,B.blk)&&scopeHas(B.scope,B.blk,A.blk)); }
+  const RF=Z(); RF[ix[br.rfRf]][ix.Rf]=true;
+  const OBS=Z(); for(let a=0;a<n;a++) for(let b=0;b<n;b++) OBS[a][b]=RF[a][b]&&MS[a][b];
+  const OBSP=floyd(OBS), PATH=mul(mul(RS,OBSP),RS);
+  const HB0=Z(); for(let a=0;a<n;a++) for(let b=0;b<n;b++){
+    if(RPO[a][b]) HB0[a][b]=true;
+    if(['release','acq_rel'].includes(E[a].ord)&&['acquire','acq_rel'].includes(E[b].ord)&&PATH[a][b]) HB0[a][b]=true;
+    if(E[a].init&&!E[b].init) HB0[a][b]=true; }
+  const HB=floyd(HB0);
+  const races=new Set();
+  for(let a=0;a<n;a++) for(let b=a+1;b<n;b++){ const A=E[a],B=E[b];
+    if(A.init||B.init||A.loc!==B.loc||!(A.w||B.w)) continue;
+    if(!HB[a][b]&&!HB[b][a]&&!MS[a][b]) races.add(A.loc); }
+  return {HB,MS,ix,E,races};
+}
+
+// ---- stepper trace: states[k].q is the question answered by moving k -> k+1 ----
+const Q={
+  rpo0:{title:'W_d 与 W_f 之间有 restricted program order 吗？',ch:[{id:'yes',l:'有：W_d →rpo W_f'},{id:'no',l:'没有'}]},
+  rpo1:{title:'R_f 与 R_d 之间有 restricted program order 吗？',ch:[{id:'yes',l:'有：R_f →rpo R_d'},{id:'no',l:'没有'}]},
+  obs:{title:'分支 A：R_f 读到 W_f 写的值。这条 reads-from 是 observation order 吗？',ch:[{id:'yes',l:'是：两端都带 scope，且各自包含对方的块'},{id:'weak',l:'否：至少一端是 weak，没有 scope'},{id:'scope0',l:'否：只有 W_f 的 scope 不包含块 1'},{id:'scope1',l:'否：只有 R_f 的 scope 不包含块 0'},{id:'scopeB',l:'否：两端的 scope 都不包含对方的块'}]},
+  hbF:{title:'分支 A：W_f happens-before R_f 吗？',ch:[{id:'yes',l:'是'},{id:'no',l:'否'}]},
+  hbD:{title:'分支 A：W_d happens-before R_d 吗？',ch:[{id:'yes',l:'是'},{id:'no',l:'否'}]},
+  raceA:{title:'分支 A：哪些冲突对是数据竞争？',ch:[{id:'none',l:'没有'},{id:'data',l:'只有 data 对 (W_d, R_d)'},{id:'flag',l:'只有 flag 对 (W_f, R_f)'},{id:'both',l:'两对都是'}]},
+  raceB:{title:'分支 B：R_f 读到初值 0。这个执行里哪些冲突对是数据竞争？',ch:[{id:'none',l:'没有'},{id:'data',l:'只有 data 对 (W_d, R_d)'},{id:'flag',l:'只有 flag 对 (W_f, R_f)'},{id:'both',l:'两对都是'}]}
+};
+const raceId=s=>s.length===0?'none':s.length===2?'both':s[0];
+function trace(c){
+  const A=analyze(c,BRANCHES[0]), B=analyze(c,BRANCHES[1]);
+  const pf=A.pairs.find(p=>p.loc==='flag'), pd=A.pairs.find(p=>p.loc==='data');
+  const narrow0=c.s0==='tl_blk', narrow1=c.s1==='tl_blk';
+  const obsAns=pf.ms?'yes':(c.o0==='weak'||c.o1==='weak')?'weak':narrow0&&narrow1?'scopeB':narrow0?'scope0':'scope1';
+  const ub=A.raceSet.length>0||B.raceSet.length>0;
+  const syncF=A.sync.some(([a,b])=>a==='Wf'&&b==='Rf');
+  const ans=[c.link0?'yes':'no', c.link1?'yes':'no', obsAns, syncF?'yes':'no', pd.hbAB?'yes':'no', raceId(A.raceSet), raceId(B.raceSet)];
+  const qs=['rpo0','rpo1','obs','hbF','hbD','raceA','raceB'];
+  const pairTxt=ps=>ps.map(p=>`${p.loc} 对：${p.hb?'hb 有序':'hb 无序'}、${p.ms?'morally strong':'非 morally strong'} → ${p.race?'竞争':'不竞争'}`).join('；');
+  const why=[
+    c.link0?'W_f 的输入 token 是 W_d 输出的 %t1：W_f waits-for W_d，于是 W_d →rpo W_f。':'W_f 的输入 token 是 make_token 的 %t0，不依赖 W_d：两者之间没有 waits-for，也就没有 rpo。',
+    c.link1?'R_d 的输入 token 是 R_f 输出的 %u1：R_d waits-for R_f。if 本身只是控制依赖，不提供顺序。':'R_d 的输入 token 是 %u0，只经过 if 的控制依赖和 %f 的数据依赖：对 token 序操作，这些依赖都不算，没有 rpo。',
+    pf.ms?`W_f（${c.o0} ${c.s0}）和 R_f（${c.o1} ${c.s1}）的 scope 都包含对方的块：morally strong，这条 reads-from 进入 observation order。`:
+      obsAns==='weak'?'weak 访问没有 scope，跨块的这对访问不是 morally strong：reads-from 存在，但不是 observation order。':
+      `tl_blk 只包含执行它的那个块：${obsAns==='scopeB'?'W_f 的 scope 不包含块 1，R_f 的 scope 也不包含块 0':obsAns==='scope0'?`R_f 的 ${c.s1} 包含块 0，但 W_f 的 tl_blk 不包含块 1`:`W_f 的 ${c.s0} 包含块 1，但 R_f 的 tl_blk 不包含块 0`}。8.4 要求各自的 scope 都包含对方，所以不是 morally strong，reads-from 不进入 observation order。`,
+    syncF?'W_f 是 release，R_f 是 acquire，取 C = W_f、D = R_f，C →obs D：同步边 W_f →hb R_f。':
+      !pf.ms?'没有 observation order，同步规则的中段 C →obs⁺ D 不存在。':`observation order 有了，但同步还要求一端 release、一端 acquire；这里是 ${c.o0} / ${c.o1}。`,
+    pd.hbAB?'W_d →rpo W_f →hb R_f →rpo R_d，按传递性 W_d →hb R_d。':
+      `链条断在${!c.link0?' W_d →rpo W_f':!syncF?' W_f →hb R_f':' R_f →rpo R_d'}：W_d 与 R_d 不被 happens-before 排序。`,
+    pairTxt(A.pairs)+'。',
+    `分支 B 里 R_f 读到初值，${B.hasRd?'R_d 照样执行':'守卫为假，R_d 不执行'}。`+pairTxt(B.pairs)+'。'+(ub?' 只要有一个执行有竞争，整个程序就是未定义行为。':' 两个分支都没有竞争。')];
+  const states=[];
+  for(let k=0;k<=7;k++) states.push({k,q:k<7?qs[k]:null,ans:k<7?ans[k]:null,why:k>0?why[k-1]:null,done:k===7});
+  return {cfg:c,A,B,ub,ans,states};
+}
+
+const PRESET_SRC=['release device / acquire device','weak / weak','release device / acquire device 断链0','release device / acquire tl_blk','relaxed device / relaxed device','release device / acquire device 无守卫'];
+function allConfigs(){ const st=[['weak',null],...['relaxed','release'].flatMap(o=>SCOPES.map(s=>[o,s]))], ld=[['weak',null],...['relaxed','acquire'].flatMap(o=>SCOPES.map(s=>[o,s]))], out=[];
+  for(const [o0,s0] of st) for(const [o1,s1] of ld) for(const link0 of [true,false]) for(const link1 of [true,false]) for(const guard of [true,false]) out.push({o0,s0,o1,s1,link0,link1,guard});
+  return out; }
+function selfTest(){
+  const fails=[], ok=(c,m)=>{ if(!c) fails.push(m); };
+  const cfgs=allConfigs(); let raceFree=0;
+  ok(cfgs.length===392&&7*7*8===392,'config count '+cfgs.length);
+  for(const c of cfgs){
+    ok(cfgText(parseInput(cfgText(c)))===cfgText(c),'parse round trip '+cfgText(c));
+    let ubO=false;
+    for(const br of BRANCHES){
+      const a=analyze(c,br), o=oracle(c,br), n=o.E.length;
+      for(let i=0;i<n;i++) for(let j=0;j<n;j++){ if(i===j) continue; const x=o.E[i].id,y=o.E[j].id;
+        ok(a.hbEdges.some(([p,q])=>p===x&&q===y)===o.HB[i][j],`hb ${x}->${y} ${cfgText(c)} ${br.name}`); }
+      for(const p of a.pairs) ok(p.ms===o.MS[o.ix[p.a]][o.ix[p.b]],`ms ${p.loc} ${cfgText(c)} ${br.name}`);
+      ok([...a.raceSet].sort().join()===[...o.races].sort().join(),`races ${cfgText(c)} ${br.name}: ${a.raceSet} vs ${[...o.races]}`);
+      ok(a.obs.every(([w,r])=>o.MS[o.ix[w]][o.ix[r]]),'obs needs ms');
+      if(o.races.size) ubO=true;
+    }
+    const T=trace(c);
+    ok(T.ub===ubO,'ub '+cfgText(c));
+    // independent characterisation of the race-free programs
+    const expect=c.o0==='release'&&c.o1==='acquire'&&c.s0!=='tl_blk'&&c.s1!=='tl_blk'&&c.link0&&c.link1&&c.guard;
+    ok(expect===!T.ub,'race-free characterisation '+cfgText(c));
+    if(!T.ub){ raceFree++; ok(T.A.rdVals&&T.A.rdVals.join()==='42','race-free Rd reads only 42 '+cfgText(c)); ok(!T.B.hasRd,'guarded'); }
+    ok(T.states.length===8&&T.states.filter(s=>s.q).length===7,'8 states, 7 questions');
+    T.states.forEach(s=>{ if(s.q) ok(Q[s.q].ch.some(o=>o.id===s.ans),'answer id is a choice '+s.q+' '+s.ans+' '+cfgText(c)); });
+  }
+  ok(raceFree===4,'race-free count '+raceFree);
+  for(const bad of ['acquire device / acquire device','release device / release device','weak device / weak','release / acquire device','release gpu / acquire device','release device / acquire device 快点','release device acquire device'])
+    { let threw=false; try{ parseInput(bad); }catch(e){ threw=/[一-鿿]/.test(e.message); } ok(threw,'reject '+bad); }
+  // per-preset answers (the prose describes these outcomes)
+  const want=[
+    'yes,yes,yes,yes,yes,none,none',
+    'yes,yes,weak,no,no,both,flag',
+    'no,yes,yes,yes,no,data,none',
+    'yes,yes,scope1,no,no,both,flag',
+    'yes,yes,yes,no,no,data,none',
+    'yes,yes,yes,yes,yes,none,data'];
+  PRESET_SRC.forEach((s,i)=>{ const T=trace(parseInput(s)); ok(T.ans.join()===want[i],`preset ${i} answers ${T.ans.join()}`); ok(T.ub===(i>0),`preset ${i} verdict`); });
+  { const T=trace(parseInput(PRESET_SRC[0])); ok(T.A.rdVals.join()==='42'&&!T.B.hasRd&&T.B.raceSet.length===0&&T.B.pairs.find(p=>p.loc==='flag').ms,'default: Rd=42, branch B no Rd, flag pair ms'); }
+  { const T=trace(parseInput(PRESET_SRC[1])); ok(T.B.raceSet.join()==='flag','exp1: branch B flag race'); }
+  { const T=trace(parseInput(PRESET_SRC[2])); ok(T.A.sync.length===1&&!T.A.pairs.find(p=>p.loc==='flag').race,'exp2: sync edge holds, flag pair no race'); }
+  { const T=trace(parseInput(PRESET_SRC[4])); ok(T.A.obs.length===1&&T.A.sync.length===0&&T.B.raceSet.length===0,'exp4: obs yes, no sync, branch B race-free'); }
+  { const T=trace(parseInput(PRESET_SRC[5])); ok(T.B.raceSet.join()==='data'&&T.B.hasRd&&T.A.raceSet.length===0,'exp5: only branch B data race'); }
+  { const T=trace(parseInput('release device / acquire device 断链1')); ok(T.ans.join()==='yes,no,yes,yes,no,data,none'&&T.ub,'nolink1 mirror'); }
+  { const T=trace(parseInput('release tl_blk / acquire tl_blk')); ok(T.ub&&T.ans.join()==='yes,yes,scopeB,no,no,both,flag','both sides tl_blk'); }
+  { const T=trace(parseInput('release tl_blk / acquire sys')); ok(T.ub&&T.ans[2]==='scope0','store side tl_blk'); }
+  { const T=trace(parseInput('weak / acquire tl_blk')); ok(T.ans[2]==='weak','weak takes priority over tl_blk'); }
+  // closed-form characterisation, derived by hand from 8.4 / 8.7 / 8.10 (independent of events(), analyze() and oracle()):
+  //   flag pair: its only possible hb edge is the sync edge, which itself needs ms  =>  flag races iff not ms
+  //   ms(W_f,R_f) iff both carry a scope and neither is tl_blk (two blocks, one GPU)
+  //   branch A data pair: hb only via W_d rpo W_f sync R_f rpo R_d  =>  needs link0, release, acquire, ms, link1
+  //   branch B: R_f reads the initial value, no sync; R_d exists iff no guard  =>  data races iff no guard
+  for(const c of cfgs){ const T=trace(c), msF=!!(c.s0&&c.s1&&c.s0!=='tl_blk'&&c.s1!=='tl_blk');
+    const syncA=c.o0==='release'&&c.o1==='acquire'&&msF;
+    const a=[...(c.link0&&syncA&&c.link1?[]:['data']),...(msF?[]:['flag'])].sort().join(), b=[...(c.guard?[]:['data']),...(msF?[]:['flag'])].sort().join();
+    ok([...T.A.raceSet].sort().join()===a&&[...T.B.raceSet].sort().join()===b,'closed form '+cfgText(c)); }
+  { const T=trace(parseInput('release sys / acquire device')); ok(!T.ub,'sys/device mix is race-free'); }
+  return fails;
+}
+if(typeof module!=='undefined'&&!globalThis.document){ const f=selfTest(); console.log(f.length?'FAIL\n'+f.slice(0,20).join('\n'):'self-test ok: all 392 configs x 2 branches, stepper (graph search) == oracle (Floyd matrices); 4 race-free; presets and quoted outcomes match');
+  for(const s of PRESET_SRC){ const T=trace(parseInput(s)); console.log(s.padEnd(42),'answers',T.ans.join(','),'| A races',T.A.raceSet.join('+')||'-','| B races',T.B.raceSet.join('+')||'-','| Rd(A)',T.A.rdVals); } }
+</script>
+<script>
+const $=s=>document.querySelector(s);
+const TEXCOL={'#000001':'var(--blue)','#000002':'var(--yellow)','#000003':'var(--teal)','#000004':'var(--red)'};
+function renderTex(){
+  document.querySelectorAll('.tex').forEach(el=>{
+    const tex=el.dataset.src||el.textContent; el.dataset.src=tex;
+    if(window.katex){ try{ katex.render(tex,el,{output:'mathml',colorIsTextColor:true,displayMode:el.classList.contains('display'),throwOnError:false});
+      el.querySelectorAll('[mathcolor]').forEach(n=>{const c=TEXCOL[n.getAttribute('mathcolor').toLowerCase()]; if(c){n.removeAttribute('mathcolor'); n.style.color=c;}}); return; }catch(e){} }
+    el.textContent=tex;
+  });
+}
+$('#openAll').addEventListener('click',()=>document.querySelectorAll('details.more').forEach(d=>d.open=true));
+$('#closeAll').addEventListener('click',()=>document.querySelectorAll('details.more').forEach(d=>d.open=false));
+
+const PRESETS=[{name:'默认：消息传递',src:PRESET_SRC[0]},{name:'flag 用 weak',src:PRESET_SRC[1]},{name:'release 前断链',src:PRESET_SRC[2]},{name:'一端 tl_blk',src:PRESET_SRC[3]},{name:'relaxed device',src:PRESET_SRC[4]},{name:'去掉守卫',src:PRESET_SRC[5]}];
+let T,k=0,score={ok:0,n:0},flash=null;
+const presetBox=$('#presets');
+PRESETS.forEach((p,j)=>{const b=document.createElement('button');b.className='chip';b.textContent=p.name;b.dataset.p=j;b.addEventListener('click',()=>load(p.src));presetBox.append(b)});
+document.querySelectorAll('[data-load]').forEach(b=>b.addEventListener('click',()=>{load(PRESETS[+b.dataset.load].src);$('#lab').scrollIntoView({behavior:'smooth',block:'start'})}));
+$('#custom').addEventListener('submit',e=>{e.preventDefault();load($('#customInput').value)});
+
+function load(src){
+  let c; try{ c=parseInput(src); }catch(err){ const e=$('#err'); e.textContent=err.message; e.hidden=false; return; }
+  $('#err').hidden=true; T=trace(c); $('#customInput').value=cfgText(c);
+  k=0; score={ok:0,n:0}; flash=null;
+  presetBox.querySelectorAll('.chip').forEach(b=>b.setAttribute('aria-pressed',String(cfgText(parseInput(PRESETS[+b.dataset.p].src))===cfgText(c))));
+  render();
+}
+const last=()=>T.states.length-1;
+const predicting=()=>$('#predict').checked&&k<last();
+const esc=s=>s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+const ordTxt=(o,s)=>o+(s?' '+s:'');
+
+// ---- listing (schematic IR) ----
+function listingHtml(c){
+  const tk=s=>s.replace(/(%[tu]\d)/g,'<span class="tk">$1</span>');
+  const od=(o,s)=>`<span class="od">${ordTxt(o,s)}</span>`;
+  const L=[
+    ['hd','块 0（%x == 0）'],
+    ['','%t0 = make_token : token'],
+    ['','%t1 = store_ptr_tko weak %data, %v42 token=%t0'],
+    ['', `%t2 = store_ptr_tko ${'\u0000'} %flag, %one token=${c.link0?'%t1':'%t0'}`],
+    ['hd','块 1（%x == 1）'],
+    ['','%u0 = make_token : token'],
+    ['', `%f, %u1 = load_ptr_tko ${'\u0001'} %flag token=%u0`],
+    ['', c.guard?'%ok = cmpi equal %f, %one, signed : tile&lt;i32&gt; -&gt; tile&lt;i1&gt;':'// 不看 %f'],
+    ['', c.guard?'if %ok {':'' ],
+    ['', `${c.guard?'  ':''}%d, %u2 = load_ptr_tko weak %data token=${c.link1?'%u1':'%u0'}`],
+    ['', c.guard?'}':'']].filter(x=>x[1]!=='');
+  return L.map(([cl,t])=>{
+    if(cl==='hd') return `<div class="ln hd">${t}</div>`;
+    let h=tk(t).replace('\u0000',od(c.o0,c.s0)).replace('\u0001',od(c.o1,c.s1));
+    const mark=(!c.link0&&/%flag, %one/.test(t))||(!c.link1&&/%d, %u2/.test(t))||(!c.guard&&/不看/.test(t));
+    return `<div class="ln${mark?' mark':''}">${h}</div>`;
+  }).join('');
+}
+
+// ---- graph ----
+const POS={Id:[150,42],If:[490,42],Wd:[150,140],Wf:[150,240],Rf:[490,240],Rd:[490,330]};
+const LBL={Id:['初值','data = 0'],If:['初值','flag = 0'],Wd:['W_d · 块 0','store weak data'],Wf:['W_f · 块 0','store flag'],Rf:['R_f · 块 1','load flag'],Rd:['R_d · 块 1','load weak data']};
+const NW=150,NH=46;
+function edge(a,b,cls,{dash='',bend=0,label='',arrow=true,off=0,at=0.5}={}){
+  let [x1,y1]=POS[a],[x2,y2]=POS[b];
+  const dx=x2-x1,dy=y2-y1,len=Math.hypot(dx,dy)||1, ux=dx/len, uy=dy/len;
+  // shrink to node borders (axis-aligned box)
+  const tb=(ux,uy)=>Math.min(Math.abs(ux)>1e-6?(NW/2+4)/Math.abs(ux):1e9, Math.abs(uy)>1e-6?(NH/2+4)/Math.abs(uy):1e9);
+  const s=tb(ux,uy); const px=-uy*off, py=ux*off;
+  const X1=x1+ux*s+px, Y1=y1+uy*s+py, X2=x2-ux*s+px, Y2=y2-uy*s+py;
+  const mx=(X1+X2)/2-uy*bend, my=(Y1+Y2)/2+ux*bend;
+  const col={tk:'var(--teal)',bl:'var(--blue)',yl:'var(--yellow)',rd:'var(--red)',mu:'var(--muted)'}[cls];
+  let h=`<path d="M${X1},${Y1} Q${mx},${my} ${X2},${Y2}" fill="none" stroke="${col}" stroke-width="${cls==='rd'?3:2.2}" ${dash?`stroke-dasharray="${dash}"`:''} ${arrow?`marker-end="url(#ar-${cls})"`:''}/>`;
+  if(label){ const u=1-at, lx=u*u*X1+2*u*at*mx+at*at*X2, ly=u*u*Y1+2*u*at*my+at*at*Y2; h+=`<text x="${lx}" y="${ly-6}" text-anchor="middle" font-size="12" style="fill:${col};paint-order:stroke;stroke:var(--panel);stroke-width:4px">${label}</text>`; }
+  return h;
+}
+function node(id,{faded=false,race=false,sub=null}={}){
+  const [x,y]=POS[id], [t,s]=LBL[id];
+  const init=id==='Id'||id==='If';
+  return `<g opacity="${faded?0.35:1}"><rect x="${x-NW/2}" y="${y-NH/2}" width="${NW}" height="${NH}" rx="8" style="fill:var(--panel);stroke:${race?'var(--red)':init?'var(--line)':'var(--ink)'}" stroke-width="${race?2.5:1.2}" ${init?'stroke-dasharray="4 3"':''}/>`+
+    `<text x="${x}" y="${y-5}" text-anchor="middle" font-size="13" font-weight="600" style="fill:var(--ink)">${t}</text>`+
+    `<text x="${x}" y="${y+13}" text-anchor="middle" font-size="11.5" style="fill:var(--muted);font-family:var(--f-mono)">${sub??s}</text></g>`;
+}
+function graphSvg(){
+  const c=T.cfg, done=k===7, X=done?T.B:T.A, br=done?'B':'A';
+  const marks=['tk','bl','yl','rd','mu'].map(m=>`<marker id="ar-${m}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" style="fill:var(--${{tk:'teal',bl:'blue',yl:'yellow',rd:'red',mu:'muted'}[m]})"/></marker>`).join('');
+  let h=`<svg viewBox="0 0 640 370" role="img" aria-label="事件与关系图"><defs>${marks}</defs>`;
+  h+=`<text x="150" y="98" text-anchor="middle" font-size="12" style="fill:var(--yellow)">块 0</text><text x="490" y="98" text-anchor="middle" font-size="12" style="fill:var(--yellow)">块 1</text>`;
+  h+=`<text x="320" y="20" text-anchor="middle" font-size="12" style="fill:var(--muted)">${k>=2?`分支 ${br}：R_f 读到 ${br==='A'?'W_f':'初值'}`:'两个块，尚未选定执行'}</text>`;
+  const rdHere=k<2?true:X.hasRd;
+  // program order (always) / token edges (revealed)
+  const tokOn=(i)=>i===0?c.link0:(c.link1&&rdHere);
+  [['Wd','Wf',0],['Rf','Rd',1]].forEach(([a,b,i])=>{
+    if(i===1&&!rdHere) return;
+    const shown=k>i;
+    if(shown&&tokOn(i)) h+=edge(a,b,'tk',{label:'token'});
+    else h+=edge(a,b,'mu',{dash:'2 4',arrow:false,label:shown?'无 token':'程序序'});
+  });
+  if(k>=2){
+    const rfFrom=done?'If':'Wf', obsOn=X.obs.length>0;
+    const style=k>=3?(obsOn?{}:{dash:'7 5'}):{dash:'2 3'};
+    h+=edge(rfFrom,'Rf','bl',{...style,label:k>=3?(obsOn?'rf · obs':'rf（非 ms）'):'rf',bend:done?-40:0});
+  }
+  const raceShown=k>=6, rset=new Set(raceShown?X.raceSet:[]);   // race edges first: later labels' halos mask the red lines
+  if(rset.has('flag')) h+=edge('Wf','Rf','rd',{arrow:false,off:16,label:'✗ 竞争'});
+  if(rset.has('data')) h+=edge('Wd','Rd','rd',{arrow:false,off:-14,label:'✗ 竞争',at:0.3});   // off the midpoint, clear of the sync / flag-race labels
+  if(k>=4) X.sync.forEach(([a,b])=>{ h+=edge(a,b,'yl',{bend:-34,label:'sync → hb'}); });
+  if(k>=5){ const p=X.pairs.find(p=>p.loc==='data'); if(p&&p.hbAB) h+=edge('Wd','Rd','yl',{dash:'6 4',bend:-60,label:'hb（传递）'}); }
+  // nodes
+  const ub=T.ub, vRf=v=>done?(ub?'?':String(v)):null;
+  h+=node('Id')+node('If');
+  h+=node('Wd',{race:rset.has('data')})+node('Wf',{race:rset.has('flag'),sub:`store ${ordTxt(c.o0,c.s0)}`});
+  h+=node('Rf',{race:rset.has('flag'),sub:`load ${ordTxt(c.o1,c.s1)}`});
+  h+=node('Rd',{faded:!rdHere,race:rset.has('data'),sub:!rdHere?'守卫为假，不执行':null});
+  return h+'</svg>';
+}
+
+// ---- pair table ----
+function pairsHtml(){
+  const done=k===7, X=done?T.B:T.A;
+  const cell=(v,shown,yes,no,raceCol)=>!shown?'<td class="u">?</td>':`<td class="${v?(raceCol?'r':'y'):'n'}">${v?yes:no}</td>`;
+  const rows=[['data','W_d × R_d','W_d','R_d'],['flag','W_f × R_f','W_f','R_f']].map(([loc,name])=>{
+    const p=X.pairs.find(p=>p.loc===loc);
+    if(!p) return `<tr><td>${name}</td><td colspan="3" class="n">R_d 不执行，没有这对</td></tr>`;
+    const hbShown=done||(loc==='flag'?k>=4:k>=5), msShown=done||(loc==='flag'?k>=3:k>=6), rShown=k>=6;
+    return `<tr><td>${name}</td>${cell(p.hb,hbShown,'有序','无序')}${cell(p.ms,msShown,'是','否')}${cell(p.race,rShown,'竞争','无',true)}</tr>`;
+  }).join('');
+  let h=`<table class="ptab"><thead><tr><th>冲突对（分支 ${done?'B':'A'}）</th><th>hb</th><th>morally strong</th><th>竞争</th></tr></thead><tbody>${rows}</tbody></table>`;
+  if(done){
+    const rd=T.ub?'?':(T.A.rdVals||[]).join(' 或 ');
+    h+=`<p class="vals">分支 A：R_f = ${T.ub?'?':1}，R_d = ${rd}<br>分支 B：R_f = ${T.ub?'?':0}，R_d ${T.B.hasRd?'= ?':'不执行'}</p>`;
+    if(T.ub) h+='<p class="vals bad" style="color:var(--red)">程序 UB：任何读到的值都没有保证</p>';
+  }
+  return h;
+}
+
+// ---- side pane ----
+function sideHtml(){
+  const s=T.states[k], pred=predicting(); let h='';
+  if(!s.done){
+    const q=Q[s.q];
+    h+=`<div class="sec"><h3>${pred?'先判断':'下一步揭晓'}</h3><b>${q.title}</b><div class="choices" style="margin-top:6px">`+
+      q.ch.map(o=>`<button type="button" class="choice" data-c="${o.id}" ${pred?'':'tabindex="-1"'}>${o.l}</button>`).join('')+'</div></div>';
+  }
+  if(flash){
+    const q=Q[flash.q], g=q.ch.find(o=>o.id===flash.guess), a=q.ch.find(o=>o.id===flash.ans);
+    h+=`<div class="sec"><h3>${Q[flash.q].title}</h3>${flash.ok?`<span class="good">✓ ${a.l}</span>`:`<span class="bad">✗ 你选了“${g.l}”</span>，答案是“${a.l}”`}</div>`;
+  }
+  if(s.why){ const pq=Q[T.states[k-1].q], pa=pq.ch.find(o=>o.id===T.states[k-1].ans);
+    h+=`<div class="sec"><h3>刚才 · ${flash?'理由':pq.title+' → '+pa.l}</h3>${esc(s.why)}</div>`; }
+  if(s.done) h+=`<div class="sec"><h3>结论</h3>${T.ub?'<span class="bad">存在有竞争的执行：整个程序是未定义行为。</span>':'<span class="good">两个分支都没有竞争：程序有定义。</span>'}</div>`;
+  return h;
+}
+
+function render(){
+  const s=T.states[k], pred=predicting();
+  $('#lab').classList.toggle('predicting',pred);
+  $('#graph').innerHTML=graphSvg();
+  $('#listing').innerHTML=listingHtml(T.cfg);
+  $('#pairs').innerHTML=pairsHtml();
+  $('#side').innerHTML=sideHtml();
+  $('#gTitle').textContent=k===7?'事件与关系 · 分支 B：R_f 读到初值':k>=2?'事件与关系 · 分支 A：R_f 读到 W_f 写的值':'事件与关系 · 初值视为先于一切发生（模型）';
+  $('#bBack').disabled=k===0; $('#bNext').disabled=k>=last(); $('#bEnd').disabled=k>=last();
+  $('#bNext').textContent=pred?'不猜，直接揭晓 →':'下一步 →';
+  $('#status').textContent=`第 ${k}/${last()} 步`;
+  $('#score').textContent=score.n?`预测 ${score.ok}/${score.n}`:'';
+}
+$('#side').addEventListener('click',e=>{
+  const b=e.target.closest('[data-c]'); if(!b||!predicting()) return;
+  const st=T.states[k], ok=b.dataset.c===st.ans; score.n++; if(ok) score.ok++;
+  flash={q:st.q,guess:b.dataset.c,ans:st.ans,ok}; k++; render();
+});
+function step(d){ flash=null; k=Math.max(0,Math.min(last(),k+d)); render(); }
+$('#bNext').addEventListener('click',()=>step(1));
+$('#bBack').addEventListener('click',()=>step(-1));
+$('#bReset').addEventListener('click',()=>{k=0;flash=null;score={ok:0,n:0};render()});
+$('#bEnd').addEventListener('click',()=>{flash=null;k=last();render()});
+$('#predict').addEventListener('change',()=>{flash=null;render()});
+document.addEventListener('keydown',e=>{ if(e.target.closest('input,textarea'))return; if(e.key==='ArrowRight')step(1); if(e.key==='ArrowLeft')step(-1); });
+renderTex();
+load(PRESETS[0].src);
+</script>

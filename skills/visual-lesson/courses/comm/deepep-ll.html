@@ -1,0 +1,929 @@
+<meta charset="utf-8">
+<title>DeepEP 低延迟模式</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Noto+Sans+SC:wght@400;500;700&family=Noto+Serif+SC:wght@600;900&display=swap">
+<style>
+/* Layout: one reading column (≤720px) interleaved with wide "stage" widgets (≤1080px); sticky top bar */
+/* Semantic colors: blue = source rank r, yellow = slot s (counter value = next slot, cells just written),
+   teal = local expert ℓ / receiver ready with n tokens, red = count signal v / waiting, green = correct;
+   "the thing being asked" is marked in neutral ink (dashed outline / underline), never in a semantic color */
+:root{
+  --bg:#f3f5f6; --panel:#ffffff; --stage:#e9eef1; --ink:#1a1e23; --muted:#5a6570; --line:#d3dae0;
+  --blue:#1b7aa0; --yellow:#a07400; --teal:#0d7c66; --red:#c0392b; --green:#3b8226; --brown:#985a1c;
+  --f-body:"Noto Sans SC", -apple-system, "PingFang SC", system-ui, sans-serif;
+  --f-head:"Noto Serif SC", "Songti SC", serif;
+  --f-mono:"JetBrains Mono", ui-monospace, Menlo, monospace;
+}
+@media (prefers-color-scheme: dark){ :root:not([data-theme="light"]){
+  --bg:#101317; --panel:#171b21; --stage:#0b0e11; --ink:#e7e5e0; --muted:#97a1ab; --line:#29303a;
+  --blue:#58c4dd; --yellow:#f0d25a; --teal:#5cd0b3; --red:#fc6255; --green:#83c167; --brown:#d1955b; color-scheme:dark } }
+:root[data-theme="dark"]{
+  --bg:#101317; --panel:#171b21; --stage:#0b0e11; --ink:#e7e5e0; --muted:#97a1ab; --line:#29303a;
+  --blue:#58c4dd; --yellow:#f0d25a; --teal:#5cd0b3; --red:#fc6255; --green:#83c167; --brown:#d1955b; color-scheme:dark }
+
+body{background:var(--bg);color:var(--ink);font-family:var(--f-body);font-size:16px;line-height:1.75;
+  padding-left:max(16px, env(safe-area-inset-left, 0px));padding-right:max(16px, env(safe-area-inset-right, 0px))}
+body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top, 0px);z-index:10;background:var(--bg)}
+.top{position:sticky;top:env(safe-area-inset-top, 0px);z-index:5;background:var(--bg);border-bottom:1px solid var(--line);
+  display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;justify-content:space-between;padding-block:10px;max-width:1080px;margin:0 auto}
+.crumb{font-size:13px;color:var(--muted);letter-spacing:.04em}
+.crumb b{color:var(--ink);font-weight:500}
+main{max-width:1080px;margin:0 auto;padding-block:8px 80px}
+.col{max-width:720px;margin:0 auto}
+.kicker{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--blue);margin:40px 0 4px}
+h1{font-family:var(--f-head);font-weight:900;font-size:clamp(30px,5vw,44px);line-height:1.2;margin:0 0 12px;text-wrap:balance}
+h2{font-family:var(--f-head);font-weight:600;font-size:22px;margin:48px 0 8px;text-wrap:balance}
+h3{font-size:12px;font-weight:500;letter-spacing:.1em;color:var(--muted);margin:0 0 8px}
+p{margin:10px 0}
+.lede{font-size:18px;color:var(--muted)}
+code,.mono{font-family:var(--f-mono);font-size:.9em}
+p code,li code{overflow-wrap:anywhere}
+.tex.display{display:block;overflow-x:auto;padding:6px 0;margin:6px 0;font-size:1.12em}
+math{font-family:"STIX Two Math","Cambria Math","Latin Modern Math",math}
+.k-blue{color:var(--blue)} .k-yellow{color:var(--yellow)} .k-teal{color:var(--teal)} .k-red{color:var(--red)}
+.takeaway{border-top:2px solid var(--ink);border-bottom:1px solid var(--line);padding:10px 0;margin:24px 0;font-weight:500}
+pre.code{font-family:var(--f-mono);font-size:13px;line-height:1.6;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 12px;overflow-x:auto}
+ul.plain{padding-left:1.2em;margin:8px 0} ul.plain li{margin:4px 0}
+.loadrow{margin:12px 0 4px}
+.tbl{overflow-x:auto} .tbl table{border-collapse:collapse;font-size:14px;font-variant-numeric:tabular-nums} .tbl td,.tbl th{border-bottom:1px solid var(--line);padding:3px 12px;text-align:right} .tbl th{color:var(--muted);font-weight:500}
+
+/* content tree */
+details.more{margin:10px 0;border-left:1px solid var(--line);padding-left:14px}
+details.more>summary{cursor:pointer;list-style:none;color:var(--blue);font-weight:500;font-size:15px;padding:2px 0;display:flex;gap:8px;align-items:baseline}
+details.more>summary::-webkit-details-marker{display:none}
+details.more>summary::before{content:"+";font-family:var(--f-mono);color:var(--muted);width:1ch;flex:none}
+details.more[open]>summary::before{content:"−"}
+details.more>summary:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+details.more>.body{padding:2px 0 6px}
+details.more>.body>p:first-child{margin-top:4px}
+details.more details.more>summary{font-size:14.5px}
+.treebtns{display:flex;gap:6px}
+
+/* stage widget (stepper) */
+.stage{background:var(--stage);border:1px solid var(--line);border-radius:14px;padding:18px;margin:24px 0;position:relative}
+.stage-head{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:14px}
+.chip{font:inherit;font-size:13px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:4px 10px;cursor:pointer}
+.chip[aria-pressed="true"]{border-color:var(--blue);color:var(--blue)}
+.chip:focus-visible,.btn:focus-visible,.choice:focus-visible,input:focus-visible,.slot:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+#presets{display:flex;flex-wrap:wrap;gap:6px}
+#custom{display:flex;gap:6px;flex:1 1 260px;min-width:0}
+#custom input{flex:1;min-width:0;font-family:var(--f-mono);font-size:13px;padding:4px 8px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--ink)}
+.err{color:var(--red);font-size:13px;margin:0 0 10px}
+.pane{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px;min-width:0}
+.lab{display:grid;grid-template-columns:minmax(0,1fr) 280px;gap:14px;align-items:start}
+@media (max-width:760px){.lab{grid-template-columns:minmax(0,1fr)}}
+.choices{display:grid;gap:6px}
+.choice{font:inherit;font-size:14px;text-align:left;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:6px 10px;cursor:default}
+.predicting .choice{cursor:pointer}
+.predicting .choice:hover{border-color:var(--ink)}
+.choice.good{border-color:var(--green);box-shadow:0 0 0 2px var(--green)}
+.choice.bad{border-color:var(--red);box-shadow:0 0 0 2px var(--red)}
+.controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:16px}
+.btn{font:inherit;font-size:14px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:5px 12px;cursor:pointer}
+.btn.primary{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.btn:disabled{opacity:.4;cursor:default}
+.toggle{display:flex;gap:6px;align-items:center;font-size:14px;margin-left:4px}
+.status{flex:1 1 220px;font-size:14px;color:var(--muted);min-width:0}
+.status .good{color:var(--green)} .status .bad{color:var(--red)}
+.score{font-family:var(--f-mono);font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
+.prereq{font-size:13px;color:var(--muted);margin:-2px 0 0}
+.prereq:empty{display:none}
+.prereq a,.dag a{color:var(--blue)}
+.dag{margin-top:56px;border-top:1px solid var(--line);padding-top:14px;display:grid;gap:6px;font-size:13px;color:var(--muted)}
+.dag .row{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline}
+.dag .lbl{min-width:3.5em}
+.dag .none{opacity:.7}
+@media (prefers-reduced-motion: reduce){*{animation:none!important;transition:none!important}}
+
+/* lesson widget: senders (tokens + per-expert counters) above receivers ([ℓ][r][s] grids + signal cells) */
+.scroll{overflow-x:auto;padding-bottom:2px}
+.sec{font-size:12px;color:var(--muted);letter-spacing:.06em;margin:4px 0 6px}
+.cards{display:flex;flex-wrap:wrap;gap:10px;width:max-content;max-width:100%}
+.scard{border:1px solid var(--line);border-radius:8px;padding:6px 8px;font-family:var(--f-mono);font-size:12.5px;line-height:1.5;min-width:0}
+.scard .ttl{font-family:var(--f-body);font-size:12.5px;color:var(--blue);font-weight:500;white-space:nowrap}
+.scard .ttl .sent{color:var(--red);font-weight:400;margin-left:4px}
+.tok{white-space:nowrap;padding:0 4px;border-radius:5px;border:1px solid transparent}
+.tok.done{color:var(--muted)}
+.tok.cur{border-color:var(--ink);background:color-mix(in oklab, var(--ink) 7%, var(--panel))}
+.tok .ex{display:inline-block;min-width:1.4ch;text-align:center}
+.tok .ex.q{color:var(--ink);font-weight:700;text-decoration:underline;text-decoration-thickness:2px}
+.cnt{display:grid;grid-template-columns:repeat(8,22px);gap:2px;margin-top:4px}
+.cnt span{display:flex;flex-direction:column;align-items:center;border:1px solid var(--line);border-radius:4px;font-size:11px;line-height:1.2;padding:1px 0}
+.cnt span i{font-style:normal;color:var(--muted);font-size:9.5px}
+.cnt span b{color:var(--yellow);font-weight:600}
+.cnt span b.hid{color:var(--muted);font-weight:400}
+.cnt span.q{border-color:var(--ink)}
+.rcards{display:flex;flex-wrap:wrap;gap:10px;width:max-content;max-width:100%;margin-top:12px}
+.rcard{border:1px solid var(--line);border-radius:8px;padding:6px 8px;flex:none}
+.rcard .ttl{font-size:12.5px;color:var(--ink);font-weight:500;margin-bottom:2px;white-space:nowrap}
+.lhead{font-size:11.5px;color:var(--teal);margin:4px 0 1px;white-space:nowrap}
+.brow{display:flex;align-items:center;gap:3px;margin:2px 0}
+.brow .src{font-family:var(--f-mono);font-size:11.5px;color:var(--blue);width:2.6em;flex:none}
+.sig{font-family:var(--f-mono);font-size:12px;width:30px;height:26px;flex:none;display:flex;align-items:center;justify-content:center;border:1px dashed var(--line);border-radius:5px;color:var(--muted)}
+.sig.set{border-style:solid;border-color:var(--red);color:var(--red);font-weight:600}
+.sig.hit{box-shadow:0 0 0 2px var(--ink)}
+.sig.ask{outline:2px dashed var(--ink);outline-offset:2px}
+.slot{font:inherit;font-family:var(--f-mono);font-size:11.5px;width:26px;height:26px;flex:none;padding:0;border:1px solid var(--line);border-radius:5px;background:var(--panel);color:var(--ink);cursor:default}
+.slot.full{background:color-mix(in oklab, var(--blue) 16%, var(--panel))}
+.slot.hit{background:color-mix(in oklab, var(--yellow) 34%, var(--panel));border-color:var(--yellow)}
+.slot.good{box-shadow:0 0 0 3px var(--green)}
+.slot.bad{box-shadow:0 0 0 3px var(--red)}
+.predicting .slot.live{cursor:pointer}
+.predicting .slot.live:hover{border-color:var(--ink)}
+.bst{font-family:var(--f-mono);font-size:11px;width:3.6em;flex:none;text-align:left;padding-left:3px}
+.bst.ok{color:var(--teal)} .bst.wait{color:var(--red)}
+.brow.ask .src{text-decoration:underline;text-decoration-color:var(--ink);text-decoration-thickness:2px}
+.calc{font-family:var(--f-mono);font-size:12.5px;line-height:1.7;margin-top:12px;border-top:1px solid var(--line);padding-top:8px}
+.calc .row{display:flex;gap:8px;flex-wrap:wrap}
+.calc .lbl{color:var(--muted);font-family:var(--f-body);font-size:12.5px;min-width:3.5em}
+.who{font-size:14px;margin:0 0 8px}
+.choices.vals{grid-template-columns:repeat(auto-fill,minmax(70px,1fr))}
+svg.wire{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:visible}
+svg.wire path{fill:none;stroke:var(--ink);stroke-width:1.4;stroke-dasharray:5 4;opacity:.55}
+svg.wire circle{fill:var(--ink);opacity:.6}
+</style>
+
+<div class="top">
+  <div class="crumb">分布式通信课程 · <b>DeepEP 低延迟模式</b></div>
+  <div class="treebtns"><button class="chip" id="openAll">全部展开</button><button class="chip" id="closeAll">全部收起</button></div>
+</div>
+
+<main>
+<div class="col">
+  <p class="kicker">DeepEP v1.2.1 · low-latency dispatch</p>
+  <h1>DeepEP 低延迟模式：槽位与计数信号</h1>
+  <p class="lede">推理 decode 时每个 rank 只有百来个 token，dispatch 的时间预算以微秒计，容不下先交换布局再发数据的那一轮往返。低延迟模式的做法是：接收区按“本地专家 × 源 rank × 槽”预先切好，发送方自己用一个原子计数器挑槽位，直接把 token 写进去，最后再写一个数告诉对方写了几个。</p>
+  <p class="prereq"><!--PREREQ-->前置：<a href="https://claude.ai/artifact/VmVDuEwwNG4PqJ48M6Tvw8">put 何时可见：fence、quiet 与 signal</a> <span aria-hidden="true">·</span> <a href="https://claude.ai/artifact/Nu3qE2FGgLha7g7mvjLzLV">DeepEP 普通模式：两跳 dispatch</a><!--/PREREQ--></p>
+
+  <h2>问题：decode 等不起一轮布局握手</h2>
+  <p>MoE 层里每个 token 选 top-k 个专家，专家分散在 EP 组的各个 rank 上。dispatch 要把 token 送到它选中的每个专家那里，combine 再把专家输出送回来。DeepEP v1.2.1 的 README 给出的 decode 用法是这样的（节选）：</p>
+<pre class="code">recv_hidden_states, recv_expert_count, handle, event, hook = \
+    _buffer.low_latency_dispatch(hidden_states, topk_idx,
+                                 num_max_dispatch_tokens_per_rank, num_experts,
+                                 async_finish=False, return_recv_hook=True)</pre>
+  <p>“DeepEP 普通模式：两跳 dispatch”里，发送之前要先算布局：每个 rank 要收多少 token、写到接收缓冲的哪个偏移，这些靠一次计数交换和前缀和得到，主机还要等 GPU 把收到的数量报上来才能分配输出张量。README 的注释说这一步让普通模式与 CUDA graph 不兼容。训练和 prefill 一批有几千个 token，这一轮握手可以摊薄；decode 一批只有一百多个 token（README 的测试设置是每批 128 个），这一轮握手就很难摊薄了。</p>
+  <p>低延迟模式要回答的是：<b>不知道对面会收到多少 token 时，发送方怎么知道该写到哪里？接收方又怎么知道写完了？</b></p>
+  <ul class="plain">
+    <li>写到哪里：接收区按最坏情况预留，每个“(本地专家, 源 rank)”一块，每块 <span class="tex">M</span> 格；发送方在自己这一侧用原子计数器给每条消息分一个格号。</li>
+    <li>写完没有：发完后，发送方对每一块写一个计数信号 <span class="tex">\color{#000004}{v} = -n-1</span>；接收方轮询到非零，就知道这一块恰好有 <span class="tex">n</span> 个 token。</li>
+  </ul>
+  <p>接口参数 <code>num_max_dispatch_tokens_per_rank</code> 就是这里的 <span class="tex">M</span>，所有 rank 必须取同一个值（<code>buffer.py</code> 的文档字符串）。</p>
+
+  <h2>来源：单边 put 加一个信号</h2>
+  <p>DeepEP 由 DeepSeek 在 2025 年 2 月开源（仓库初次提交是 2025-02-24），README 说它的 normal 内核为配合 DeepSeek-V3 论文的 group-limited gating 做了非对称域之间（如 NVLink 域到 RDMA 域）的转发优化，用于训练和 prefill；low-latency 内核用于 decode，测试设置取的是 DeepSeek-V3/R1 的典型生产配置。v1 建立在 NVSHMEM 之上：接收区是对称堆里的一段缓冲，每个 rank 上同一偏移就是同一块区域，所以发送方用自己这边的地址算出偏移，就能写进任何一个 rank 的对应位置（“NVSHMEM 对称堆：一个指针，所有 PE”）。跨节点的写由 GPU 线程直接通过 IBGDA（InfiniBand GPUDirect Async：GPU 线程自己填网卡的工作请求并通知网卡）发给网卡，不经过主机上的 proxy 线程。</p>
+  <p>“数据 put，然后一个 signal”正是“put 何时可见：fence、quiet 与 signal”里生产者-消费者的标准写法。低延迟模式在这个写法上加了一点：signal 不是一个布尔标志，而是一个数，它同时告诉接收方“写完了”和“写了几个”。</p>
+  <details class="more"><summary>IBGDA：GPU 线程自己写 WQE、敲门铃</summary><div class="body">
+    <p>普通的 RDMA 发送由 CPU 调用 verbs，把工作请求（WQE）写进发送队列，再写网卡的门铃寄存器。IBGDA 把这两步搬到 GPU 上：队列和门铃映射进 GPU 能访问的地址，kernel 里的线程直接写 WQE、更新门铃记录、写门铃。原理在“高性能网络与互联”课程。</p>
+    <p>DeepEP v1.2.1 自带了一份精简的设备端实现（<code>csrc/kernels/ibgda_device.cuh</code>）。<code>nvshmemi_ibgda_put_nbi_warp</code> 用一个 warp 发一条消息：lane 0 预留 WQE 槽，各 lane 填写 RDMA WRITE 的 WQE，最后 <code>ibgda_submit_requests</code> 提交。每个 rank 对每个对端开 <span class="tex">L</span> 条 RC QP（Python 侧要求 <code>num_qps_per_rank</code> 等于本地专家数），第 <span class="tex">\color{#000003}{\ell}</span> 个本地专家的消息走第 <span class="tex">\color{#000003}{\ell}</span> 条 QP。</p>
+    <details class="more"><summary>门铃是攒着敲的</summary><div class="body">
+      <p>数据 put 调用 <code>ibgda_submit_requests&lt;false&gt;</code>：在 <code>!use_async_postsend</code> 的提交路径下（NVSHMEM 在 NIC handler 为 GPU、即 GPU 自己写门铃时走这条路），只有 <code>(message_idx + 1) % 4 == 0</code> 时才真正写门铃（<code>kNumRequestInBatch = 4</code>）。这里传入的 <code>message_idx</code> 就是槽号 <code>slot_idx</code>，所以攒批是按“(发送方, 专家)”分别计的。计数信号用的原子操作调用 <code>ibgda_submit_requests&lt;true&gt;</code>，同一路径下每次都敲。门铃里写的是生产者下标 <code>prod_idx</code>，它覆盖此前所有已填好的 WQE，所以最后那次敲门铃也把前面攒着的 put 一并交给了网卡。</p>
+    </div></details>
+  </div></details>
+
+  <h2>定义：三维接收区与槽位公式</h2>
+  <p>记 <span class="tex">R</span> 为 rank 数，每个 rank 有 <span class="tex">L</span> 个本地专家，共 <span class="tex">E = RL</span> 个专家。全局专家 <span class="tex">e</span> 住在</p>
+  <div class="tex display">d = \left\lfloor e / L \right\rfloor,\qquad \color{#000003}{\ell} = e \bmod L</div>
+  <p>每个 rank 的接收缓冲 <code>rdma_recv_x</code> 是一个三维数组 <span class="tex">[\color{#000003}{\ell}][\color{#000001}{r}][\color{#000002}{s}]</span>：本地专家、源 rank、槽。源 rank <span class="tex">\color{#000001}{r}</span> 的一个 token 发往专家 <span class="tex">e</span> 时，落在 rank <span class="tex">d</span> 上的</p>
+  <div class="tex display">\mathrm{off} = \big((\color{#000003}{\ell}\cdot R + \color{#000001}{r})\cdot M + \color{#000002}{s}\big)\cdot B,\qquad \color{#000002}{s} = \mathtt{atomicAdd}(\mathrm{cnt}_{\color{#000001}{r}}[e],\,1)</div>
+  <p>其中 <span class="tex">B</span> 是一条消息的字节数，<span class="tex">\mathrm{cnt}_{\color{#000001}{r}}[e]</span> 是发送方 <span class="tex">\color{#000001}{r}</span> 本地显存里每个专家一个的计数器，<code>atomicAdd</code> 返回加之前的值。源码就是这几行（<code>internode_ll.cu</code>，dispatch 发送阶段）：</p>
+<pre class="code">int slot_idx = lane_id == 0 ? atomicAdd(atomic_counter_per_expert + dst_expert_idx, 1) : 0;
+slot_idx = __shfl_sync(0xffffffff, slot_idx, 0);
+const auto dst_rank = dst_expert_idx / num_local_experts;
+const auto dst_expert_local_idx = dst_expert_idx % num_local_experts;
+const auto dst_ptr = reinterpret_cast&lt;uint64_t&gt;(rdma_recv_x) +
+    dst_expert_local_idx * num_ranks * num_max_dispatch_tokens_per_rank * num_bytes_per_msg +
+    rank * num_max_dispatch_tokens_per_rank * num_bytes_per_msg +
+    slot_idx * num_bytes_per_msg;</pre>
+  <p>为什么不会有两条消息写进同一格？分两种情况：</p>
+  <ul class="plain">
+    <li>不同发送方：块 <span class="tex">(\color{#000003}{\ell}, \color{#000001}{r})</span> 只有 rank <span class="tex">\color{#000001}{r}</span> 写，块按源 rank 分开了。</li>
+    <li>同一发送方：<code>atomicAdd</code> 对同一个计数器的每次调用返回不同的值。</li>
+  </ul>
+  <p>也不会越界。一个 token 的 top-k 专家互不相同，所以发往 <span class="tex">e</span> 的 token 数不超过本 rank 的 token 数 <span class="tex">T_{\color{#000001}{r}}</span>，而接口要求 <span class="tex">T_{\color{#000001}{r}} \le M</span>：</p>
+  <div class="tex display">\color{#000002}{s} \;&lt;\; n_{\color{#000001}{r},e} \;=\; \#\{t : e \in \mathrm{topk}(t)\} \;\le\; T_{\color{#000001}{r}} \;\le\; M</div>
+  <p>于是写入路径上不需要任何边界检查，也不需要问对方“还有没有空位”，这和“连接 FIFO：step 计数与 8 槽信用”里的信用流控完全不同：那里缓冲小、要循环复用，所以每写一次都要看 head；这里缓冲按最坏情况一次给足，单次 dispatch 里每格最多写一次。</p>
+  <details class="more"><summary>一条消息里装着什么</summary><div class="body">
+    <p>消息开头是一个 16 字节的 <code>int4</code>：第一个 int 是 token 在源 rank 上的下标，另外 3 个保留；后面是隐藏向量，FP8 模式下再跟每 128 个通道一个 float scale。kernel 里的字节数是</p>
+    <div class="tex display">B = 16 + \begin{cases} h + 4\cdot h/128 &amp; \text{FP8}\\ 2h &amp; \text{BF16}\end{cases}\qquad h = 7168:\ B_{\text{FP8}} = 7408,\ B_{\text{BF16}} = 14352</div>
+    <details class="more"><summary>FP8 打包与 scale</summary><div class="body">
+      <p>发送前每个 token 先在本地转成 FP8（E4M3）：每 128 个通道求一次绝对值最大值 amax，乘以 <span class="tex">448/\mathrm{amax}</span> 后转换（<code>calculate_fp8_scales</code>，448 是 E4M3 的最大有限值），可选把比例取整到 2 的幂（<code>round_scale</code>），取整后还可以用 UE8M0 格式存 scale。scale 的倒数随消息一起发出，接收方把它们写成列主序的张量，方便后续 GEMM 用 TMA 读取（<code>buffer.py</code> 文档字符串）。数据减半，消息从 14352 字节降到 7408 字节。</p>
+    </div></details>
+  </div></details>
+  <details class="more"><summary>目标是自己或经 NVLink 可达的 rank：不走网卡</summary><div class="body">
+    <p>发 put 之前，kernel 先调用 <code>nvshmemi_get_p2p_ptr(dst_ptr, rank, dst_rank)</code>：目标是自己时直接返回本地地址；目标经 NVLink 可达时返回映射进本 GPU 地址空间的对端地址；只有返回 0 时才走 <code>nvshmemi_ibgda_put_nbi_warp</code>。非零时这条消息就是一个 warp 的显存拷贝（<code>UNROLLED_WARP_COPY</code>）。计数信号同理，非零时用 <code>st_release_sys_global</code> 直接存储。</p>
+    <p>这个分支是 2025-05-23 合入的 PR #173（“LL nvlink p2p”）加进来的，<code>Buffer</code> 的 <code>allow_nvlink_for_low_latency_mode</code> 默认为 <code>True</code>。2025-06-05 的一次 README 更新加了一条消息，说低延迟内核“尽量利用 NVLink”，同一次提交把延迟表的 EP8–EP64 四行换成了新数据（EP8 dispatch 从 163 us 降到 77 us），EP128、EP256 两行数值没变。README 的小标题仍然写着 “pure RDMA”。这个参数的文档还提醒，这个选项与 hook 重叠“somehow incompatible”，并且 PCIe 连接可能因内存序问题出错。</p>
+  </div></details>
+  <details class="more"><summary>同一 rank 内的槽位顺序其实是一场竞争</summary><div class="body">
+    <p>发送阶段 token 按 <code>token_idx = sm_id, sm_id + num_sms, …</code> 分给各个 SM，一个 token 的 top-k 由同一个 SM 里不同的 warp 处理。多个 SM、多个 warp 同时对同一个计数器做 <code>atomicAdd</code>，谁先谁后由硬件决定。所以“token 2 落在槽 1”在真实运行中不是确定的；确定的只有集合：块 <span class="tex">(\color{#000003}{\ell}, \color{#000001}{r})</span> 里用掉的槽恰好是 <span class="tex">0, 1, \dots, n-1</span>，装的恰好是选了该专家的那 <span class="tex">n</span> 个 token。</p>
+    <p>这也是消息头要带源 token 下标的原因：接收方把它抄进 <code>packed_recv_src_info</code>，combine 时才知道每个结果该送回源 rank 的哪一行。实验台按 token 顺序、top-k 顺序依次 <code>atomicAdd</code>，这是一个确定化的模型。换任何一种顺序，每块用掉的槽集合和信号值都不变，变的只是哪个 token 落在哪一格。</p>
+  </div></details>
+
+  <h2>计数信号：为什么是 −n−1</h2>
+  <p>发完数据后，发送方 <span class="tex">\color{#000001}{r}</span> 对<b>每一个</b>专家 <span class="tex">e</span> 都发一个信号，写到 rank <span class="tex">d</span> 的信号数组 <code>rdma_recv_count[ℓ·R + r]</code>，接收方逐块轮询：</p>
+  <div class="tex display">\color{#000004}{v} = -\,n_{\color{#000001}{r},e} - 1 \qquad\Longleftrightarrow\qquad n = -\color{#000004}{v} - 1,\qquad \text{等待条件：}\ \color{#000004}{v} = 0</div>
+<pre class="code">// 发送方（每个负责专家的 warp group 里一个线程）
+nvshmemi_ibgda_amo_nonfetch_add(reinterpret_cast&lt;int*&gt;(dst_ptr), -num_tokens_sent - 1, dst_rank, dst_expert_local_idx);
+// 接收方
+while ((num_recv_tokens = ld_acquire_sys_global(rdma_recv_count + local_expert_idx * num_ranks + src_rank)) == 0);
+num_recv_tokens = -num_recv_tokens - 1;</pre>
+  <p>三个细节决定了这个编码：</p>
+  <ul class="plain">
+    <li><b>0 留给“还没写”</b>。<span class="tex">n \ge 0 \Rightarrow \color{#000004}{v} \le -1</span>，任何真实的数量都映射到非零值，<span class="tex">n = 0</span> 也不例外。</li>
+    <li><b>跨节点（RDMA）时是原子加，不是写</b>（目标是自己或经 NVLink 可达时改用一次普通存储）。<code>amo_nonfetch_add</code> 把 <span class="tex">-n-1</span> 加到格子上，结果等于 <span class="tex">-n-1</span> 的前提是格子事先是 0。每次 dispatch 都会把<b>另一块</b>缓冲的信号区清零，见实验四。</li>
+    <li><b>n 不是从槽位计数器读的</b>。每个 SM 的最后一个 warp 单独扫一遍 <code>topk_idx</code>，数出本 rank 发往它负责的专家的 token 数，值为 −1 的项（不选专家）不计入。</li>
+  </ul>
+  <p>接收方因此不需要事先知道谁会给它发东西：<span class="tex">R \cdot L</span> 个块各等各的信号，每块的信号都会来，哪怕 <span class="tex">n = 0</span>。</p>
+  <details class="more"><summary>发送方什么时候才能发信号：凑到 2 × 1024</summary><div class="body">
+    <p>信号必须在发往该专家的所有数据 put 都已提交之后才能发。各 SM 并行发 token，谁也不知道别人发完没有，DeepEP 用每个专家一个“完成计数” <code>atomic_finish_counter_per_expert[e]</code> 解决。记 <span class="tex">\mathrm{TAG} = 1024</span>（<code>FINISHED_SUM_TAG</code>），它收到三类加法：</p>
+    <div class="tex display">\underbrace{\mathrm{TAG}}_{\text{SM 0 清完下一块缓冲}} + \underbrace{(\mathrm{TAG} - n)}_{\text{计数 warp 数完 top-k}} + \underbrace{n \times 1}_{\text{每条 put 提交后 +1}} = 2\,\mathrm{TAG}</div>
+    <p>负责该专家的线程自旋等 <code>ld_acquire_global(...) == FINISHED_SUM_TAG * 2</code>。三类加法到达的先后任意；只有 <span class="tex">n</span> 条 put 全部提交、计数也做完、清零也做完时总和才等于 <span class="tex">2\,\mathrm{TAG}</span>。中途的部分和小于 <span class="tex">2\,\mathrm{TAG}</span>：缺了第一项或第二项时总和至多 <span class="tex">\mathrm{TAG} + n &lt; 2\,\mathrm{TAG}</span>，缺了 put 时总和就是 <span class="tex">2\,\mathrm{TAG}</span> 减去还没提交的条数。这要求 <span class="tex">n &lt; 1024</span>，即每个 rank 发往一个专家的 token 少于 1024 个。</p>
+    <details class="more"><summary>数据与信号之间的顺序：源码里能看到什么</summary><div class="body">
+      <p>“put 何时可见：fence、quiet 与 signal”讲过，接收方看见信号时数据必须已经可见。这段代码里能直接看到的做法是：</p>
+      <ul class="plain">
+        <li>NVLink / 本地路径：拷贝数据的 warp 用 <code>atomic_add_release_global</code> 增加完成计数，发信号的线程用 acquire 读到 <span class="tex">2\,\mathrm{TAG}</span> 后，再用 <code>st_release_sys_global</code> 写信号；接收方用 <code>ld_acquire_sys_global</code> 轮询。这是一条 release / acquire 链。</li>
+        <li>RDMA 路径：数据 put 与信号原子用同一个 <code>qp_id = dst_expert_local_idx</code>，也就是同一条 RC QP；信号的 WQE 排在这些 put 之后提交（完成计数保证）。原子 WQE 的控制段里没有设置 fence 位。</li>
+      </ul>
+      <p>源码没有注释说明 RDMA 路径的顺序依据。从代码推断，它依赖同一条 RC QP 上的请求在接收端按提交顺序生效，因此没有显式的 <code>nvshmem_fence</code>。这是推断，不是 DeepEP 文档的说法。</p>
+    </div></details>
+  </div></details>
+  <details class="more"><summary>收到之后：压紧成每个专家一段</summary><div class="body">
+    <p>接收阶段每个 warp group 负责一个 <span class="tex">(\color{#000003}{\ell}, \color{#000001}{r})</span> 块。等到 <span class="tex">n</span> 之后，它用 <code>atomicAdd(packed_recv_count + ℓ, n)</code> 在专家 <span class="tex">\color{#000003}{\ell}</span> 的输出里占一段起始下标，再把 <span class="tex">n</span> 条消息拷到 <code>packed_recv_x</code> 的连续行上，并把 <span class="tex">(n, \text{起点})</span> 记进 <code>packed_recv_layout_range[ℓ][r]</code>。各源 rank 的段谁先谁后同样是竞争的结果。输出张量形状固定为 <span class="tex">[L,\ R\cdot M,\ h]</span>，只有前 <code>recv_count[ℓ]</code> 行有效：主机不读这个数，所以整个过程可以录进 CUDA graph。</p>
+  </div></details>
+
+  <h2>实验台</h2>
+  <p><b>实验台用的是一个模型</b>：时间被离散成步骤。先按“第 t 个 token、rank 0 到 rank R−1”的顺序轮流发，每步一个 token 的 k 条消息，消息一发出就算落地；然后各 rank 按编号依次发出全部信号；轮询是对所有块拍的一张快照。槽位公式、信号编码、等待条件与源码一致；真实运行中各 rank 并行，同一 rank 内的槽位顺序也不确定。</p>
+  <p>默认例子：4 个 rank，每个 rank 2 个本地专家（rank <span class="tex">d</span> 持有专家 <span class="tex">2d</span> 和 <span class="tex">2d+1</span>），top-3，每个 rank 3 个 token，<span class="tex">M = 4</span>。rank 0 的 token 0 选了专家 2、3、6；rank 0 的 3 个 token 都选了专家 2。</p>
+</div>
+
+<section class="stage" id="lab" aria-label="低延迟 dispatch 实验台">
+  <div class="stage-head">
+    <div role="group" aria-label="预设" id="presets"></div>
+    <form id="custom"><input id="customInput" aria-label="自定义输入：参数; 每个 rank 的 token" spellcheck="false"><button class="chip" type="submit">载入</button></form>
+  </div>
+  <p class="err" id="err" hidden></p>
+  <div class="lab">
+    <div class="pane">
+      <h3>发送方：token 的 top-k 专家，黄字 = 每个专家的计数器 cnt<sub>r</sub>[e]</h3>
+      <div class="scroll" id="sScroll"><div class="cards" id="senders"></div></div>
+      <h3 style="margin-top:12px">接收方 rdma_recv_x：每行一块 (ℓ, 源 rank r)，红框 = 计数信号 v，格中 tN = 源 rank 的 token N</h3>
+      <div class="scroll" id="rScroll"><div class="rcards" id="receivers"></div></div>
+    </div>
+    <div class="pane"><h3 id="choicesTitle">下一步</h3><p class="who" id="who"></p><div class="choices" id="choices"></div><div class="calc" id="calc"></div></div>
+  </div>
+  <div class="controls">
+    <button class="btn" id="bReset" title="重置">⟲</button>
+    <button class="btn" id="bBack" title="上一步 (←)">← 上一步</button>
+    <button class="btn primary" id="bNext" title="下一步 (→)">下一步 →</button>
+    <button class="btn" id="bEnd">跳到结尾</button>
+    <label class="toggle"><input type="checkbox" id="predict" checked> 先预测</label>
+    <span class="status" id="status" aria-live="polite"></span>
+    <span class="score" id="score"></span>
+  </div>
+  <svg class="wire" id="wire" aria-hidden="true"></svg>
+</section>
+
+<div class="col">
+  <p>默认例子共 18 步：12 步发 token（36 条消息），4 步发信号，2 次轮询。几个关键时刻：</p>
+  <ul class="plain">
+    <li>第 1 步，rank 0 的 token 0 发往专家 3：<span class="tex">d = \lfloor 3/2 \rfloor = 1,\ \color{#000003}{\ell} = 1</span>，计数器为 0，<span class="tex">\mathrm{off} = (1\cdot 4 + \color{#000001}{0})\cdot 4 + \color{#000002}{0} = 16</span>（以消息为单位，乘 <span class="tex">B</span> 才是字节）。同一个 token 发往专家 2 的消息也去 rank 1，落在偏移 0：同一份数据过两次网络。</li>
+    <li>第 5 步，rank 0 的 token 1 发往专家 2：<span class="tex">\mathrm{cnt}_0[2]</span> 已经是 1，于是 <span class="tex">\color{#000002}{s} = 1</span>，偏移 1。第 9 步 token 2 再发往专家 2，<span class="tex">\color{#000002}{s} = 2</span>，块 <span class="tex">(\color{#000003}{0}, \color{#000001}{0})</span> 用了 3 格。</li>
+    <li>第 6 步，rank 1 把 token 1 发给自己的专家 2，落在自己的块 <span class="tex">(\color{#000003}{0}, \color{#000001}{1})</span>，偏移 <span class="tex">(0\cdot4+1)\cdot4+0 = 4</span>。公式不区分本地和远端，只是这一条走的是显存拷贝。</li>
+    <li>第 13 步，rank 0 发信号。它没有 token 选专家 1，<span class="tex">n = 0</span>，写给 rank 0 自己的信号是 <span class="tex">\color{#000004}{v} = -1</span>；专家 2 的 <span class="tex">n = 3</span>，<span class="tex">\color{#000004}{v} = -4</span>。</li>
+    <li>第 15 步，rank 0、1 已发信号，rank 2、3 还没有。轮询快照里 32 块中 16 块还在等，恰好是源 rank 为 2、3 的那些。块“rank 0 · <span class="tex">\color{#000003}{\ell}=1</span> · 源 0”读到 <span class="tex">-1</span>，立即就绪，<span class="tex">n = 0</span>，不必等其他 rank。</li>
+    <li>第 18 步全部就绪。rank 1 的块 <span class="tex">(\color{#000003}{0}, \color{#000001}{0})</span> 读到 <span class="tex">-4</span>，解出 <span class="tex">n = 3</span>，正好是第 1、5、9 步写进去的 3 格。</li>
+  </ul>
+
+  <h2>实验一：不去重，用消息数换掉一跳</h2>
+  <p>低延迟模式对每个 (token, top-k 项) 发一条消息，消息数是</p>
+  <div class="tex display">\text{低延迟：}\ \sum_t k_t \qquad\text{对比按目标 rank 去重：}\ \sum_t \big|\{\lfloor e/L\rfloor : e \in \mathrm{topk}(t)\}\big|</div>
+  <p>其中 <span class="tex">k_t</span> 是 token <span class="tex">t</span> 实际选中的专家数（top-k 里的 −1 不算）。默认例子是 36 对 30。</p>
+  <p>预设里大多数 token 同时选了专家 2 和 3。发往 rank 1 的消息有多少条？按 rank 去重后呢？</p>
+  <div class="loadrow"><button class="chip" data-load="1">在实验台载入实验一</button></div>
+  <p>专家 2 和 3 都在 rank 1：24 条消息里 17 条发往 rank 1；按 rank 去重，发往 rank 1 的只要 9 条，总数只要 14 条。每多出的一条都是同一个 token 的完整隐藏向量再过一次网络。</p>
+  <p>“DeepEP 普通模式：两跳 dispatch”走的是另一条路：每个目标节点只经 RDMA 发一次，再由节点内的 GPU 经 NVLink 扇出。那需要先算出每个 token 的节点集合和转发位置，并多一跳转发。低延迟模式不要这些：每条消息的目的地址只由 <span class="tex">(e, \color{#000001}{r}, \color{#000002}{s})</span> 决定，发送方自己就能算出来。README 把这种取舍概括为面向延迟敏感的 decode；带宽上的代价可以从上面的公式直接读出来。</p>
+  <details class="more"><summary>README 里的低延迟测试表</summary><div class="body">
+    <p>DeepEP v1.2.1 README：H800，每卡一块 CX7 InfiniBand 400 Gb/s 网卡，每批 128 个 token，hidden 7168，top-8，FP8 dispatch、BF16 combine。小标题写着 “pure RDMA”，但 EP8–EP64 四行是 2025-06-05 随 NVLink 说明一起换上的新数据：</p>
+    <div class="tbl"><table><tr><th>Dispatch #EP</th><th>延迟</th><th>RDMA 带宽</th><th>Combine 延迟</th><th>RDMA 带宽</th></tr>
+      <tr><td>8</td><td>77 us</td><td>98 GB/s</td><td>114 us</td><td>127 GB/s</td></tr>
+      <tr><td>16</td><td>118 us</td><td>63 GB/s</td><td>195 us</td><td>74 GB/s</td></tr>
+      <tr><td>32</td><td>155 us</td><td>48 GB/s</td><td>273 us</td><td>53 GB/s</td></tr>
+      <tr><td>64</td><td>173 us</td><td>43 GB/s</td><td>314 us</td><td>46 GB/s</td></tr>
+      <tr><td>128</td><td>192 us</td><td>39 GB/s</td><td>369 us</td><td>39 GB/s</td></tr>
+      <tr><td>256</td><td>194 us</td><td>39 GB/s</td><td>360 us</td><td>40 GB/s</td></tr></table></div>
+    <p>按上面的公式，每个 rank 每次 dispatch 发 <span class="tex">128 \times 8 = 1024</span> 条消息，FP8 下每条 7408 字节，约 7.6 MB。每个 rank 发出的消息数只取决于 token 数和 k，不随 rank 数增长。README 最初（2025-02-24）的表与此相符：EP8 到 EP256 的 dispatch 延迟是 163、173、182、186、192、194 us，只缓慢增长（从 8 到 256，rank 数涨了 32 倍，延迟涨约 19%）。</p>
+    <div class="tbl"><table><tr><th>Dispatch #EP（初版）</th><th>延迟</th><th>RDMA 带宽</th><th>Combine 延迟</th><th>RDMA 带宽</th></tr>
+      <tr><td>8</td><td>163 us</td><td>46 GB/s</td><td>318 us</td><td>46 GB/s</td></tr>
+      <tr><td>16</td><td>173 us</td><td>43 GB/s</td><td>329 us</td><td>44 GB/s</td></tr>
+      <tr><td>32</td><td>182 us</td><td>41 GB/s</td><td>350 us</td><td>41 GB/s</td></tr>
+      <tr><td>64</td><td>186 us</td><td>40 GB/s</td><td>353 us</td><td>41 GB/s</td></tr></table></div>
+    <p>换上的四行里小规模 EP 的延迟明显下降（EP8 为 77 us），EP8 的 98 GB/s 也超过了 README 自己说的网卡上限（约 50 GB/s）。README 没有解释这些数字；与 #173 放在一起看，合理的读法是 EP8–EP64 中一个节点内的目标改走 NVLink、不再过网卡，这是推断。</p>
+  </div></details>
+
+  <h2>实验二：直接写 n 会怎样</h2>
+  <p>把信号改成 <span class="tex">\color{#000004}{v} = n</span>，接收方仍然在 <span class="tex">\color{#000004}{v} = 0</span> 时等待。数据和发送顺序与默认例子完全相同。中途那次轮询有几块在等？所有信号都发出之后呢？</p>
+  <div class="loadrow"><button class="chip" data-load="2">在实验台载入实验二</button></div>
+  <p>第 15 步的快照里有 19 块在等，比默认例子多 3 块：rank 0、1 已经发了信号，但它们有 3 个 <span class="tex">n = 0</span> 的块，信号写的是 0，和“还没写”分不出来。第 18 步所有信号都已发出，这 3 块仍然是 0，接收方会一直自旋下去。</p>
+  <p>根源是一个计数问题：<span class="tex">n</span> 有 <span class="tex">M+1</span> 种取值 <span class="tex">0, \dots, M</span>，再加上“还没写”，共 <span class="tex">M+2</span> 种状态，需要 <span class="tex">M+2</span> 个不同的编码。<span class="tex">-n-1</span> 把 <span class="tex">0..M</span> 映射到 <span class="tex">-1..-(M+1)</span>，把 0 空出来留给“还没写”。</p>
+  <details class="more"><summary>对比：combine 的信号只是 +1</summary><div class="body">
+    <p>combine 方向，专家所在的 rank 把结果写回源 rank，地址是 <code>(global_expert_idx * M + src_idx) * num_bytes_per_slot</code>：每个 token 对每个专家最多一条，用 token 下标当槽号，不需要计数器。源 rank 自己知道每个 token 选了哪些专家，不需要对方告诉它数量，所以 combine 的信号是 <code>amo_nonfetch_add(..., 1, ...)</code>，接收方等 <code>rdma_recv_flag[e] != 0</code> 即可。需要传数量的只有 dispatch：接收方事先不知道会收到几个。</p>
+  </div></details>
+
+  <h2>实验三：按最坏情况预留，用内存换掉握手</h2>
+  <p>预设里 rank 0 的 4 个 token 全都选了专家 2，而每块只有 <span class="tex">M = 4</span> 格：会不会溢出？</p>
+  <div class="loadrow"><button class="chip" data-load="3">在实验台载入实验三</button></div>
+  <p>不会。第 5、6、7 步依次写进 rank 1 的块 <span class="tex">(\color{#000003}{0}, \color{#000001}{0})</span> 的槽 1、2、3，加上第 1 步的槽 0，这一块正好写满 <span class="tex">M = 4</span> 格。没有握手，发送方就不能事先问“你那里还剩几格”，每块只能按这种最坏情况预留。</p>
+  <div class="tex display">\text{每 rank 的 dispatch 接收区} = L \cdot R \cdot M \cdot B = E \cdot M \cdot B</div>
+  <p>预设里一共只有 13 条消息，4 个 rank 合计 128 格。放大到真实规模：以 256 个专家、<span class="tex">M = 128</span>、隐藏维度 <span class="tex">h = 7168</span> 为例，<code>config.hpp</code> 按 <span class="tex">B = 16 + \max(2h,\ h + 4h/128) = 14352</span> 字节给每格定尺寸（16 字节消息头加隐藏向量，BF16 与 FP8 加 scale 两种格式取大者），dispatch 需要的接收区是 <span class="tex">256 \times 128 \times 14352 = 470{,}286{,}336</span> 字节，约 448.5 MiB；接收区和 combine 共用，实际按两者较大的一个分配，每份 477,102,080 字节。整个低延迟布局（收、发各两份，外加信号区）约 1820 MiB。</p>
+  <p>平均利用率也可以直接算出来。所有 rank 都发满 <span class="tex">T = M</span> 个 token 时，全组共有 <span class="tex">R\cdot M\cdot k</span> 条消息，平均每个 rank 收 <span class="tex">Mk</span> 条，占它 <span class="tex">EM</span> 格中的</p>
+  <div class="tex display">\frac{M k}{E M} = \frac{k}{E} = \frac{8}{256} \approx 3.1\%</div>
+  <p>README 的示例代码里有一句注释：低延迟模式比普通模式占用多得多的空间。</p>
+
+  <h2>实验四：发完就返回，稍后再收</h2>
+  <p>dispatch 的 kernel 有两个阶段：发送阶段（put 加信号）和接收阶段（轮询加拷贝）。<code>return_recv_hook=True</code> 时，<code>low_latency_dispatch</code> 只用 <code>LOW_LATENCY_SEND_PHASE</code> 启动 kernel，并返回一个 hook，调用 hook 时才用 <code>LOW_LATENCY_RECV_PHASE</code> 再启动一次。两次调用之间，GPU 可以去算另一个 micro-batch（README 的“two-micro-batch overlapping”：把一批拆成两个微批，一个通信时另一个计算），网卡在后台搬数据。发送区、接收区、信号区各有两份，每次调用交替使用，并在本次发送时把另一份的信号区清零。</p>
+  <p>预设与默认例子数据相同，但没有中途轮询。hook 去轮询时，32 块里还有几块要等？</p>
+  <div class="loadrow"><button class="chip" data-load="4">在实验台载入实验四</button></div>
+  <p>第 17 步发送 kernel 返回，第 18 步 hook 才去轮询，这时 32 块里 0 块需要等。对比默认例子第 15 步，16 块在等，那段时间里负责这些块的 warp 在 SM 上空转。README 说 hook 方式“不占用任何 SM 资源”；按上面的结构理解，省下的应该就是两次 kernel 之间这段等待。</p>
+  <details class="more"><summary>双缓冲：信号区为什么总是零</summary><div class="body">
+    <p>RDMA 路径的信号是原子加，格子必须事先为 0。<code>LowLatencyLayout</code> 把发送区、接收区、信号区各分配两份（“odd/even”），每次调用后 <code>low_latency_buffer_idx ^= 1</code> 交替使用。本次 dispatch 用 A 时，SM 0 的最后一个 warp 把 B 的信号区清零（<code>next_clean</code>），并把清零记进完成计数（上面的 2 × 1024），所以下一次用 B 时信号区已经是零。</p>
+    <p>为什么对端一定清完了？把完成计数串起来就能推出来。rank Y 要开始下一次（用 B）调用，必须先在用 A 的这次里收到 rank X 的信号；X 发出这些信号的前提是它的完成计数到了 <span class="tex">2\,\mathrm{TAG}</span>，而其中一个 TAG 正是“清完 B 的信号区”之后才加上的。所以 Y 往 X 的 B 信号区里加数之前，X 那边已经清零。这条推理用到了“每次调用都会等到所有信号”，开 hook 时也就要求在下一次调用之前先调用 hook。</p>
+    <p>代价写在 <code>buffer.py</code> 的文档字符串里：只有两块缓冲，返回的张量又直接复用缓冲，所以同一时刻最多持有 2 次低延迟调用的结果。</p>
+  </div></details>
+
+  <h2>小结</h2>
+  <p class="takeaway">接收区 = [本地专家][源 rank][M 格]，按最坏情况一次给足；槽位 = 发送方计数器的 atomicAdd 返回值；发完对每块写 v = −n−1，接收方等 v ≠ 0，n = −v − 1。</p>
+  <p>四个实验各对应一个代价或前提：消息数是 <span class="tex">\sum_t k_t</span>，不按 rank 去重；0 必须留给“还没写”，否则 <span class="tex">n = 0</span> 的块永远等下去；每块要按 <span class="tex">M</span> 格预留，平均利用率只有 <span class="tex">k/E</span>；信号是加到零上的，所以要两块缓冲交替清零；发送与接收是同一个 kernel 的两个阶段，hook 把接收阶段单独推迟到计算之后。</p>
+
+  <h2>接下来</h2>
+  <p>本课的机制有三个明显的代价：同一 token 发往同一 rank 的多个专家时，数据过多次网络；接收区按最坏情况预留；每块的信号是一次网络原子操作。DeepEP 当前 README 的实验分支列表里，对 “Eager” 的说明是“去掉 RDMA 原子操作带来的额外 RTT”，对应的正是最后一点。</p>
+  <p>DeepEP 本身也已经换了实现。V2.5 的 README 写明已完全移除 V1，包括其 API 和 NVSHMEM 后端；高吞吐和低延迟两套接口合并进一个 <code>EPBuffer</code>，RDMA 改走 NCCL 的 Gin 后端。这个 Gin 就是 NCCL device API 里的 GIN（GPU-Initiated Networking），也就是 NCCL 里与 IBGDA 式“GPU 直接驱动网卡”相对应的部分。“Proxy 线程与网络插件”讲了主机 proxy 线程代发网络请求的老路，也讲到 GIN 的 GDAKI 后端在 GPU 上直接构造网络请求并写网卡的门铃寄存器通知它，省掉的正是 proxy 这一跳。</p>
+  <details class="more"><summary>V2：统一的 EPBuffer 与 NCCL Gin 后端</summary><div class="body">
+    <p>DeepEP 当前 README（V2.5）的要点：</p>
+    <ul class="plain">
+      <li>V2 是专家并行的完整重构，支持更大的 scale-up / scale-out 域，引入轻量的 NCCL Gin 后端，可以复用已有的 NCCL communicator；需要 NCCL 2.32.3 及以上。</li>
+      <li>训练、prefill、decode 用同一套 <code>EPBuffer.dispatch / combine</code>。decode 时设 <code>do_cpu_sync=False</code>：输出按容量分配，由 GPU 上的接收计数（<code>handle.psum_num_recv_tokens_per_expert</code>）给出每个专家的有效范围。这和本课“输出形状固定、主机不读数量”是同一个思路。</li>
+      <li>SM 数和 QP 数改为解析估算，不再需要自动调优。</li>
+      <li>Notes 里写着 EP 的 dispatch 和 combine 需要 GPU SM，不支持零 SM 的 RDMA EP。v1 README 中“hook 不占 SM”的说法属于 v1。</li>
+    </ul>
+    <p>本课的槽位公式、−n−1 编码和 2 × 1024 完成计数都以 v1.2.1 源码为准；V2 的 README 没有说明是否保留同样的编码。</p>
+  </div></details>
+
+  <!-- generated by courses/build_nav.py from the course manifest; do not hand-edit -->
+  <nav class="dag" aria-label="课程图"><!--DAGNAV--><div class="row"><span class="lbl">前置</span><a href="https://claude.ai/artifact/VmVDuEwwNG4PqJ48M6Tvw8">put 何时可见：fence、quiet 与 signal</a> <a href="https://claude.ai/artifact/Nu3qE2FGgLha7g7mvjLzLV">DeepEP 普通模式：两跳 dispatch</a></div><div class="row"><span class="lbl">后续</span><span class="none">暂无</span></div><div class="row"><span class="lbl">课程图</span><a href="https://claude.ai/artifact/B9k9pchXJe79NvPswMgE77">分布式通信课程</a></div><!--/DAGNAV--></nav>
+</div>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
+<script id="logic">
+// ---- pure logic: no DOM. Extract this block and run it with node. ----
+// Model of DeepEP v1.2.1 low-latency dispatch (csrc/kernels/internode_ll.cu):
+//   recv buffer of rank d = [local expert l][src rank r][slot s], one message per (token, top-k entry);
+//   s = atomicAdd(cnt_r[e], 1) on the SENDER r; dst rank d = e / L, l = e % L;
+//   after its sends, sender r adds v = -n-1 into the zeroed cell sig_d[l][r] for EVERY expert e (n may be 0);
+//   receiver polls sig_d[l][r] until v != 0, then n = -v-1.
+// Step granularity (a model): one step = one token's k messages, one sender's whole signal batch, or one poll snapshot.
+const PRESETS = [
+  {name:'默认：4 rank · top-3', src:'R=4 L=2 M=4; 2.3.6 0.2.5 3.2.7; 1.4.5 2.0.7 6.2.1; 4.5.0 7.2.4 1.6.3; 6.7.2 0.3.6 5.4.1'},
+  {name:'实验一：不去重', src:'R=4 L=2 M=4 dedup; 2.3 3.2 2.5; 3.2 2.3 0.1; 2.3 6.7 3.2; 2.3 2.3 4.6'},
+  {name:'实验二：直接写 n', src:'R=4 L=2 M=4 naive; 2.3.6 0.2.5 3.2.7; 1.4.5 2.0.7 6.2.1; 4.5.0 7.2.4 1.6.3; 6.7.2 0.3.6 5.4.1'},
+  {name:'实验三：一块被占满', src:'R=4 L=2 M=4; 2.0 2.5 2.7 2.1; 4.6; 0.7; 5.-'},
+  {name:'实验四：hook 晚接收', src:'R=4 L=2 M=4 hook; 2.3.6 0.2.5 3.2.7; 1.4.5 2.0.7 6.2.1; 4.5.0 7.2.4 1.6.3; 6.7.2 0.3.6 5.4.1'},
+];
+
+function parseInput(src){
+  const str = String(src).trim();
+  const parts = str.split(';').map(x => x.trim());
+  if(parts.length < 2) throw new Error('格式是 “R=4 L=2 M=4; 2.3.6 0.2.5; …”：第一个分号前是参数，之后每个 rank 一段，段内每个 token 写成用点连接的专家号');
+  let R = null, L = null, M = null, naive = false, hook = false, dedup = false;
+  for(const h of parts[0].split(/\s+/).filter(Boolean)){
+    const m = /^([RLM])=(\d+)$/i.exec(h);
+    if(m){ const v = +m[2], key = m[1].toUpperCase(); if(key === 'R') R = v; else if(key === 'L') L = v; else M = v; continue; }
+    if(/^naive$/i.test(h)){ naive = true; continue; }
+    if(/^hook$/i.test(h)){ hook = true; continue; }
+    if(/^dedup$/i.test(h)){ dedup = true; continue; }
+    throw new Error('参数部分只认 R=、L=、M=、naive、hook、dedup，不认识 “' + h + '”');
+  }
+  if(R === null || L === null || M === null) throw new Error('参数部分要同时写 R=（rank 数）、L=（每 rank 本地专家数）、M=（每 rank 最多 token 数）');
+  if(R < 2 || R > 8) throw new Error('R 取 2 到 8（你写的是 ' + R + '）');
+  if(L < 1 || L > 4) throw new Error('L 取 1 到 4（你写的是 ' + L + '）');
+  if(M < 1 || M > 8) throw new Error('M 取 1 到 8（你写的是 ' + M + '）');
+  if(naive + hook + dedup > 1) throw new Error('naive、hook、dedup 一次只开一个（naive = 信号直接写 n，hook = 发完再收，dedup = 先问消息总数）');
+  const segs = parts.slice(1);
+  if(segs.length !== R) throw new Error('R=' + R + ' 需要 ' + R + ' 段 token（每个 rank 一段，用分号隔开），你写了 ' + segs.length + ' 段');
+  const E = R * L;
+  let k = null;
+  const tokens = segs.map((seg, r) => {
+    const toks = seg.split(/[\s,]+/).filter(Boolean);
+    if(toks.length > M) throw new Error('rank ' + r + ' 有 ' + toks.length + ' 个 token，超过 M = ' + M + '：每个 rank 的 token 数不能超过 M');
+    return toks.map((tk, t) => {
+      const es = tk.split('.').map(x => {
+        if(x === '-') return -1;
+        if(!/^\d+$/.test(x)) throw new Error('rank ' + r + ' 的第 ' + t + ' 个 token “' + tk + '” 里有 “' + x + '”：专家号是 0 到 ' + (E - 1) + ' 的整数，不选专家写 -');
+        const e = +x; if(e >= E) throw new Error('专家号 ' + e + ' 超出范围：R × L = ' + E + ' 个专家，编号 0 到 ' + (E - 1));
+        return e;
+      });
+      if(k === null) k = es.length;
+      if(es.length !== k) throw new Error('所有 token 的 top-k 长度要相同：rank ' + r + ' 的 “' + tk + '” 有 ' + es.length + ' 项，前面是 ' + k + ' 项');
+      const real = es.filter(e => e >= 0);
+      if(new Set(real).size !== real.length) throw new Error('rank ' + r + ' 的 token “' + tk + '” 重复选了同一个专家：top-k 的专家互不相同');
+      return es;
+    });
+  });
+  if(k === null) throw new Error('至少要有一个 token');
+  if(k > 8) throw new Error('top-k 最多 8 项（你写了 ' + k + ' 项）');
+  return {R, L, M, E, k, naive, hook, dedup, tokens};
+}
+
+// geometry: offsets in units of messages inside rank d's rdma_recv_x
+const dstRank = (e, L) => Math.floor(e / L);
+const localIdx = (e, L) => e % L;
+const offsetOf = (l, r, s, R, M) => (l * R + r) * M + s;   // dst_ptr formula divided by num_bytes_per_msg
+const encode = (n, naive) => naive ? n : -n - 1;            // amo add onto a zeroed cell
+const decode = (v, naive) => v === 0 ? null : (naive ? v : -v - 1);
+
+// slot of each message = atomicAdd order. order[r] = list of [t, j] in issue order (default: token-major, j minor).
+function defaultOrder(inp){ return inp.tokens.map(toks => { const o = []; toks.forEach((es, t) => es.forEach((e, j) => { if(e >= 0) o.push([t, j]); })); return o; }); }
+function assignSlots(inp, order){
+  const {R, E, tokens} = inp;
+  const cnt = Array.from({length: R}, () => Array(E).fill(0));
+  const slot = tokens.map(toks => toks.map(es => es.map(() => null)));
+  order.forEach((o, r) => o.forEach(([t, j]) => { const e = tokens[r][t][j]; slot[r][t][j] = cnt[r][e]++; }));
+  return {slot, cnt};
+}
+// n per (sender, expert) counted from top-k alone, as the counting warp does (expert_count[...]++)
+function countTopk(inp){
+  const n = Array.from({length: inp.R}, () => Array(inp.E).fill(0));
+  inp.tokens.forEach((toks, r) => toks.forEach(es => es.forEach(e => { if(e >= 0) n[r][e]++; })));
+  return n;
+}
+
+function cloneState(s){
+  return {cnt: s.cnt.map(a => a.slice()), cells: Object.assign({}, s.cells), sig: s.sig.map(a => a.map(b => b.slice())),
+          poll: s.poll.map(a => a.map(b => b.slice())), done: Object.assign({}, s.done), sigDone: s.sigDone.slice(), ret: s.ret};
+}
+const key4 = (d, l, r, s) => d + ',' + l + ',' + r + ',' + s;
+// choice sets: distinct, sorted, padded with the nearest unused non-negative numbers up to 4 options
+function padOpts(vals, ans){
+  const o = new Set(vals.concat([ans]));
+  for(let dlt = 1; o.size < 4; dlt++){ o.add(ans + dlt); if(o.size < 4 && ans - dlt >= 0) o.add(ans - dlt); }
+  return [...o].sort((a, b) => a - b);
+}
+
+// trace(inp, order?): states[k] = state before step k; states[k].step = what moves k -> k+1
+function trace(inp, order){
+  const {R, L, M, E, naive, hook, dedup, tokens} = inp;
+  // which questions a run asks (each experiment gets its own): cells only in the default-like runs
+  // (dedup: only "two messages to one rank" cells), signal values not in hook/dedup runs
+  const askCells = !naive && !hook, askSigs = !hook && !dedup;
+  order = order || defaultOrder(inp);
+  const {slot, cnt: cntFinal} = assignSlots(inp, order);
+  const N = countTopk(inp);
+  for(let r = 0; r < R; r++) for(let e = 0; e < E; e++) if(N[r][e] !== cntFinal[r][e]) throw new Error('internal: counter != top-k count');
+  // schedule (a model): tokens round-robin over ranks, then signal batches in rank order, polls as snapshots
+  const sched = [];
+  const maxT = Math.max(...tokens.map(t => t.length));
+  for(let t = 0; t < maxT; t++) for(let r = 0; r < R; r++) if(t < tokens[r].length) sched.push({kind:'tok', r, t});
+  const mid = Math.ceil(R / 2) - 1;
+  for(let r = 0; r < R; r++){ sched.push({kind:'sig', r}); if(!hook && r === mid) sched.push({kind:'poll', final:false}); }
+  if(hook) sched.push({kind:'ret'});
+  sched.push({kind:'poll', final:true});
+
+  let s = {cnt: Array.from({length: R}, () => Array(E).fill(0)), cells: {},
+           sig: Array.from({length: R}, () => Array.from({length: L}, () => Array(R).fill(0))),
+           poll: Array.from({length: R}, () => Array.from({length: L}, () => Array(R).fill(undefined))),
+           done: {}, sigDone: Array(R).fill(false), ret: false};
+  const states = [];
+  const catSeen = {}; let lastAskBlk = null, firstTok = true;
+  // block-count options, fixed per run: 0, blocks whose source signals after the mid poll,
+  // that plus the n = 0 blocks of the sources signalled by then, and all R·L·R blocks
+  const late = (R - 1 - mid) * L * R;
+  let zeroEarly = 0; for(let r = 0; r <= mid; r++) for(let e = 0; e < E; e++) if(N[r][e] === 0) zeroEarly++;
+  const waitOpts = ans => padOpts([0, late, late + zeroEarly, R * L * R], ans);
+  for(const st of sched){
+    const snap = cloneState(s); const ns = cloneState(s); let step;
+    if(st.kind === 'tok'){
+      const {r, t} = st, es = tokens[r][t];
+      const msgs = [];
+      es.forEach((e, j) => {
+        if(e < 0) return;
+        const d = dstRank(e, L), l = localIdx(e, L), sl = slot[r][t][j];
+        const cntBefore = s.cnt[r][e];
+        ns.cnt[r][e]++;
+        ns.cells[key4(d, l, r, sl)] = t;
+        msgs.push({j, e, d, l, s: sl, off: offsetOf(l, r, sl, R, M), local: d === r, cntBefore});
+      });
+      ns.done[r + ',' + t] = true;
+      // designated message + whether to ask (informative steps only; repeats auto-play)
+      const ranks = msgs.map(m => m.d), sameRank = msgs.find((m, i) => ranks.indexOf(m.d) < i);
+      const maxSlot = msgs.reduce((a, m) => (!a || m.s > a.s) ? m : a, null);
+      const self = msgs.find(m => m.local);
+      // dedup run: only "a second message to the same rank" is worth asking
+      const pick = dedup ? (sameRank || null) : (maxSlot && maxSlot.s >= 2 ? maxSlot : null) || sameRank || (maxSlot && maxSlot.s > 0 ? maxSlot : null) || self || msgs[0] || null;
+      const cat = !pick ? null : pick.s >= 2 ? 'slot2' : sameRank ? 'same' : pick.s > 0 ? 'slot1' : self ? 'self' : 'plain';
+      const blk = pick ? pick.d + ',' + pick.l + ',' + r : null;
+      // the same block twice in a row is a repeat, unless this message fills it (s = M-1)
+      const repeat = !!pick && blk === lastAskBlk && pick.s !== M - 1;
+      let ask = askCells && !!pick && !repeat && (catSeen[cat] || 0) < (cat === 'plain' ? 1 : 2);
+      if(dedup && firstTok){
+        // aggregate question first: messages bound for the busiest destination rank, without dedup
+        const per = Array(R).fill(0), perDd = Array(R).fill(0);
+        tokens.forEach(toks => toks.forEach(es => { const real = es.filter(e => e >= 0);
+          real.forEach(e => per[dstRank(e, L)]++); new Set(real.map(e => dstRank(e, L))).forEach(d => perDd[d]++); }));
+        const tot = per.reduce((a, b) => a + b, 0), totDd = perDd.reduce((a, b) => a + b, 0);
+        const dd = per.indexOf(Math.max(...per));
+        const opts = padOpts([perDd[dd], totDd, per[dd], tot], per[dd]);
+        step = {kind:'tok', r, t, msgs, q: {type:'count', what:'msgs', d: dd, opts}, ans: per[dd]};
+      } else {
+        if(ask){ catSeen[cat] = (catSeen[cat] || 0) + 1; lastAskBlk = blk; }
+        step = {kind:'tok', r, t, msgs, q: ask ? {type:'cell', j: pick.j, e: pick.e} : null,
+                ans: pick ? {d: pick.d, l: pick.l, r, s: pick.s} : null};
+      }
+      firstTok = false;
+    } else if(st.kind === 'sig'){
+      const {r} = st, vals = [];
+      for(let e = 0; e < E; e++){
+        const d = dstRank(e, L), l = localIdx(e, L), n = N[r][e], v = encode(n, naive);
+        ns.sig[d][l][r] = v; vals.push({e, d, l, n, v});
+      }
+      ns.sigDone[r] = true;
+      const zero = vals.find(x => x.n === 0), big = vals.reduce((a, x) => x.n > a.n ? x : a, vals[0]);
+      // at most one n = 0 and one n > 0 question per run
+      let pick = null;
+      if(askSigs && zero && !catSeen.sig0){ pick = zero; catSeen.sig0 = 1; }
+      else if(askSigs && big.n > 0 && !catSeen.sigN){ pick = big; catSeen.sigN = 1; }
+      const focus = pick || big;
+      // the same value set for every question: all M+2 states' codes and their naive counterparts, -M-1 .. M
+      const opts = Array.from({length: 2 * M + 2}, (_, i) => i - M - 1);
+      step = {kind:'sig', r, vals, focus: {e: focus.e, d: focus.d, l: focus.l},
+              q: pick ? {type:'val', e: pick.e, d: pick.d, l: pick.l, n: pick.n, opts} : null, ans: pick ? pick.v : null};
+    } else if(st.kind === 'ret'){
+      ns.ret = true;
+      step = {kind:'ret', q: null};
+    } else {
+      const res = [];
+      for(let d = 0; d < R; d++) for(let l = 0; l < L; l++) for(let r = 0; r < R; r++){
+        const v = s.sig[d][l][r], n = decode(v, naive);
+        ns.poll[d][l][r] = n === null ? 'wait' : n;
+        res.push({d, l, r, v, n, wait: n === null});
+      }
+      // designated block: mid poll -> a signalled n = 0 block (the "0 vs not yet" case), else a waiting one;
+      // final poll -> naive: an n = 0 block (waits forever); otherwise the block with the largest n
+      const waiting = res.filter(x => x.wait).length;
+      let q = null, ans = null;
+      if(dedup){ /* the dedup run asks about message counts only */ }
+      else if(!st.final || hook){
+        // aggregate question: how many of the R·L·R blocks are still waiting in this snapshot?
+        q = {type:'count', what:'wait', opts: waitOpts(waiting)}; ans = waiting;
+      } else {
+        // final poll, one block: naive -> an n = 0 block (waits forever); otherwise the block with the largest n
+        let pick;
+        if(naive) pick = res.find(x => x.wait) || res[0];
+        else {
+          // prefer a block that was still waiting (or never polled) before this poll: its answer is not on screen yet
+          const fresh = res.filter(x => !x.wait && s.poll[x.d][x.l][x.r] !== x.n);
+          const pool = fresh.length ? fresh : res;
+          pick = pool.reduce((a, x) => (!x.wait && (a.wait || x.n > a.n)) ? x : a, pool[0]);
+        }
+        q = {type:'poll', d: pick.d, l: pick.l, r: pick.r}; ans = pick.wait ? 'wait' : pick.n;
+      }
+      step = {kind:'poll', final: st.final, res, waiting, q, ans};
+    }
+    snap.step = step; states.push(snap); s = ns;
+  }
+  states.push(Object.assign(cloneState(s), {step: null, end: true}));
+  return {states, inp, N, slot};
+}
+
+function judge(step, g){
+  if(!step || !step.q) return false;
+  if(step.q.type === 'cell') return !!g.cell && g.cell.d === step.ans.d && g.cell.l === step.ans.l && g.cell.r === step.ans.r && g.cell.s === step.ans.s;
+  if(step.q.type === 'val') return g.val === step.ans;
+  if(step.q.type === 'poll') return g.poll === step.ans;
+  if(step.q.type === 'count') return g.count === step.ans;
+  return false;
+}
+
+// summary numbers (quoted in prose)
+function stats(inp){
+  let msgs = 0, dedup = 0, local = 0; const perDst = Array(inp.R).fill(0);
+  inp.tokens.forEach((toks, r) => toks.forEach(es => {
+    const real = es.filter(e => e >= 0); msgs += real.length; real.forEach(e => perDst[dstRank(e, inp.L)]++);
+    const rs = new Set(real.map(e => dstRank(e, inp.L))); dedup += rs.size; if(rs.has(r)) local++;
+  }));
+  const cap = inp.R * inp.L * inp.R * inp.M;   // all cells over all ranks
+  return {msgs, dedup, local, perDst, cap, util: msgs / cap};
+}
+// byte formulas: kernel message size (internode_ll.cu) and buffer sizing (config.hpp LowLatencyLayout)
+function msgBytesKernel(hidden, fp8){ return 16 + (fp8 ? hidden + (hidden / 128) * 4 : hidden * 2); }
+function llLayoutBytes(M, hidden, E){
+  const ns = hidden / 128;
+  const dMsg = 16 + Math.max(hidden * 2, hidden + ns * 4), cMsg = ns * 4 + hidden * 2;
+  const send = Math.max(M * dMsg, E * M * cMsg), recv = Math.max(E * M * dMsg, E * M * cMsg);
+  const sig = Math.ceil(E * 4 / 128) * 128;
+  return {dMsg, cMsg, dispatchRecv: E * M * dMsg, send, recv, sig, total: 2 * send + 2 * recv + 2 * sig};
+}
+
+// ---- self-test against an independent oracle ----
+// The oracle never looks at counters or slots: it derives n from top-k, the expected token set of every
+// (dst rank, local expert, src rank) block, and the flat buffer index by explicit nested enumeration.
+function oracle(inp){
+  const {R, L, M, E, tokens} = inp;
+  const want = {};
+  for(let r = 0; r < R; r++) for(let e = 0; e < E; e++){
+    let d = 0; while((d + 1) * L <= e) d++;
+    const l = e - d * L, list = [];
+    tokens[r].forEach((es, t) => { if(es.includes(e)) list.push(t); });
+    want[d + ',' + l + ',' + r] = list;
+  }
+  const flat = {}; let idx = 0;
+  for(let l = 0; l < L; l++) for(let r = 0; r < R; r++) for(let s = 0; s < M; s++) flat[l + ',' + r + ',' + s] = idx++;
+  return {want, flat};
+}
+function check(inp, order, label){
+  const T = trace(inp, order), O = oracle(inp), fin = T.states[T.states.length - 1];
+  const {L, M} = inp;
+  for(const kk in O.want){
+    const [d, l, r] = kk.split(',').map(Number), list = O.want[kk], n = list.length;
+    // received slots are exactly a permutation of 0..n-1 and hold exactly the tokens that chose this expert
+    const got = [];
+    for(let s = 0; s < M; s++){ const t = fin.cells[key4(d, l, r, s)]; if(t !== undefined){ if(s >= n) throw new Error(label + ': slot ' + s + ' >= n=' + n + ' at ' + kk); got.push(t); } }
+    if(got.length !== n) throw new Error(label + ': block ' + kk + ' has ' + got.length + ' tokens, oracle ' + n);
+    if(JSON.stringify(got.slice().sort((a, b) => a - b)) !== JSON.stringify(list)) throw new Error(label + ': token set mismatch at ' + kk);
+    if(n > M) throw new Error(label + ': n > M');
+    const v = fin.sig[d][l][r];
+    if(inp.naive){ if(v !== n) throw new Error(label + ': naive signal'); if((n === 0) !== (fin.poll[d][l][r] === 'wait')) throw new Error(label + ': naive poll'); }
+    else { if(v === 0 || -v - 1 !== n) throw new Error(label + ': signal ' + v + ' does not decode to ' + n); if(fin.poll[d][l][r] !== n) throw new Error(label + ': final poll'); }
+  }
+  let writes = 0; const seen = new Set(), sigAsked = {}; let lastCell = null;
+  T.states.forEach(st => { const sp = st.step; if(!sp) return;
+    if(sp.kind === 'tok') sp.msgs.forEach(m => {
+      if(m.off !== O.flat[m.l + ',' + sp.r + ',' + m.s]) throw new Error(label + ': offset');
+      if(inp.tokens[sp.r][sp.t][m.j] !== m.e || m.d * L + m.l !== m.e) throw new Error(label + ': destination');
+      if(m.s !== m.cntBefore && order === undefined) throw new Error(label + ': slot != counter before atomicAdd');
+      const kk = key4(m.d, m.l, sp.r, m.s); if(seen.has(kk)) throw new Error(label + ': overwrite ' + kk); seen.add(kk); writes++;
+    });
+    if(sp.q && sp.q.type === 'cell' && !judge(sp, {cell: sp.ans})) throw new Error(label + ': judge');
+    if(sp.q && sp.q.type === 'val' && (!sp.q.opts.includes(sp.ans) || !judge(sp, {val: sp.ans}))) throw new Error(label + ': sig options');
+    if(sp.q && sp.q.type === 'val' && (new Set(sp.q.opts).size !== sp.q.opts.length)) throw new Error(label + ': sig options repeat');
+    if(sp.q && sp.q.type === 'count'){
+      const o = sp.q.opts;
+      if(new Set(o).size !== o.length || o.length < 2 || !o.includes(sp.ans) || !judge(sp, {count: sp.ans})) throw new Error(label + ': count options');
+      let want;
+      if(sp.q.what === 'wait'){   // independent: a block waits iff its source has not signalled, or (naive) its n is 0
+        want = 0; for(const kk in O.want){ const r = +kk.split(',')[2]; if(!st.sigDone[r] || (inp.naive && O.want[kk].length === 0)) want++; }
+      } else {                    // messages bound for rank d = sum of n over rank d's blocks
+        want = 0; for(const kk in O.want) if(+kk.split(',')[0] === sp.q.d) want += O.want[kk].length;
+      }
+      if(sp.ans !== want) throw new Error(label + ': count answer ' + sp.ans + ' != ' + want);
+    }
+    // per-run question policy: each experiment asks its own kind of question, without repeats
+    if(sp.q){
+      const ty = sp.q.type;
+      if((inp.naive || inp.hook) && ty === 'cell') throw new Error(label + ': cell question in naive/hook run');
+      if(inp.hook && ty !== 'count') throw new Error(label + ': hook run asks only the block count');
+      if(inp.dedup && (ty === 'val' || ty === 'poll' || (ty === 'count' && sp.q.what !== 'msgs'))) throw new Error(label + ': dedup run asks only message questions');
+      if(ty === 'val'){ const c = sp.q.n === 0 ? 'z' : 'p'; if(sigAsked[c]) throw new Error(label + ': repeated signal question'); sigAsked[c] = 1; }
+      if(ty === 'cell'){ const b = sp.ans.d + ',' + sp.ans.l + ',' + sp.ans.r; if(b === lastCell && sp.ans.s !== M - 1) throw new Error(label + ': same block asked twice in a row'); lastCell = b; }
+    }
+    // no leak: before a poll question the asked block's earlier poll result must not already equal the answer
+    if(sp.q && sp.q.type === 'poll' && !inp.naive && st.poll[sp.q.d][sp.q.l][sp.q.r] === sp.ans && sp.res.some(x => !x.wait && st.poll[x.d][x.l][x.r] !== x.n)) throw new Error(label + ': poll question already answered on screen');
+    if(sp.kind === 'poll') sp.res.forEach(x => {
+      if(!x.wait && !st.sigDone[x.r]) throw new Error(label + ': ready before signal');
+      if(!inp.naive && st.sigDone[x.r] && x.wait) throw new Error(label + ': waiting after signal');
+    });
+  });
+  if(writes !== stats(inp).msgs) throw new Error(label + ': message count');
+  return T;
+}
+
+function mulberry32(a){ return function(){ a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+function shuffle(a, rnd){ for(let i = a.length - 1; i > 0; i--){ const j = Math.floor(rnd() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; }
+
+function selfTest(){
+  const lines = [];
+  const rnd = mulberry32(20261111);
+  PRESETS.forEach(p => {
+    const inp = parseInput(p.src), T = check(inp, undefined, p.name), st = stats(inp);
+    const asks = T.states.filter(s => s.step && s.step.q).length;
+    // the same preset under 50 random atomicAdd interleavings: slots permute, token sets and signals do not change
+    for(let i = 0; i < 50; i++) check(inp, defaultOrder(inp).map(o => shuffle(o.slice(), rnd)), p.name + ' race#' + i);
+    lines.push(p.name + ': ' + (T.states.length - 1) + ' 步, 提问 ' + asks + ', 消息 ' + st.msgs + ', 按 rank 去重 ' + st.dedup);
+  });
+  let n = 0;
+  for(let t = 0; t < 2000; t++){
+    const R = 2 + Math.floor(rnd() * 5), L = 1 + Math.floor(rnd() * 3), M = 1 + Math.floor(rnd() * 6), E = R * L;
+    const k = 1 + Math.floor(rnd() * Math.min(4, E));
+    const segs = [];
+    for(let r = 0; r < R; r++){
+      const T = Math.floor(rnd() * (M + 1)), toks = [];
+      for(let i = 0; i < T; i++){ const es = shuffle(Array.from({length: E}, (_, e) => e), rnd).slice(0, k).map(e => rnd() < 0.1 ? '-' : String(e)); toks.push(es.join('.')); }
+      segs.push(toks.join(' '));
+    }
+    const mode = ['', ' naive', ' hook', ' dedup'][Math.floor(rnd() * 4)];
+    let inp; try{ inp = parseInput('R=' + R + ' L=' + L + ' M=' + M + mode + '; ' + segs.join('; ')); }catch(e){ if(/至少要有一个 token/.test(e.message)) continue; throw e; }
+    check(inp, undefined, 'random#' + t);
+    check(inp, defaultOrder(inp).map(o => shuffle(o.slice(), rnd)), 'random-race#' + t);
+    n++;
+  }
+  const bad = ['2.3', 'R=4 L=2; 1', 'R=2 L=2 M=2; 0.1', 'R=2 L=2 M=1; 0.1 2.3; 1', 'R=2 L=2 M=2; 0.0; 1.2', 'R=2 L=2 M=2; 0.9; 1.2',
+               'R=2 L=2 M=2; 0.1; 2', 'R=2 L=2 M=2 naive hook; 0; 1', 'R=2 L=2 M=2 hook dedup; 0; 1', 'R=2 L=2 M=2 foo; 0; 1', 'R=2 L=2 M=2; 0.x; 1.2'];
+  for(const b of bad){ let threw = false; try{ parseInput(b); }catch(e){ threw = true; } if(!threw) throw new Error('parser accepted ' + b); }
+  // schedule numbers quoted in prose: 18 steps; step 15 = mid poll (16 waiting, naive 19); hook: step 18 final poll, 0 waiting
+  const tr = i => trace(parseInput(PRESETS[i].src)).states, stepAt = (S, n) => S[n - 1].step;
+  const S0 = tr(0), S1 = tr(1), S2 = tr(2), S4 = tr(4);
+  // questions quoted in prose: default mid poll 16 of {0,16,19,32}; 实验一 step 1: 17 of {9,14,17,24}; 实验二 mid 19; 实验四 hook poll 0
+  const qa = (S, n) => JSON.stringify([stepAt(S, n).q && stepAt(S, n).q.opts, stepAt(S, n).ans]);
+  if(qa(S0, 15) !== '[[0,16,19,32],16]' || qa(S1, 1) !== '[[9,14,17,24],17]' || qa(S2, 15) !== '[[0,16,19,32],19]' || qa(S4, 18) !== '[[0,16,19,32],0]') throw new Error('count questions');
+  if(S0.length - 1 !== 18 || stepAt(S0, 15).kind !== 'poll' || stepAt(S0, 15).waiting !== 16 || stepAt(S0, 18).waiting !== 0) throw new Error('schedule: default');
+  if(stepAt(S2, 15).waiting !== 19 || stepAt(S2, 18).waiting !== 3) throw new Error('schedule: naive');
+  if(S4.length - 1 !== 18 || stepAt(S4, 17).kind !== 'ret' || stepAt(S4, 18).kind !== 'poll' || stepAt(S4, 18).waiting !== 0) throw new Error('schedule: hook');
+  const lb = llLayoutBytes(128, 7168, 256);
+  if(msgBytesKernel(7168, true) !== 7408 || msgBytesKernel(7168, false) !== 14352 || lb.dMsg !== 14352 || lb.dispatchRecv !== 470286336) throw new Error('byte formula');
+  lines.push('SELFTEST PASS: ' + PRESETS.length + ' presets (each also under 50 random atomicAdd orders) + ' + n + ' random inputs (each in two orders) agree with the top-k oracle');
+  return lines;
+}
+if(typeof window === 'undefined' && typeof module !== 'undefined'){
+  for(const l of selfTest()) console.log(l);
+}
+</script>
+<script>
+const $=s=>document.querySelector(s);
+const TEXCOL={'#000001':'var(--blue)','#000002':'var(--yellow)','#000003':'var(--teal)','#000004':'var(--red)'};
+function renderTex(){
+  document.querySelectorAll('.tex').forEach(el=>{
+    const tex=el.dataset.src||el.textContent; el.dataset.src=tex;
+    if(window.katex){ try{ katex.render(tex,el,{output:'mathml',colorIsTextColor:true,displayMode:el.classList.contains('display'),throwOnError:false});
+      el.querySelectorAll('[mathcolor]').forEach(n=>{const c=TEXCOL[n.getAttribute('mathcolor').toLowerCase()]; if(c){n.removeAttribute('mathcolor'); n.style.color=c;}}); return; }catch(e){} }
+    el.textContent=tex;
+  });
+}
+$('#openAll').addEventListener('click',()=>document.querySelectorAll('details.more').forEach(d=>d.open=true));
+$('#closeAll').addEventListener('click',()=>document.querySelectorAll('details.more').forEach(d=>d.open=false));
+
+let T,k=0,score={ok:0,n:0},flash=null,seen=new Set();   // seen: steps whose question was answered or revealed
+const presetBox=$('#presets'), choiceBox=$('#choices');
+PRESETS.forEach((p,j)=>{const b=document.createElement('button');b.className='chip';b.type='button';b.textContent=p.name;b.dataset.p=j;b.addEventListener('click',()=>load(p.src));presetBox.append(b)});
+document.querySelectorAll('[data-load]').forEach(b=>b.addEventListener('click',()=>{load(PRESETS[+b.dataset.load].src);$('#lab').scrollIntoView({behavior:'smooth',block:'start'})}));
+$('#custom').addEventListener('submit',e=>{e.preventDefault();load($('#customInput').value)});
+
+function load(src){
+  let inp; try{ inp=parseInput(src); }catch(err){ const e=$('#err'); e.textContent=err.message; e.hidden=false; return; }
+  $('#err').hidden=true; $('#customInput').value=src; T=trace(inp); k=0; score={ok:0,n:0}; flash=null; seen=new Set();
+  presetBox.querySelectorAll('.chip').forEach(b=>b.setAttribute('aria-pressed',String(PRESETS[+b.dataset.p].src===src)));
+  render();
+}
+const last=()=>T.states.length-1;
+const curStep=()=>T.states[k].step;
+const predicting=()=>$('#predict').checked&&k<last()&&!!curStep()&&!!curStep().q;
+const esc=t=>String(t).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+const sgn=v=>v<0?'−'+(-v):String(v);
+const KIND={tok:'发 token',sig:'发计数信号',poll:'轮询快照',ret:'发送 kernel 返回'};
+
+function intro(sp){
+  const I=T.inp;
+  if(!sp) return '序列结束。';
+  if(sp.kind==='tok'){ const es=I.tokens[sp.r][sp.t].map(e=>e<0?'−':e).join(', ');
+    if(sp.q&&sp.q.type==='count') return `发送开始之前：所有 rank 的全部 token 里，发往 rank ${sp.q.d} 的消息一共几条？（第 1 步发的是 rank <span class="k-blue">${sp.r}</span> 的 token ${sp.t}，top-${I.k} = [${es}]）`;
+    return `rank <span class="k-blue">${sp.r}</span> 的 token ${sp.t}，top-${I.k} = [${es}]`+(sp.q?`。发往专家 <b style="text-decoration:underline">${sp.q.e}</b> 的那条消息落在哪个 rank 的哪一格？`:'。'); }
+  if(sp.kind==='sig') return `rank <span class="k-blue">${sp.r}</span> 发完 token，对 ${I.E} 个专家各发一个信号。`+(sp.q?`写给专家 <b style="text-decoration:underline">${sp.q.e}</b>（rank ${sp.q.d} · ℓ=<span class="k-teal">${sp.q.l}</span>）的 v 是多少？（n 由计数 warp 从 top-k 数出，不读槽位计数器）`:'');
+  if(sp.kind==='poll'){ const head=`${sp.final?'最后':'中途'}一次轮询：每块读一次信号。`;
+    if(!sp.q) return head;
+    if(sp.q.type==='count') return head+`这一次，${I.R}×${I.L}×${I.R} = ${I.R*I.L*I.R} 块里有几块还在等（读到 v = 0）？`;
+    return head+`rank ${sp.q.d} 的块 (ℓ=<span class="k-teal">${sp.q.l}</span>, 源 <span class="k-blue">${sp.q.r}</span>) 此刻？`; }
+  if(sp.kind==='ret') return '发送阶段结束，kernel 返回；SM 去算另一个 micro-batch，接收要等 hook。';
+  return '';
+}
+function describe(sp){
+  const I=T.inp;
+  if(!sp) return [];
+  if(sp.kind==='tok') return sp.msgs.map(m=>`e${m.e} → rank ${m.d}, ℓ=${m.l}; s = cnt${sp.r}[${m.e}] = ${m.s}; off = (${m.l}·${I.R}+${sp.r})·${I.M}+${m.s} = ${m.off}`+(m.local?'（本 rank）':''));
+  if(sp.kind==='sig') return [`rank ${sp.r} 的信号 v = −n−1`.replace('−n−1',I.naive?'n':'−n−1')+'：'+sp.vals.map(x=>`e${x.e}:${sgn(x.v)}`).join(' ')];
+  if(sp.kind==='poll') return [`${sp.res.length-sp.waiting} 块就绪，${sp.waiting} 块 v = 0 还在等`+(sp.final&&sp.waiting&&I.naive?'（信号都已发出，它们会一直等下去）':'')];
+  if(sp.kind==='ret') return ['发送 kernel 已返回，接收阶段尚未启动'];
+  return [];
+}
+function answerText(sp){
+  if(sp.q.type==='cell') return `rank ${sp.ans.d} · ℓ=${sp.ans.l} · 源 ${sp.ans.r} · 槽 ${sp.ans.s}`;
+  if(sp.q.type==='val') return 'v = '+sgn(sp.ans);
+  if(sp.q.type==='count') return sp.q.what==='msgs'?`${sp.ans} 条`:`${sp.ans} 块在等`;
+  return sp.ans==='wait'?'还在等（v = 0）':`就绪，n = ${sp.ans}`;
+}
+
+function render(){
+  const I=T.inp, s=T.states[k], sp=s.step, prev=k>0?T.states[k-1].step:null, pred=predicting();
+  $('#lab').classList.toggle('predicting',pred);
+  // cells / signals touched by the step just taken
+  const hit=new Set(), sigHit=new Set();
+  if(prev&&prev.kind==='tok') prev.msgs.forEach(m=>hit.add(key4(m.d,m.l,prev.r,m.s)));
+  if(prev&&prev.kind==='sig') prev.vals.forEach(x=>sigHit.add(x.d+','+x.l+','+prev.r));
+  // senders
+  const sv=$('#senders'); sv.innerHTML='';
+  for(let r=0;r<I.R;r++){
+    const c=document.createElement('div'); c.className='scard'; c.dataset.snd=r;
+    let h=`<div class="ttl">rank ${r}${s.sigDone[r]?'<span class="sent">信号已发</span>':''}</div>`;
+    I.tokens[r].forEach((es,t)=>{
+      const isCur=sp&&sp.kind==='tok'&&sp.r===r&&sp.t===t, done=s.done[r+','+t];
+      h+=`<div><span class="tok${done?' done':''}${isCur?' cur':''}" data-tok="${r},${t}">t${t}: `+es.map((e,j)=>`<span class="ex${isCur&&sp.q&&sp.q.j===j?' q':''}">${e<0?'−':e}</span>`).join(' ')+'</span></div>';
+    });
+    if(!I.tokens[r].length) h+='<div class="tok done">（无 token）</div>';
+    h+=`<div class="cnt" style="grid-template-columns:repeat(${Math.min(I.E,8)},22px)">`;
+    const qe=(prev&&prev.kind==='tok'&&prev.r===r)?new Set(prev.msgs.map(m=>m.e)):new Set();
+    // during a signal question the asking rank's counters are covered: n must be counted from top-k, as the counting warp does
+    const hideCnt=pred&&sp.kind==='sig'&&sp.r===r;
+    for(let e=0;e<I.E;e++) h+=`<span class="${qe.has(e)?'q':''}"><i>e${e}</i>`+(hideCnt?'<b class="hid">?</b>':`<b>${s.cnt[r][e]}</b>`)+'</span>';
+    h+='</div>'; c.innerHTML=h; sv.append(c);
+  }
+  // receivers
+  const rv=$('#receivers'); rv.innerHTML='';
+  const askBlk=(!pred&&prev&&prev.q&&prev.q.type==='poll')?prev.q:null;
+  for(let d=0;d<I.R;d++){
+    const c=document.createElement('div'); c.className='rcard';
+    c.innerHTML=`<div class="ttl">rank ${d} 接收区</div>`;
+    for(let l=0;l<I.L;l++){
+      const lh=document.createElement('div'); lh.className='lhead'; lh.textContent=(pred&&sp.q.type==='cell')?`ℓ=${l}`:`ℓ=${l} · 专家 ${d*I.L+l}`; c.append(lh);
+      for(let r=0;r<I.R;r++){
+        const row=document.createElement('div'); row.className='brow'+(askBlk&&askBlk.d===d&&askBlk.l===l&&askBlk.r===r?' ask':'');
+        const src=document.createElement('span'); src.className='src'; src.textContent='← r'+r; row.append(src);
+        const v=s.sig[d][l][r], sg=document.createElement('span');
+        const sigAsk=pred&&sp.q.type==='val'&&sp.q.d===d&&sp.q.l===l&&sp.r===r;
+        // block-count question: the signal cells are covered; who has signalled is on the sender cards
+        const sigHide=pred&&sp.q.type==='count'&&sp.q.what==='wait';
+        sg.className='sig'+(v!==0&&!sigHide?' set':'')+(sigHit.has(d+','+l+','+r)&&!sigHide?' hit':'')+(sigAsk?' ask':''); sg.dataset.sig=d+','+l+','+r; sg.textContent=sigHide?'?':sgn(v); row.append(sg);
+        for(let sl=0;sl<I.M;sl++){
+          const b=document.createElement('button'); b.type='button'; b.className='slot'; const kk=key4(d,l,r,sl);
+          b.dataset.k=kk; b.setAttribute('aria-label',`rank ${d} ℓ ${l} 源 ${r} 槽 ${sl}`);
+          const t=s.cells[kk]; if(t!==undefined){ b.textContent='t'+t; b.classList.add('full'); }
+          if(hit.has(kk)) b.classList.add('hit');
+          if(flash&&flash.g.cell){ const g=flash.g.cell; if(key4(g.d,g.l,g.r,g.s)===kk) b.classList.add(flash.ok?'good':'bad'); if(!flash.ok&&key4(flash.ans.d,flash.ans.l,flash.ans.r,flash.ans.s)===kk) b.classList.add('good'); }
+          if(pred&&sp.q.type==='cell'){ b.classList.add('live'); b.tabIndex=0; b.addEventListener('click',()=>guess({cell:{d,l,r,s:sl}})); } else b.tabIndex=-1;
+          row.append(b);
+        }
+        const st=document.createElement('span'); const p=(pred&&sp.kind==='poll')?undefined:s.poll[d][l][r];
+        st.className='bst'+(p===undefined?'':p==='wait'?' wait':' ok'); st.textContent=p===undefined?'':p==='wait'?'等待':'n='+p;
+        row.append(st); c.append(row);
+      }
+    }
+    rv.append(c);
+  }
+  // choices
+  choiceBox.innerHTML=''; choiceBox.classList.remove('vals');
+  const mk=(label,g,isAns)=>{ const b=document.createElement('button'); b.type='button'; b.className='choice'; b.textContent=label; b.tabIndex=pred?0:-1;
+    if(!pred&&flash&&!flash.g.cell){ if(JSON.stringify(flash.g)===JSON.stringify(g)) b.classList.add(flash.ok?'good':'bad'); if(!flash.ok&&isAns) b.classList.add('good'); }
+    b.addEventListener('click',()=>guess(g)); choiceBox.append(b); };
+  const qs=pred?sp:(flash?flash.sp:null);
+  if(qs&&qs.q.type==='val'){ choiceBox.classList.add('vals'); qs.q.opts.forEach(v=>mk('v = '+sgn(v),{val:v},flash&&v===flash.sp.ans)); }
+  if(qs&&qs.q.type==='count'){ choiceBox.classList.add('vals'); qs.q.opts.forEach(v=>mk(qs.q.what==='msgs'?`${v} 条`:`${v} 块`,{count:v},flash&&v===flash.sp.ans)); }
+  if(qs&&qs.q.type==='poll'){ mk('还在等（v = 0）',{poll:'wait'},flash&&flash.sp.ans==='wait'); for(let n=0;n<=I.M;n++) mk(`就绪，n = ${n}`,{poll:n},flash&&flash.sp.ans===n); }
+  $('#choicesTitle').textContent=pred?(sp.q.type==='cell'?'这条消息落在哪一格？':sp.q.type==='val'?'这个信号的值？':sp.q.type==='count'?(sp.q.what==='msgs'?'发往这个 rank 的消息数？':'几块还在等？'):'这一块此刻？'):(prev?'刚才那一步':'尚未开始');
+  $('#who').innerHTML=pred||!prev?(sp?`第 ${k+1} 步 · ${KIND[sp.kind]}：`+intro(sp):'序列结束。'):`第 ${k} 步 · ${KIND[prev.kind]}：`+intro(Object.assign({},prev,{q:null}));
+  if(!pred&&sp&&!sp.q&&$('#predict').checked) $('#who').innerHTML+=`<br><span style="color:var(--muted)">第 ${k+1} 步（${KIND[sp.kind]}）不提问。</span>`;
+  // calc
+  const calc=$('#calc');
+  calc.innerHTML=`<div class="row"><span class="lbl">槽位</span><span><span class="k-yellow">s</span> = cnt<sub class="k-blue">r</sub>[e]++，off = (<span class="k-teal">ℓ</span>·R + <span class="k-blue">r</span>)·M + <span class="k-yellow">s</span></span></div>`+
+    `<div class="row"><span class="lbl">信号</span><span><span class="k-red">v</span> = ${I.naive?'n（实验二）':'−n−1'}；v = 0 时等待</span></div>`+
+    (prev?describe(prev).map((x,i)=>`<div class="row"><span class="lbl">${i?'':'第 '+k+' 步'}</span><span>${esc(x)}</span></div>`).join(''):'');
+  $('#bBack').disabled=k===0; $('#bNext').disabled=k>=last(); $('#bEnd').disabled=k>=last();
+  $('#bNext').textContent=pred?'跳过，直接看答案 →':'下一步 →';
+  const stt=$('#status'), where=`已执行 ${k}/${last()} 步`;
+  if(flash) stt.innerHTML=(flash.ok?'<span class="good">✓ 对了</span>':'<span class="bad">✗ 不对</span>')+' · 答案：'+esc(answerText(flash.sp))+' · '+where;
+  else if(k>=last()){ const st=stats(I); stt.textContent=`序列结束 · ${st.msgs} 条消息（按 rank 去重为 ${st.dedup}）· 用了 ${st.msgs}/${st.cap} 格`; }
+  else stt.textContent=where;
+  $('#score').textContent=score.n?`预测 ${score.ok}/${score.n}`:'';
+  requestAnimationFrame(drawWire);
+}
+function drawWire(){
+  const svg=$('#wire'); svg.innerHTML='';
+  if(!T||k===0) return;
+  const prev=T.states[k-1].step; if(!prev) return;
+  const box=$('#lab').getBoundingClientRect(), sb=$('#sScroll').getBoundingClientRect(), rb=$('#rScroll').getBoundingClientRect();
+  const clampX=(x,vb)=>Math.min(Math.max(x,vb.left),vb.right);
+  const pt=(el,vb,bottom)=>{const r=el.getBoundingClientRect();return {x:clampX(r.left+r.width/2,vb)-box.left,y:(bottom?r.bottom:r.top)-box.top}};
+  const link=(a,b)=>{ const my=(a.y+b.y)/2; return `<path d="M${a.x},${a.y} C${a.x},${my} ${b.x},${my} ${b.x},${b.y}"/><circle cx="${b.x}" cy="${b.y}" r="3"/>`; };
+  const paths=[];
+  if(prev.kind==='tok'){ const from=document.querySelector(`[data-tok="${prev.r},${prev.t}"]`); if(!from) return; const a=pt(from,sb,true);
+    prev.msgs.forEach(m=>{ const el=document.querySelector(`.slot[data-k="${key4(m.d,m.l,prev.r,m.s)}"]`); if(el) paths.push(link(a,pt(el,rb,false))); }); }
+  if(prev.kind==='sig'&&prev.focus){ const from=document.querySelector(`[data-snd="${prev.r}"]`), el=document.querySelector(`.sig[data-sig="${prev.focus.d},${prev.focus.l},${prev.r}"]`);
+    if(from&&el) paths.push(link(pt(from,sb,true),pt(el,rb,false))); }
+  svg.innerHTML=paths.join('');
+}
+function guess(g){
+  if(!predicting()) return;
+  const sp=curStep(), ok=judge(sp,g);
+  // a step scores once: re-answering after stepping back, or answering a revealed step, does not count
+  if(!seen.has(k)){ seen.add(k); score.n++; if(ok) score.ok++; }
+  flash={g,ok,sp,ans:sp.ans}; k++; render();
+}
+function step(d){ if(d>0&&k<last()&&curStep()&&curStep().q) seen.add(k); flash=null; k=Math.max(0,Math.min(last(),k+d)); render(); }
+$('#bNext').addEventListener('click',()=>step(1));
+$('#bBack').addEventListener('click',()=>step(-1));
+$('#bReset').addEventListener('click',()=>{k=0;flash=null;score={ok:0,n:0};seen=new Set();render()});
+$('#bEnd').addEventListener('click',()=>{for(let i=k;i<last();i++) if(T.states[i].step&&T.states[i].step.q) seen.add(i); flash=null;k=last();render()});
+$('#predict').addEventListener('change',()=>{flash=null;render()});
+document.addEventListener('keydown',e=>{ if(e.target.closest('input,textarea'))return; if(e.key==='ArrowRight')step(1); if(e.key==='ArrowLeft')step(-1); });
+window.addEventListener('resize',()=>requestAnimationFrame(drawWire));
+['#sScroll','#rScroll'].forEach(id=>$(id).addEventListener('scroll',()=>requestAnimationFrame(drawWire)));
+document.querySelectorAll('details').forEach(d=>d.addEventListener('toggle',()=>requestAnimationFrame(drawWire)));
+renderTex();
+load(PRESETS[0].src);
+</script>

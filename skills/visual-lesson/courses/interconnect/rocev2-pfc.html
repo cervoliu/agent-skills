@@ -1,0 +1,1075 @@
+<meta charset="utf-8">
+<title>RoCEv2 与 PFC</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Noto+Sans+SC:wght@400;500;700&family=Noto+Serif+SC:wght@600;900&display=swap">
+<style>
+/* Layout: one reading column (≤720px) interleaved with wide "stage" widgets (≤1080px); sticky top bar */
+/* Semantic colors (keep consistent between formulas and widget): blue = coordinates / environment,
+   yellow = strides / current focus, red = stack / continuation, teal = closures / secondary, green = correct, red = wrong */
+:root{
+  --bg:#f3f5f6; --panel:#ffffff; --stage:#e9eef1; --ink:#1a1e23; --muted:#5a6570; --line:#d3dae0;
+  --blue:#1b7aa0; --yellow:#a07400; --teal:#0d7c66; --red:#c0392b; --green:#3b8226; --brown:#985a1c;
+  --f-body:"Noto Sans SC", -apple-system, "PingFang SC", system-ui, sans-serif;
+  --f-head:"Noto Serif SC", "Songti SC", serif;
+  --f-mono:"JetBrains Mono", ui-monospace, Menlo, monospace;
+}
+@media (prefers-color-scheme: dark){ :root:not([data-theme="light"]){
+  --bg:#101317; --panel:#171b21; --stage:#0b0e11; --ink:#e7e5e0; --muted:#97a1ab; --line:#29303a;
+  --blue:#58c4dd; --yellow:#f0d25a; --teal:#5cd0b3; --red:#fc6255; --green:#83c167; --brown:#d1955b; color-scheme:dark } }
+:root[data-theme="dark"]{
+  --bg:#101317; --panel:#171b21; --stage:#0b0e11; --ink:#e7e5e0; --muted:#97a1ab; --line:#29303a;
+  --blue:#58c4dd; --yellow:#f0d25a; --teal:#5cd0b3; --red:#fc6255; --green:#83c167; --brown:#d1955b; color-scheme:dark }
+
+body{background:var(--bg);color:var(--ink);font-family:var(--f-body);font-size:16px;line-height:1.75;
+  padding-left:max(16px, env(safe-area-inset-left, 0px));padding-right:max(16px, env(safe-area-inset-right, 0px))}
+body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top, 0px);z-index:10;background:var(--bg)}
+.top{position:sticky;top:env(safe-area-inset-top, 0px);z-index:5;background:var(--bg);border-bottom:1px solid var(--line);
+  display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;justify-content:space-between;padding-block:10px;max-width:1080px;margin:0 auto}
+.crumb{font-size:13px;color:var(--muted);letter-spacing:.04em}
+.crumb b{color:var(--ink);font-weight:500}
+main{max-width:1080px;margin:0 auto;padding-block:8px 80px}
+.col{max-width:720px;margin:0 auto}
+.kicker{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--blue);margin:40px 0 4px}
+h1{font-family:var(--f-head);font-weight:900;font-size:clamp(30px,5vw,44px);line-height:1.2;margin:0 0 12px;text-wrap:balance}
+h2{font-family:var(--f-head);font-weight:600;font-size:22px;margin:48px 0 8px;text-wrap:balance}
+h3{font-size:12px;font-weight:500;letter-spacing:.1em;color:var(--muted);margin:0 0 8px}
+p{margin:10px 0}
+.lede{font-size:18px;color:var(--muted)}
+code,.mono{font-family:var(--f-mono);font-size:.9em}
+.tex.display{display:block;overflow-x:auto;padding:6px 0;margin:6px 0;font-size:1.12em}
+math{font-family:"STIX Two Math","Cambria Math","Latin Modern Math",math}
+.k-blue{color:var(--blue)} .k-yellow{color:var(--yellow)} .k-teal{color:var(--teal)} .k-red{color:var(--red)}
+.takeaway{border-top:2px solid var(--ink);border-bottom:1px solid var(--line);padding:10px 0;margin:24px 0;font-weight:500}
+pre.code{font-family:var(--f-mono);font-size:13px;line-height:1.6;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 12px;overflow-x:auto}
+ul.plain{padding-left:1.2em;margin:8px 0} ul.plain li{margin:4px 0}
+.loadrow{margin:12px 0 4px}
+
+/* content tree: expandable nodes sit right under the paragraph they deepen; nesting draws the tree */
+details.more{margin:10px 0;border-left:1px solid var(--line);padding-left:14px}
+details.more>summary{cursor:pointer;list-style:none;color:var(--blue);font-weight:500;font-size:15px;padding:2px 0;display:flex;gap:8px;align-items:baseline}
+details.more>summary::-webkit-details-marker{display:none}
+details.more>summary::before{content:"+";font-family:var(--f-mono);color:var(--muted);width:1ch;flex:none}
+details.more[open]>summary::before{content:"−"}
+details.more>summary:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+details.more>.body{padding:2px 0 6px}
+details.more>.body>p:first-child{margin-top:4px}
+details.more details.more>summary{font-size:14.5px}
+.treebtns{display:flex;gap:6px}
+
+/* stage widget (stepper) */
+.stage{background:var(--stage);border:1px solid var(--line);border-radius:14px;padding:18px;margin:24px 0;position:relative}
+.stage-head{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:14px}
+.chip{font:inherit;font-size:13px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:4px 10px;cursor:pointer}
+.chip[aria-pressed="true"]{border-color:var(--blue);color:var(--blue)}
+.chip:focus-visible,.btn:focus-visible,.choice:focus-visible,input:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+#custom{display:flex;gap:6px;flex:1 1 260px;min-width:0}
+#custom input{flex:1;min-width:0;font-family:var(--f-mono);font-size:13px;padding:4px 8px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--ink)}
+.err{color:var(--red);font-size:13px;margin:0 0 10px}
+.pane{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px;min-width:0}
+.lab{display:grid;grid-template-columns:minmax(0,1fr) 260px;gap:14px;align-items:start}
+@media (max-width:760px){.lab{grid-template-columns:minmax(0,1fr)}}
+.choices{display:grid;gap:6px}
+.choice{font:inherit;text-align:left;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:6px 10px;cursor:default}
+.predicting .choice{cursor:pointer}
+.predicting .choice:hover{border-color:var(--yellow)}
+.choice.fired{border-color:var(--ink);box-shadow:0 0 0 1px var(--ink)}
+.choice.good{border-color:var(--green);box-shadow:0 0 0 2px var(--green)}
+.choice.bad{border-color:var(--red);box-shadow:0 0 0 2px var(--red)}
+.controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:16px}
+.btn{font:inherit;font-size:14px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:5px 12px;cursor:pointer}
+.btn.primary{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.btn:disabled{opacity:.4;cursor:default}
+.toggle{display:flex;gap:6px;align-items:center;font-size:14px;margin-left:4px}
+.status{flex:1 1 220px;font-size:14px;color:var(--muted);min-width:0}
+.status .good{color:var(--green)} .status .bad{color:var(--red)}
+.score{font-family:var(--f-mono);font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
+.prereq{font-size:13px;color:var(--muted);margin:-2px 0 0}
+.prereq:empty{display:none}
+.prereq a,.dag a{color:var(--blue)}
+.dag{margin-top:56px;border-top:1px solid var(--line);padding-top:14px;display:grid;gap:6px;font-size:13px;color:var(--muted)}
+.dag .row{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline}
+.dag .lbl{min-width:3.5em}
+.dag .none{opacity:.7}
+@media (prefers-reduced-motion: reduce){*{animation:none!important;transition:none!important}}
+
+/* ---- rocev2-pfc: topology, ingress counters, time series ----
+   lesson colors: blue (#000001) = ingress counter q / queued data, yellow (#000002) = XOFF, teal (#000003) = XON / resume,
+   red (#000004) = headroom (data still on the wire after PAUSE was sent) and drops; PAUSE is drawn in the XOFF yellow (crossing XOFF sends it); ink = current focus.
+   flows are told apart by letter and mark: A ink, B muted, C (the victim) brown. */
+.syntax{font-size:12px;color:var(--muted);margin:-4px 0 10px;font-family:var(--f-mono)}
+.nextop{font-family:var(--f-mono);font-size:13px;margin:0 0 10px;padding:6px 8px;border:1px dashed var(--muted);border-radius:8px;overflow-wrap:anywhere}
+.predicting .choice:hover{border-color:var(--ink)}
+.choice{font-size:14px;line-height:1.5}
+.topo svg,.ts svg{width:100%;display:block;height:auto}
+.topo{overflow-x:auto}
+.topo svg{min-width:340px;max-width:560px;margin:0 auto}
+.topo text{font-family:var(--f-mono);fill:var(--ink)}
+.topo .lk{stroke:var(--line);stroke-width:3}
+.topo .lk.on{stroke:var(--yellow);stroke-width:5}
+.topo .lk.hot{stroke:var(--muted)}
+.topo .pz{fill:var(--yellow);font-size:15px;font-weight:600}
+.topo .host{fill:var(--panel);stroke:var(--muted);stroke-width:1.5}
+.topo .sw{fill:var(--panel);stroke:var(--ink);stroke-width:1.5}
+.topo .nm{font-size:13px;font-weight:600}
+.topo .sm{font-size:10px;fill:var(--muted)}
+.topo .pk-A{fill:var(--ink)} .topo .pk-B{fill:var(--panel);stroke:var(--muted);stroke-width:1.5} .topo .pk-C{fill:var(--brown)}
+.topo .cf-on{fill:var(--yellow)} .topo .cf-off{fill:var(--teal)}
+.topo .bar-bg{fill:var(--panel);stroke:var(--line)}
+.topo .bar-q{fill:color-mix(in oklab,var(--blue) 70%,var(--panel))}
+.topo .bar-hr{fill:color-mix(in oklab,var(--red) 16%,var(--panel))}
+.topo .l-off{stroke:var(--yellow);stroke-width:2} .topo .l-on{stroke:var(--teal);stroke-width:2} .topo .l-cap{stroke:var(--red);stroke-width:1.5;stroke-dasharray:3 2}
+.topo .qn{font-size:11px;fill:var(--blue);font-weight:600}
+.legend{display:flex;flex-wrap:wrap;gap:4px 12px;font-size:12px;color:var(--muted);margin-top:6px}
+.legend i{display:inline-block;width:11px;height:11px;border-radius:6px;margin-right:4px;vertical-align:-1px;border:1.5px solid transparent}
+.lg-A{background:var(--ink)} .lg-B{background:var(--panel);border-color:var(--muted)!important} .lg-C{background:var(--brown)}
+.lg-p{background:var(--yellow);border-radius:2px!important} .lg-r{background:var(--teal);border-radius:2px!important}
+.lg-x{background:var(--yellow);height:3px!important;border-radius:0!important;vertical-align:3px!important} .lg-n{background:var(--teal);height:3px!important;border-radius:0!important;vertical-align:3px!important}
+.sub{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:14px;margin-top:14px}
+@media (max-width:760px){.sub{grid-template-columns:minmax(0,1fr)}}
+.ts .row{display:grid;grid-template-columns:7.2em minmax(0,1fr);gap:6px;align-items:center;margin:2px 0}
+.ts .rl{font-size:11.5px;color:var(--muted);font-family:var(--f-mono);line-height:1.3}
+.ts .q{fill:none;stroke:var(--blue);stroke-width:1.6}
+.ts .xoff{stroke:var(--yellow);stroke-width:1;stroke-dasharray:4 3} .ts .xon{stroke:var(--teal);stroke-width:1;stroke-dasharray:4 3}
+.ts .pz{fill:color-mix(in oklab,var(--yellow) 18%,transparent)} .ts .now{stroke:var(--ink);stroke-width:1}
+.ts .dx{stroke:var(--red);stroke-width:1.5}
+.ts .ax{stroke:var(--line)}
+table.fl{border-collapse:collapse;font-size:13px;width:100%}
+table.fl th,table.fl td{border-bottom:1px solid var(--line);padding:3px 6px;text-align:left}
+table.fl td.n{font-family:var(--f-mono);font-variant-numeric:tabular-nums;text-align:right}
+table.fl tr.victim td:first-child{color:var(--brown);font-weight:600}
+.log{list-style:none;margin:8px 0 0;padding:0;font-family:var(--f-mono);font-size:12px;line-height:1.55}
+.log li{display:grid;grid-template-columns:3.4em minmax(0,1fr);gap:6px;border-bottom:1px dotted var(--line);padding:1px 0}
+.log .tk{color:var(--muted)} .log .on{color:var(--yellow)} .log .off{color:var(--teal)} .log .drop{color:var(--red);font-weight:600} .log .rc{color:var(--muted)}
+.ctrs{font-family:var(--f-mono);font-size:12px;color:var(--muted);margin-top:8px;font-variant-numeric:tabular-nums}
+.ctrs b{color:var(--ink);font-weight:600}
+table.cmp{border-collapse:collapse;font-size:14px;margin:8px 0;min-width:420px}
+table.cmp th,table.cmp td{border-bottom:1px solid var(--line);padding:4px 10px;text-align:left}
+table.cmp td.n{font-family:var(--f-mono);font-variant-numeric:tabular-nums;text-align:right}
+.tscroll{overflow-x:auto}
+</style>
+
+<div class="top">
+  <div class="crumb">高性能网络与互联课程 · <b>RoCEv2 与 PFC</b></div>
+  <div class="treebtns"><button class="chip" id="openAll">全部展开</button><button class="chip" id="closeAll">全部收起</button></div>
+</div>
+
+<main>
+<div class="col">
+  <p class="kicker">RoCEv2 · PFC</p>
+  <h1>以太网满了就丢包，PFC 让它改成喊停</h1>
+  <p class="lede">RoCEv2 把 InfiniBand 的传输层装进 UDP 包，跑在普通以太网上。可 RC（Reliable Connection，可靠连接）的重传方式经不起丢包，于是交换机要在缓冲快满时让上游先停下来。这个“喊停”的规矩，就是 PFC：它按端口和优先级把链路整段停住，停住的不只是造成拥塞的流。</p>
+  <p class="prereq"><!--PREREQ-->前置：<a href="https://claude.ai/artifact/9zxFwVtWVnEo3hXZ9nY4zi">InfiniBand 链路层：基于信用的流控</a> <span aria-hidden="true">·</span> <a href="https://claude.ai/artifact/Ghz88wguH8PgqmpW68u4em">可靠连接：PSN 与 Go-back-N 重传</a><!--/PREREQ--></p>
+
+  <h2>问题：RC 经不起以太网的尾丢弃</h2>
+  <p>一个最普通的 RDMA（远程直接内存访问）操作，用 verbs（RDMA 的编程接口）写出来是：</p>
+<pre class="code">// 在一个 QP（队列对，RC 连接的一端）上做 RDMA WRITE：把本地 1 MB 写到对端
+// path MTU（路径上每个包的最大载荷）= 4096 字节
+wr.opcode = IBV_WR_RDMA_WRITE;
+sge.length = 1 &lt;&lt; 20;          // sge：本地缓冲的地址和长度；网卡把它切成 256 个包，PSN 连续
+ibv_post_send(qp, &amp;wr, &amp;bad);</pre>
+  <p>“可靠连接：PSN 与 Go-back-N 重传”讲过，RC 给每个包编一个序号 PSN（Packet Sequence Number），响应端只记一个期望值 ePSN（下一个应到的 PSN）。第 10 个包在路上丢了，之后到达的第 11、12……个包都被响应端丢弃；请求端收到 NAK（否定确认）时，已经在第 10 个之后多发了大约一个往返时间（RTT）的包，这些全部作废，再从第 10 个包开始重发。丢一个包的代价不是一个包，而是一个 RTT 的在途量。</p>
+  <p>普通以太网交换机偏偏是靠丢包来处理拥塞的：出口队列满了，新来的包直接扔掉（tail drop，尾丢弃）。TCP 能和这种网络相处，因为它把丢包当成拥塞信号，降低发送速率，还能用 SACK（选择性确认）只补发丢掉的那几个段。RC 的网卡实现两样都没有：没有基于丢包的拥塞窗口，重传又是 go-back-N。</p>
+  <p>数据中心里最常见的拥塞形态又恰好最容易丢包：<b>incast</b>，多个发送端同时以线速发往同一个接收端。两条 100 Gb/s 的流挤进一个 100 Gb/s 的出口，出口队列每微秒多积压 100 kbit，也就是 12.5 KB；而交换机的共享缓冲总共只有几 MB 到几十 MB，还要分给所有端口。</p>
+  <details class="more"><summary>为什么 RC 不干脆改用选择性重传</summary><div class="body">
+    <p>go-back-N 让响应端不需要重排缓冲：数据按 PSN 直接 DMA 到最终地址，乱序的包整个丢掉即可，网卡里只存一个 ePSN。选择性重传要求响应端记住哪些 PSN 已经收到、按偏移放置乱序数据，硬件状态随窗口变大。部分较新的网卡支持某种形式的选择性重传，但 RoCE 部署的主流做法仍然是让网络本身不丢包。</p>
+  </div></details>
+
+  <h2>出处：从 InfiniBand 链路层到 RoCEv2</h2>
+  <p>InfiniBand 从来不需要考虑这个问题。“InfiniBand 链路层：基于信用的流控”里，接收端先通告自己有多少空缓冲，发送端只在有信用时发包，缓冲不可能溢出。RC 的 go-back-N 是在一张链路层不丢包的网上设计的。</p>
+  <p>RoCE（RDMA over Converged Ethernet）想把同一套传输层搬到以太网上。IBTA（InfiniBand 行业协会）先在 2010 年发布了 RoCE 规范（IB 规范附录 A16，后来称 RoCEv1），把 IB 传输头直接放进以太网帧，用专门的 EtherType（以太网头里标识上层协议的字段），只能在一个二层广播域里通信。2014 年的 RoCEv2（附录 A17）改成封装进 UDP/IP，从此可以被三层路由，也能用上数据中心现成的 ECMP（等价多路径：交换机按包头哈希，把不同的流分到多条等价路径上）：</p>
+  <div class="tex display">\underbrace{\text{Eth}}_{14}\;\big|\;\underbrace{\text{IPv4}}_{20}\;\big|\;\underbrace{\text{UDP}}_{8,\ \text{dport}=4791}\;\big|\;\underbrace{\text{BTH}}_{12}\;\big|\;\underbrace{\text{RETH}}_{16,\ \text{仅首包}}\;\big|\;\text{payload}\;\big|\;\underbrace{\text{ICRC}}_{4}\;\big|\;\underbrace{\text{FCS}}_{4}</div>
+  <p>BTH（Base Transport Header，基本传输头）里放的就是 RC 用的操作码、目的 QP 号和 24 位 PSN；RDMA WRITE 的第一个包还带 RETH（RDMA Extended Transport Header：远端虚拟地址、rkey（访问远端内存的钥匙）、长度）。交换机看到的只是一个普通的 UDP 包，目的端口 4791。末尾的 ICRC 是端到端的 CRC，只覆盖途中不变的字段；FCS 是以太网每一跳都重算的帧校验。</p>
+  <details class="more"><summary>封装字节账与线速效率</summary><div class="body">
+    <p>BTH 12 字节（操作码 1、标志 1、P_Key 2、FECN/BECN 与保留位加 24 位目的 QP 共 4、AckReq 与保留位加 24 位 PSN 共 4），RETH 16 字节（虚拟地址 8、rkey 4、长度 4），ICRC 4 字节。Linux 软件实现 rxe 的 <code>rxe_hdr.h</code> 里的结构体正是这些大小。以太网线上每帧还有前导码和帧间隔共 20 字节。path MTU 取 4096 时，一个 RDMA WRITE 中间包在线上占：</p>
+    <div class="tex display">20 + 14 + 20 + 8 + 12 + 4096 + 4 + 4 = 4178\ \text{B},\qquad \eta = \tfrac{4096}{4178} = 98.04\%</div>
+    <p>首包多一个 RETH，占 4194 B，效率 97.66%。加 VLAN 标签再多 4 字节，用 IPv6 则 IP 头是 40 字节。所以 RoCEv2 的封装开销只有 2% 左右，代价全在“不丢包”这个前提上。</p>
+    <details class="more"><summary>ICRC 为什么和 FCS 并存</summary><div class="body">
+      <p>FCS 是以太网逐跳校验，每经过一台路由器都会被重算。ICRC（Invariant CRC）只覆盖传输途中不该改变的字段，在两端网卡上计算和检查，用来发现中间设备把包内容弄坏了的情况。会被逐跳修改的字段（如 IP 的 TTL、校验和）在计算时按规范被屏蔽。</p>
+    </div></details>
+  </div></details>
+  <details class="more"><summary>UDP 源端口用来给 ECMP 提供熵</summary><div class="body">
+    <p>交换机做 ECMP（等价多路径）时，按五元组（源/目的 IP、源/目的端口、协议）哈希选一条路径。目的端口固定是 4791，两台主机之间的 IP 也固定，能变的只剩 UDP 源端口。Guo 等人（SIGCOMM 2016）描述的部署里，每个 QP 选一个源端口：同一个 QP 的包走同一条路径，不会乱序（乱序在 go-back-N 下等于丢包）；不同的 QP 散到不同路径上。</p>
+    <p>Linux 内核给出了一个统一的约定：<code>rdma_get_udp_sport()</code> 在上层没给 flow label 时用两端 QP 号算出一个 20 位 flow label，再把它折叠到 <code>0xC000</code> 起的 14 位端口范围里。</p>
+  </div></details>
+  <details class="more"><summary>RoCEv1 和 RoCEv2 的区别</summary><div class="body">
+    <p>RoCEv1 的帧里没有 IP 头，IB 的 GRH（全局路由头）直接跟在以太网头后面，路由器不认识它，所以只能在一个二层广播域里用。RoCEv2 用 IP 头取代 GRH 的作用，再用 UDP 头提供端口和哈希熵。两者的传输层（BTH 及之后）相同，verbs 编程接口也相同，区别在 GID 的类型和地址解析。</p>
+  </div></details>
+  <p>剩下的问题是让以太网像 IB 链路层一样不丢包。IEEE 的数据中心桥接（DCB）工作给出了 <b>PFC</b>（Priority-based Flow Control，基于优先级的流控，IEEE 802.1Qbb，后并入 802.1Q）。微软在数据中心大规模部署 RoCEv2 的经验（Guo 等，SIGCOMM 2016）是这一机制在实践中最完整的记录，本课的几条结论都能在其中找到对应。</p>
+
+  <h2>定义：每个入端口、每个优先级一个计数器，三条线</h2>
+  <p>以太网上的每个包都带一个 0–7 的<b>优先级</b>（由 VLAN 标签（以太网头里可选的 4 字节标签，含 3 位优先级）或 IP 头里的 DSCP（服务类别字段）映射而来），交换机按优先级分开排队。PFC 不跟踪流，只跟踪<b>交换机入端口上某个优先级的缓冲占用</b>。在共享缓冲的交换机里，这个“入口队列”只是一个计数器 <span class="tex">\color{#000001}{q}</span>：从这个端口、以这个优先级进来、还没离开交换机的数据量。计数器上画两条线，<span class="tex">\color{#000002}{X_{\text{off}}}</span>（下文简称 XOFF）和 <span class="tex">\color{#000003}{X_{\text{on}}}</span>（XON），规则只有两条：</p>
+  <div class="tex display">\color{#000001}{q} &gt; \color{#000002}{X_{\text{off}}} \;\Rightarrow\; \text{向上游发 PAUSE}(\text{优先级 } i),\qquad \color{#000001}{q} \le \color{#000003}{X_{\text{on}}} \;\Rightarrow\; \text{发时长为 0 的 PAUSE（恢复）}</div>
+  <p>这里 <span class="tex">i</span> 是这个计数器的优先级。PAUSE 帧里带一个暂停时长，时长为 0 表示立即恢复。上游设备收到 PAUSE 后，对<b>这条链路上这个优先级</b>的所有包停止发送，别的优先级照常。两条线之间留一段距离 <span class="tex">\color{#000002}{X_{\text{off}}} - \color{#000003}{X_{\text{on}}}</span> 是迟滞：否则计数器在 XOFF 附近上下抖一个包，就要来回发 PAUSE 和恢复。</p>
+  <p>第三条线是缓冲的上限 <span class="tex">\color{#000002}{X_{\text{off}}} + \color{#000004}{H}</span>。<span class="tex">\color{#000004}{H}</span> 叫 <b>headroom</b>：PAUSE 发出之后到上游真正停下之前，链路上和上游发送队列里还有数据在源源不断地进来，这段缓冲专门留给它们。headroom 留够了，入口队列就永远不会溢出，这一跳不会丢包。</p>
+  <details class="more"><summary>PFC 帧长什么样</summary><div class="body">
+    <p>PFC 帧是一种 MAC 控制帧：EtherType 0x8808，操作码 0x0101（普通 802.3x PAUSE 是 0x0001，只能把整条链路停住）。帧里有一个 class-enable 向量，每个优先级占一位，指明对哪几个优先级生效；后面跟 8 个 16 位的暂停时长，每个优先级一个。</p>
+    <p>时长的单位是 quanta，1 quanta = 512 bit 时间。在 100 Gb/s 上：</p>
+    <div class="tex display">1\ \text{quanta} = \frac{512\ \text{bit}}{100\ \text{Gb/s}} = 5.12\ \text{ns},\qquad 65535 \times 5.12\ \text{ns} \approx 335.5\ \mu\text{s}</div>
+    <p>所以“停住”在线上的表现是：发一个带非零时长的 PAUSE（实现通常会在拥塞未解除时重发，免得时长到期）；拥塞解除时发一个时长为 0 的 PAUSE，立即恢复。实验台把这一串帧简化成两个事件：PAUSE 生效、恢复生效。</p>
+  </div></details>
+  <details class="more"><summary>包的优先级从哪里来：VLAN PCP 还是 DSCP</summary><div class="body">
+    <p>802.1Qbb 原本按 VLAN 标签里 3 位的 PCP 字段分 8 个优先级。可 VLAN 标签只在二层有意义，跨三层路由后就没了。Guo 等人提出按 IP 头里的 DSCP 字段确定 PFC 优先级（PFC 帧本身的格式不变），这种做法后来被交换机和网卡厂商普遍支持。NVIDIA Cumulus Linux 的 RoCE 无损模式默认在交换机优先级 3 上开启 PFC 给 RoCE 用，并把 CNP（拥塞通知包）放在优先级 6。</p>
+  </div></details>
+  <p>和 IB 的信用流控对比，差别一目了然。信用是<b>先问后发</b>：发送端知道对面有多少空位，从来不会多发。PFC 是<b>先发后喊</b>：发送端一直发，接收端快满了才喊停，而喊停这句话要走一段路才能到。代价就是 headroom。</p>
+
+  <h2>机制：headroom 要多大，PAUSE 停住了谁</h2>
+  <p>先在实验台的模型里推一遍。时间按 tick 走，1 tick 是主机链路以线速发一个包的时间；链路单向时延 <span class="tex">d</span> tick，链路速率 <span class="tex">r</span> 包/tick。设第 <span class="tex">t</span> tick 末计数器第一次越过 XOFF：上一 tick 它还不超过 <span class="tex">\color{#000002}{X_{\text{off}}}</span>，这一 tick 最多进来 <span class="tex">r</span> 个包。PAUSE 在第 <span class="tex">t+d</span> tick 到达上游，上游最后一次发包在第 <span class="tex">t+d-1</span> tick，那个包第 <span class="tex">t+2d-1</span> tick 才到。中间还会进来第 <span class="tex">t-d+1</span> 到 <span class="tex">t+d-1</span> tick 发出的包：</p>
+  <div class="tex display">\color{#000001}{q}_{\max} \;\le\; \color{#000002}{X_{\text{off}}} + \underbrace{r}_{\text{越线那一 tick}} + \underbrace{(2d-1)\,r}_{\text{PAUSE 生效前仍在路上}} \;=\; \color{#000002}{X_{\text{off}}} + \color{#000004}{2dr}</div>
+  <p>headroom 正比于<b>往返时延乘速率</b>，与 XOFF 设多少无关：PAUSE 要走一个单程才能生效，生效前发出的最后一个包还要再走一个单程。实验台默认 <span class="tex">d = 2</span>、主机链路 <span class="tex">r = 1</span>，所以 <span class="tex">\color{#000004}{H} = 2 \cdot 2 \cdot 1 = 4</span>。</p>
+  <p>真实链路上还要加上帧不能被打断带来的项。IEEE 802.1Q 附录 N 的最坏时延模型把它写成：两倍线缆时延、两端网卡和交换机端口的接口电路（MAC/PHY）时延、收到 PAUSE 后让队列进入暂停状态所需的时间、两个最大帧、一个 PFC 帧；<span class="tex">R_{\text{link}}</span> 是链路速率（bit/s），<span class="tex">t_{\text{prop}}</span> 是单程线缆时延。</p>
+  <div class="tex display">\color{#000004}{H} \;\ge\; \big(2\,t_{\text{prop}} + t_{\text{接口}} + t_{\text{响应}}\big)\,R_{\text{link}} \;+\; 2\cdot\text{MaxFrame} \;+\; \text{PFC 帧}</div>
+  <details class="more"><summary>100 Gb/s、100 m 光纤的数值</summary><div class="body">
+    <p>光纤里信号大约 5 ns/m，100 m 单程 500 ns。传播项：</p>
+    <div class="tex display">2 \times 500\ \text{ns} \times 100\ \text{Gb/s} = 100\,000\ \text{bit} = 12\,500\ \text{B}</div>
+    <p>最大帧取 RoCEv2 首包（4096 B 载荷，IPv4，无 VLAN，不计前导码）4174 B，两个就是 8348 B，再加 64 B 的 PFC 帧，合计 20 912 B，约 20.4 KiB。这还没算接口和响应时延：这些是芯片内部的处理时间，IEEE 802.1 的讨论材料指出它们不能忽略，可能比链路时延还大，只能按具体设备取值。</p>
+    <p>这个数是<b>每个入端口、每个无损优先级</b>都要预留的。Guo 等人的交换机只有 9 MB 或 12 MB 共享缓冲，叶脊之间的线缆长达 300 m，他们因此只能开两个无损优先级，尽管交换机支持 8 个。</p>
+    <p>Linux 的 DCB 接口里，<code>struct ieee_pfc</code> 有一个 <code>delay</code> 字段，注释写的是“为链路往返传播时延预留的余量，单位 bit”，正是这一项。</p>
+  </div></details>
+  <p>第二件事是 PAUSE 停住了谁。PAUSE 帧里只有优先级，没有流。上游收到后，这条链路上这个优先级的<b>所有</b>包都停，不管它们去哪。一条去往空闲接收端的流，只要和拥塞流在某一跳共用了同一条链路、同一个优先级，就会被一起停住。它叫 <b>victim flow</b>（受害流）。而且上游被停住以后，自己的入口队列也开始涨，越过 XOFF 后再去停它的上游：拥塞沿着流的反方向一跳一跳地扩散，这叫 <b>congestion spreading</b>。</p>
+
+  <h2>实验台</h2>
+  <p>默认例子是一个两级的 incast：A 和 C 接在 S1 上，S1 用一条 2 倍速率的上行链路接到 S2（容得下 A、C 两条线速流，所以 S1→S2 本身从不拥塞）；B 直接接在 S2 上。A 和 B 都以线速发往 R，S2→R 只有 1 倍速率，R 只能收下一半。C 发往完全空闲的 D，和 A 在 S1→S2 上共用同一个优先级 3。所有链路单向 2 tick，<span class="tex">\color{#000002}{X_{\text{off}}} = 8</span>，<span class="tex">\color{#000003}{X_{\text{on}}} = 4</span>，<span class="tex">\color{#000004}{H} = 4</span>（实验台参数 hr）。S1→S2 是 2 倍速率，但 C 的包到了 S2 会立刻从空闲的 S2→D 离开，在 S2 的 S1 入口排队的只有 A 的包，它们的到达速率是 1，所以 <span class="tex">r = 1</span> 对 S2 的两个入口同样适用。</p>
+</div>
+
+<section class="stage" id="lab" aria-label="PFC 实验台">
+  <div class="stage-head">
+    <div role="group" aria-label="预设" id="presets"></div>
+    <form id="custom"><input id="customInput" aria-label="自定义参数" placeholder="d=2 xoff=8 xon=4 hr=4 pfc=1 cprio=3 T=50" spellcheck="false"><button class="chip" type="submit">载入</button></form>
+  </div>
+  <p class="syntax">d 链路单向时延(tick) · xoff / xon 阈值(包) · hr headroom(包) · pfc 1 开 0 关 · cprio C 的优先级 3 或 4 · T 模拟 tick 数 · ask 问什么：pause（PAUSE 集合与丢包）、drops（先问总丢包）、victim（C 的交付） · ·P3 / ·P4 = 优先级 3 / 4</p>
+  <p class="err" id="err" hidden></p>
+  <div class="lab">
+    <div class="pane topo"><h3>拓扑 · 黄色链路 = 被 PAUSE · 柱 = 入口计数器 q（黄线 XOFF，青线 XON，淡红区 headroom）</h3><div id="view"></div>
+      <div class="legend"><span><i class="lg-A"></i>A→R</span><span><i class="lg-B"></i>B→R</span><span><i class="lg-C"></i>C→D</span><span><i class="lg-p"></i>PAUSE 帧</span><span><i class="lg-r"></i>恢复帧</span></div>
+    </div>
+    <div class="pane"><h3 id="choicesTitle">下一步</h3><p class="nextop" id="nextop"></p><div class="choices" id="choices"></div></div>
+  </div>
+  <div class="sub">
+    <div class="pane ts"><h3>入口计数器随时间 · 淡黄底 = 这个入口的上游链路处于 PAUSE · 红竖线 = 丢包</h3><div id="ts"></div></div>
+    <div class="pane"><h3>各流 · 交付 = 接收端按序收下的包</h3><div id="flows"></div><ul class="log" id="log"></ul></div>
+  </div>
+  <div class="controls">
+    <button class="btn" id="bReset" title="重置">⟲</button>
+    <button class="btn" id="bBack" title="上一步 (←)">← 上一步</button>
+    <button class="btn primary" id="bNext" title="下一步 (→)">下一步 →</button>
+    <button class="btn" id="bEnd">跳到结尾</button>
+    <label class="toggle"><input type="checkbox" id="predict" checked> 先预测</label>
+    <span class="status" id="status" aria-live="polite"></span>
+    <span class="score" id="score"></span>
+  </div>
+</section>
+
+<div class="col">
+  <p>实验台是一个按 tick 推进的模型：包等长；交换机出口在各入口之间轮转服务；PAUSE 用“生效 / 恢复”两个事件代替真实的定时刷新；RC 层只模拟 ePSN、NAK、累计确认（确认号 n 表示 n 之前的包全部收到）和超时。</p>
+
+  <h2>默认例子走一遍</h2>
+  <p>前两步问的是整段运行的聚合量。第 1 步：到第 49 tick 为止，一共有 <b>4 条</b>链路被 PAUSE 过，A→S1、C→S1、S1→S2、B→S2；拥塞所在的 S2→R 反而从未被停（S2→D 也没有）。第 2 步：最后 30 tick 里 C 平均每 tick 交付<b>约 0.50 个包</b>。</p>
+  <p>开始的二十个 tick 里，S2→R 每 tick 只能送走一个包，A、B 各进来一个。S2 的两个入口计数器各以每 tick 半个包的速度上涨。第 20 tick，B 入口到 9，越过 XOFF，S2 向 B 发 PAUSE；第 21 tick 来自 S1 的入口也到 9，S2 向 S1 发 PAUSE。两个 PAUSE 各走 2 tick，第 22、23 tick 生效。第 3 步停在第 23 tick：<b>S1→S2 和 B→S2 被停</b>。PAUSE 是发给上游的；被停的是“流进拥塞队列”的链路，不是拥塞队列流出去的 S2→R。</p>
+  <p>这时 S2 的两个入口都是 10：PAUSE 生效前路上的包还在进来。每个入口能放 <span class="tex">\color{#000002}{8} + \color{#000004}{4} = 12</span> 个，第 4 步（第 24 tick）的答案是<b>不丢包</b>；headroom 若只有 2，第 22 tick 起 S2 来自 S1 的入口就已经溢出。</p>
+  <p>S1→S2 被停，意味着这条链路上优先级 3 的包全部停发，包括 C 的。A 和 C 的包开始堆在 S1。第 5 步停在第 30 tick，被停的链路<b>和第 3 步一样</b>：S2 两个入口降到 7，还没到 XON；S1 两个入口涨到 8，还没越过 XOFF。第 31 tick，S1 的 A 入口和 C 入口同时越过 XOFF，S1 再向 A、C 两台主机发 PAUSE，第 33 tick 生效。第 6 步停在第 33 tick：<b>四条链路全部被停</b>。C 去的是空闲的 D，却连主机的网卡都被停住了。接下来路上剩下的包陆续到达，S1 两个入口在第 34 tick 涨到 12，正好是 <span class="tex">\color{#000002}{8} + \color{#000004}{2 \cdot 2 \cdot 1}</span>，headroom 一个包都没剩。</p>
+  <p>S2 这边，PAUSE 生效后不再有包进来，计数器开始下降。注意它不是降到 8 以下就恢复，而是要降到 <span class="tex">\color{#000003}{X_{\text{on}}} = 4</span>：第 35、36 tick 才发出恢复，第 37、38 tick 生效。第 7 步停在第 38 tick：<b>只剩 A→S1、C→S1 被停</b>，S1 正在把积压的包往 S2 排。第 8 步自动播放到第 44 tick，S1 的计数器是 5，仍在 XON 之上，集合不变。第 45 tick 降到 4，第 47 tick 恢复生效，第 9 步：<b>没有链路被停</b>。之后整个过程以 30 tick 为周期重复。回到第 2 步的问题：第 20–49 tick 这 30 个 tick 里，A、B、C 各交付 15 个包。记 <span class="tex">x_f</span> 为流 f 平均每 tick 交付的包数：</p>
+  <div class="tex display">x_A = x_B = \tfrac{1}{2},\qquad x_C = x_A = \tfrac{1}{2}\ \ (\text{本该是 } 1)</div>
+  <p>A 和 B 平分 R 的速率，各得一半，这是 incast 本身的结果。C 的一半则完全来自 PFC：S1→S2 停停走走，平均只能放行 S2 送得走的量；S1 在 A、C 两个入口之间轮转，两边都有积压时各得一半，C 就被拖到和 A 一样。</p>
+
+  <h2>实验一：headroom 够不够，取决于线缆多长</h2>
+  <p>默认例子的 headroom 是 4 个包，正好等于 <span class="tex">\color{#000004}{2dr} = 4</span>。把链路时延加倍成 <span class="tex">d = 4</span>，其他都不变：headroom 还够吗？如果丢包，60 tick 里一共丢几个、丢在哪一跳、丢谁的包？再把 headroom 加到 8，S1 的 A 入口计数器最高会到几个包？</p>
+  <div class="loadrow"><button class="chip" data-load="1">在实验台载入：d=4、hr=4</button> <button class="chip" data-load="2">载入：d=4、hr=8</button></div>
+  <div class="tscroll"><table class="cmp">
+    <tr><th>参数</th><th>需要的 <span class="tex">\color{#000004}{2dr}</span></th><th>60 tick 内丢包</th><th>S1 入口峰值</th></tr>
+    <tr><td><code>d=4 hr=4</code></td><td class="n">8</td><td class="n">13</td><td class="n">12（已满）</td></tr>
+    <tr><td><code>d=4 hr=8</code></td><td class="n">8</td><td class="n">0</td><td class="n">16</td></tr>
+  </table></div>
+  <p>headroom 不够时，第 30–32 tick 先在 S2 的两个入口丢 5 个包，丢的有 A、B，<b>也有 C</b>：入口计数器按“端口 + 优先级”记账，A 的包把来自 S1 的入口占满以后，同一端口同一优先级上 C 的包进来也没有位置。随后第 41–44 tick 又在 S1 的两个入口丢 8 个 A、C 的包。PFC 开着，网络照样丢包，而且一丢就是 go-back-N。60 tick 结束时，C 在最后 30 tick 只交付了 4 个包（0.13/tick），A、B 暂时还在 0.5 附近；同样的参数跑到第 200 tick，最后 30 tick 里 A、B、C 只交付了 6、10、2 个包。headroom 加到 8，整段运行不丢包，S1 入口峰值 16，正好是 <span class="tex">\color{#000002}{8} + \color{#000004}{2 \cdot 4 \cdot 1}</span>。</p>
+  <p>在模型里逐个试，能做到零丢包的最小 headroom 是：<span class="tex">d = 2, 3, 4</span> 时分别为 4、6、8，正是 <span class="tex">2d</span>。S2 来自 S1 的入口速率是 2，理论上界是 <span class="tex">2d \cdot 2</span>，但 C 的包在 S2 几乎不停留，实际只有 A 的包在这个入口积压，峰值只到 <span class="tex">\color{#000002}{X_{\text{off}}} + d</span>（<span class="tex">d = 2, 3, 4</span> 时分别为 10、11、12）。</p>
+
+  <h2>实验二：拥塞一跳一跳往回传，受害流跟着停</h2>
+  <p>回到默认例子，这次只盯 C：它去往空闲的 D，在 S1→S2 被停的那段时间里能交付多少？整段运行里它最长有几个 tick 一个包也交付不了？</p>
+  <div class="loadrow"><button class="chip" data-load="5">在实验台载入：默认例子，只问 C 的交付</button></div>
+  <p>C 最长连续 15 个 tick 一个包也没有交付：第 26 tick 交付数到 21，此后第 27 到第 41 tick 一直停在 21，第 42 tick 才恢复。按 PAUSE 集合变化的时刻切开：到第 23 tick C 交付 18 个；第 23–33 tick 只有 3 个；第 33–38 tick 是 0 个，同一段时间 A 交付了 3 个；第 38–47 tick 恢复到 6 个。A 每 2 tick 交付一个，从来没停过。被 PFC 伤得最重的，恰恰是唯一不拥塞的那条流。</p>
+  <p>A、B 的速率上限由 R 决定，两条流各一半；PFC 让它们不丢包地跑到这个上限，却把 C 从 1 拖到了 1/2。拥塞只发生在 S2→R 一个点，PAUSE 却先到 S1→S2、再到 A、C 两台主机，比拥塞点多扩散了两跳。拓扑再深一层，就会停住更多交换机和更多无关的流。Guo 等人分析过最坏的情形：一块故障网卡不停发 PAUSE，经机架顶交换机（ToR）、汇聚层（Leaf）、核心层（Spine）层层传开，可能让整个网络都发不出包；这类 PFC storm 在他们的网络里出现过多次。</p>
+  <details class="more"><summary>PFC 死锁与 PFC storm</summary><div class="body">
+    <p><b>死锁</b>：PFC 的暂停关系构成一张“谁在等谁的缓冲”的图。如果这张图出现环，环上每台交换机都在等下一台腾出空间，而下一台又被停着，谁都动不了，流量停了也解不开。这就是经典的环形缓冲依赖（cyclic buffer dependency）。Guo 等人遇到的死锁很意外：路由本身无环，环是二层泛洪造成的。目的 MAC 未知的无损包被泛洪到其他端口，在那里排队又排不走，就把本来无关的端口串成了环。他们的办法是不让无损流量泛洪。路由层面怎样避免环形依赖，是“Fat-tree 与确定性路由：LFT 与 D-mod-k”里信用环的同一个问题。</p>
+    <p><b>PFC storm</b>：一块网卡因为故障持续发 PAUSE，ToR 交换机被停住后又去停它的上游，最终可能把大片网络停住。Guo 等人的对策是两个 watchdog：网卡上的微控制器发现接收流水线停摆却还在发 PAUSE 时，禁止网卡再发 PAUSE；ToR 交换机发现某个面向服务器的端口包排不出去、同时不断收到这台服务器的 PAUSE 时，对该端口关闭无损模式、直接丢弃进出的无损包，等 PAUSE 消失一段时间（默认 200 ms）后再恢复。两个 watchdog 任一个都足以截住 storm，他们两个都装上了。</p>
+  </div></details>
+
+  <h2>实验三：关掉 PFC</h2>
+  <p>同样的拓扑和缓冲（每个队列最多 12 个包），PFC 关闭，交换机退回尾丢弃，满的是 S2→R 出口队列。A 的网卡照样每 tick 发一个包：最后 30 tick 里 A 平均每 tick 能交付多少？它发出的 30 个包里，有几个在 S2→R 被丢？</p>
+  <div class="loadrow"><button class="chip" data-load="3">在实验台载入：关闭 PFC</button></div>
+  <p>第 15 tick 起 S2→R 的出口队列满了，A、B 的包开始被丢，此后直到第 63 tick 每一 tick 都在丢；丢包全部发生在这个出口，只涉及 A 和 B，C 从未丢包。</p>
+  <div class="tscroll"><table class="cmp">
+    <tr><th>最后 30 tick 的交付/tick</th><th>A</th><th>B</th><th>C</th></tr>
+    <tr><td>PFC 开（默认例子，第 20–49 tick）</td><td class="n">0.50</td><td class="n">0.50</td><td class="n">0.50</td></tr>
+    <tr><td>PFC 关（第 34–63 tick）</td><td class="n">0.03</td><td class="n">0.03</td><td class="n">1.00</td></tr>
+  </table></div>
+  <p>C 恢复了线速，A、B 却几乎什么都交付不了，尽管 A 的网卡每 tick 都在发包。原因在 go-back-N：A 的往返时间是 <span class="tex">2 \times 3 \times d = 12</span> tick，每丢一个包，丢包点之后在路上的十来个包全部作废并重发；重发的包又挤进同一个满的队列，再被丢。发送端没有任何降速的机制，于是带宽几乎全花在注定作废的包上。“可靠连接：PSN 与 Go-back-N 重传”里推过，在途窗口 <span class="tex">W</span> 个包、每个包以概率 <span class="tex">p</span> 独立丢失时，有效吞吐是：</p>
+  <div class="tex display">\eta = \frac{1-p}{1-p+Wp},\qquad W = 12,\ p = \tfrac{1}{2} \;\Rightarrow\; \eta = \tfrac{1}{13} \approx 0.08</div>
+  <p>这里 <span class="tex">p = 1/2</span> 是模型里量出来的：最后 30 tick，A 发了 30 个包，被 S2→R 丢掉 15 个。公式假设各个包独立丢失，只给出量级，模型里的实际值（0.03）还要更低。</p>
+  <p>PFC 的取舍由此看得很清楚：开着，A、B 不丢包，代价是 C 被拖慢；关掉，C 不受影响，A、B 自己崩溃。</p>
+
+  <h2>实验四：把 C 放到另一个优先级</h2>
+  <p>PAUSE 帧按优先级生效。让 C 用优先级 4（同样无损），其他不变。同一条链路上两个优先级要分开说：S1→S2·P3 指 S1→S2 上的优先级 3，·P4 同理。哪些链路还会被 PAUSE？C 的速率能回到多少？</p>
+  <div class="loadrow"><button class="chip" data-load="4">在实验台载入：C 用优先级 4</button></div>
+  <p>S2 发来的 PAUSE 只针对优先级 3，S1→S2 上优先级 4 的包照常发送；C 的包在 S1、S2 都不排队，两个入口的优先级 4 计数器始终为 0。整段运行里被 PAUSE 过的是 3 条：B→S2·P3、S1→S2·P3、A→S1·P3。第 33 tick 被停的是 A→S1·P3、S1→S2·P3、B→S2·P3，C→S1·P4 不在其中；第 38 tick 只剩 A→S1·P3。第 26–55 tick 这最后 30 个 tick 里，A、B 各交付 15 个包，C 交付 30 个：</p>
+  <div class="tex display">x_A = x_B = \tfrac{1}{2},\qquad x_C = 1</div>
+  <p>但这只把 C 救了出来，没有消除停顿：A 的主机链路照样被停（S1 的 A 入口仍然越过 XOFF）。而优先级只有 8 个，每个无损优先级还要在每个端口预留一份 headroom，实际能开的无损类往往只有一两个，没法给每条流一个。</p>
+
+  <h2>小结</h2>
+  <p class="takeaway">RoCEv2 把 IB 传输层装进 UDP:4791 跑在以太网上；为了让 RC 的 go-back-N 不被丢包拖垮，PFC 在入端口的 <span class="tex">\color{#000001}{q}</span> 越过 <span class="tex">\color{#000002}{X_{\text{off}}}</span> 时停住上游的整条“链路 + 优先级”，降到 <span class="tex">\color{#000003}{X_{\text{on}}}</span> 再放行，并预留 <span class="tex">\color{#000004}{H \ge 2dr}</span> 的 headroom 接住路上的数据。</p>
+  <ul class="plain">
+    <li>headroom 由往返时延乘速率决定，加上不可打断的最大帧；线缆变长、速率变高，它就要跟着变大。headroom 不够，PFC 开着也会丢包。</li>
+    <li>PAUSE 不认识流：和拥塞流共用链路与优先级的流一起被停，停顿还会逐跳向源头扩散。</li>
+    <li>关掉 PFC，拥塞流在 go-back-N 下自己崩溃；分优先级能隔离少数几类流量，但优先级和缓冲都很有限。</li>
+  </ul>
+
+  <h2>接下来</h2>
+  <p>本课里 A、B 一直以线速发送，PFC 是唯一让它们慢下来的力量，于是它不停地触发、不停地殃及 C。如果发送端能在队列刚开始变长时就主动降速，入口计数器就很少碰到 XOFF，PFC 只作为最后一道防线。交换机按队列长度给包打 ECN（显式拥塞通知）标记、接收端回 CNP（拥塞通知包）、发送端按比例降速再逐步恢复，这是“DCQCN：ECN 标记与速率控制”。</p>
+  <p>PFC 还可能死锁：几台交换机互相 PAUSE，彼此等待对方腾出缓冲，形成环，谁都动不了。它的根源是缓冲依赖成环。在 IB 网络里，同样的问题出现在信用之间，要靠不形成环形依赖的路由来避免，见“Fat-tree 与确定性路由：LFT 与 D-mod-k”。</p>
+
+  <!-- generated by courses/build_nav.py from the course manifest; do not hand-edit -->
+  <nav class="dag" aria-label="课程图"><!--DAGNAV--><div class="row"><span class="lbl">前置</span><a href="https://claude.ai/artifact/9zxFwVtWVnEo3hXZ9nY4zi">InfiniBand 链路层：基于信用的流控</a> <a href="https://claude.ai/artifact/Ghz88wguH8PgqmpW68u4em">可靠连接：PSN 与 Go-back-N 重传</a></div><div class="row"><span class="lbl">后续</span><a href="https://claude.ai/artifact/KtZdaRtRZ4n1dtRsbHGKmk">DCQCN：ECN 标记与速率控制</a></div><div class="row"><span class="lbl">课程图</span><a href="https://claude.ai/artifact/189ok5G174EYoZ7TNtBHQY">高性能网络与互联课程</a></div><!--/DAGNAV--></nav>
+</div>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
+<script id="logic">
+// ---- pure logic: no DOM. Tick model of A,C -> S1 -> S2 <- B ; S2 -> R, S2 -> D with per-(port,priority) PFC and an RC go-back-N layer. ----
+const LINKS={A:{from:'A',to:'S1',cap:1,nm:'A→S1'},C:{from:'C',to:'S1',cap:1,nm:'C→S1'},U:{from:'S1',to:'S2',cap:2,nm:'S1→S2'},
+  B:{from:'B',to:'S2',cap:1,nm:'B→S2'},R:{from:'S2',to:'R',cap:1,nm:'S2→R'},D:{from:'S2',to:'D',cap:1,nm:'S2→D'}};
+const LORDER=['A','C','U','B','R','D'];
+const PORTS=[['S1','A'],['S1','C'],['S2','U'],['S2','B']];            // PFC-capable ingress ports (switch, ingress link)
+const PRIOS=[3,4];
+const FLOWS=['A','B','C'];
+const PATH={A:['A','U','R'],B:['B','R'],C:['C','U','D']};
+const DST={A:'R',B:'R',C:'D'};
+const OUT_OF={S1:['U'],S2:['R','D']};
+const PNAME={A:'S1 的 A 入口',C:'S1 的 C 入口',U:'S2 的 S1→S2 入口',B:'S2 的 B→S2 入口'};
+const DEF={d:2,xoff:8,xon:4,hr:4,pfc:1,cprio:3,T:50,ask:'pause'};
+const KEYS=['d','xoff','xon','hr','pfc','cprio','T','ask'];
+const ASKS=['pause','drops','victim'];   // what the stepper asks: PAUSE sets (and drops) / total drops first / C's deliveries
+function fmtParams(p){ return KEYS.filter(k=>k!=='ask'||p.ask!=='pause').map(k=>k+'='+p[k]).join(' '); }
+function parseInput(src){
+  const p={...DEF}; const s=String(src).trim();
+  if(!s) throw new Error('输入是空的，例如 '+fmtParams(DEF));
+  for(const tok of s.split(/[\s,，;；]+/).filter(Boolean)){
+    const m=/^([A-Za-z]+)\s*[=＝:]\s*(\w+)$/.exec(tok);
+    if(!m) throw new Error('看不懂 “'+tok+'”：每一项写成 名字=数值，例如 hr=4');
+    const k=m[1].toLowerCase(); let v=m[2].toLowerCase();
+    const key=k==='t'?'T':k;
+    if(!KEYS.includes(key)) throw new Error('不认识的参数 “'+m[1]+'”：可用 '+KEYS.join('、'));
+    if(key==='ask'){ if(!ASKS.includes(v)) throw new Error('ask 只能是 '+ASKS.join('、')+'，现在是 “'+m[2]+'”'); p.ask=v; continue; }
+    if(key==='pfc'){ if(v==='on') v='1'; if(v==='off') v='0'; }
+    if(!/^\d+$/.test(v)) throw new Error(key+' 要是非负整数'+(key==='pfc'?'（或 on/off）':'')+'，现在是 “'+m[2]+'”');
+    p[key]=+v;
+  }
+  const rng=(k,a,b,why)=>{ if(p[k]<a||p[k]>b) throw new Error(k+' 要在 '+a+' 到 '+b+' 之间'+(why||'')+'，现在是 '+p[k]); };
+  rng('d',1,6,'（链路单向时延，单位 tick）'); rng('xoff',2,30); rng('hr',0,40,'（XOFF 之上预留的包数）'); rng('T',10,200); rng('pfc',0,1,'（1 开、0 关）');
+  if(p.xon>=p.xoff) throw new Error('XON 必须小于 XOFF（现在 xon='+p.xon+'，xoff='+p.xoff+'）：两条线之间的距离就是迟滞');
+  if(p.cprio!==3&&p.cprio!==4) throw new Error('cprio 只能是 3（与 A、B 同一优先级）或 4（另一个无损优先级）');
+  return p;
+}
+// one simulation. variant: 'ok' (the real rule) or a wrong rule used to build distractors:
+//  'flow' PAUSE only stops packets heading to the congested receiver R; 'hop' S1 never sends PAUSE (no spreading, S1 never drops);
+//  'nohyst' resume as soon as the counter is back at XOFF; 'instant' PAUSE/RESUME take effect with no wire delay.
+function simulate(P,variant){
+  variant=variant||'ok';
+  const {d,xoff,xon,hr,pfc,cprio,T}=P;
+  const prio={A:3,B:3,C:cprio};
+  const back={}; FLOWS.forEach(f=>back[f]=PATH[f].length*d);
+  const TO=8*d;
+  const snd={}, rcv={}; FLOWS.forEach(f=>{ snd[f]={next:0,una:0,lastAdv:0}; rcv[f]={e:0,nak:false}; });
+  const eHist={A:[],B:[],C:[]};
+  const fifo={}; // key sw|inl|prio|out -> array of {f,psn}
+  const cnt={};  // sw|inl|prio -> residents
+  const eq={};   // sw|out -> residents (egress queue length)
+  const rrp={};  // sw|out -> pointer
+  const keysOf={}; for(const sw of ['S1','S2']){ keysOf[sw]=[]; PORTS.filter(x=>x[0]===sw).forEach(([,inl])=>PRIOS.forEach(pr=>keysOf[sw].push(inl+'|'+pr))); }
+  const paused={};   // link|prio -> bool (effective at the upstream sender)
+  const xsent={};    // port|prio -> PAUSE outstanding
+  let wire=[];       // data in flight {link,f,psn,prio,sent,at}
+  let ctl=[];        // control in flight {kind,link,prio,on,f,e,sent,at}
+  const H={t:[],cnt:{},eqR:[],paused:[],got:[],sent:[],drops:[],ev:[],wire:[],ctl:[],maxc:{}};
+  PORTS.forEach(([sw,inl])=>PRIOS.forEach(pr=>{H.cnt[inl+pr]=[]; H.maxc[inl+pr]=0;}));
+  const got={A:0,B:0,C:0}, sent={A:0,B:0,C:0};
+  const isPaused=(link,pr,f)=>!!paused[link+'|'+pr]&&(variant!=='flow'||DST[f]==='R');
+  const nextHop=(f,link)=>{ const p=PATH[f]; return p[p.indexOf(link)+1]; };
+  for(let t=0;t<T;t++){
+    const ev=[], drops=[];
+    // 1. control frames arriving now
+    const now=ctl.filter(c=>c.at===t); ctl=ctl.filter(c=>c.at!==t);
+    for(const c of now){
+      if(c.kind==='pfc'){ paused[c.link+'|'+c.prio]=c.on; ev.push({k:c.on?'pauseOn':'pauseOff',link:c.link,prio:c.prio}); }
+      else { snd[c.f].next=c.e; snd[c.f].lastAdv=t; ev.push({k:'nak',f:c.f,e:c.e}); }
+    }
+    FLOWS.forEach(f=>{ const s=snd[f], tb=t-back[f], u=tb>=0?eHist[f][tb]:0; if(u>s.una){ s.una=u; s.lastAdv=t; }
+      if(s.next>s.una&&t-s.lastAdv>=TO){ ev.push({k:'timeout',f,from:s.next,e:s.una}); s.next=s.una; s.lastAdv=t; } });
+    // 2. data arriving now
+    const arr=wire.filter(x=>x.at===t); wire=wire.filter(x=>x.at!==t);
+    const lo=t%2?LORDER.slice().reverse():LORDER; arr.sort((x,y)=>lo.indexOf(x.link)-lo.indexOf(y.link)||x.seq-y.seq);
+    for(const x of arr){
+      const to=LINKS[x.link].to;
+      if(to==='R'||to==='D'){ const r=rcv[x.f];
+        if(x.psn===r.e){ r.e++; r.nak=false; got[x.f]++; }
+        else if(x.psn>r.e&&!r.nak){ r.nak=true; ctl.push({kind:'nak',f:x.f,e:r.e,sent:t,at:t+back[x.f]}); }
+        continue; }
+      const out=nextHop(x.f,x.link), ck=to+'|'+x.link+'|'+x.prio, ek=to+'|'+out;
+      const full=pfc?(cnt[ck]||0)>=xoff+hr:(eq[ek]||0)>=xoff+hr;
+      if(full&&!(variant==='hop'&&to==='S1')){ drops.push({q:pfc?x.link:'E'+out,sw:to,f:x.f}); continue; }
+      const fk=ck+'|'+out; (fifo[fk]=fifo[fk]||[]).push({f:x.f,psn:x.psn});
+      cnt[ck]=(cnt[ck]||0)+1; eq[ek]=(eq[ek]||0)+1;
+    }
+    // 3. transmit: hosts (infinite backlog) then switches (round-robin over (ingress,priority) classes)
+    let seq=0;
+    for(const f of FLOWS){ const l=PATH[f][0]; if(!isPaused(l,prio[f],f)){ wire.push({link:l,f,psn:snd[f].next++,prio:prio[f],sent:t,at:t+d,seq:seq++}); sent[f]++; } }
+    for(const sw of ['S1','S2']) for(const out of OUT_OF[sw]){
+      const keys=keysOf[sw], rk=sw+'|'+out; let p=rrp[rk]||0, cap=LINKS[out].cap;
+      while(cap>0){ let picked=-1;
+        for(let j=0;j<keys.length;j++){ const kk=keys[(p+j)%keys.length], [inl,pr]=kk.split('|'), q=fifo[sw+'|'+kk+'|'+out];
+          if(q&&q.length&&!isPaused(out,+pr,q[0].f)){ picked=(p+j)%keys.length; break; } }
+        if(picked<0) break;
+        const kk=keys[picked], [inl,pr]=kk.split('|'), pk=fifo[sw+'|'+kk+'|'+out].shift();
+        cnt[sw+'|'+kk]--; eq[sw+'|'+out]--;
+        wire.push({link:out,f:pk.f,psn:pk.psn,prio:+pr,sent:t,at:t+d,seq:seq++});
+        p=picked+1; cap--; }
+      rrp[rk]=p%keys.length;
+    }
+    // 4. PFC decisions at each ingress (port, priority)
+    if(pfc) for(const [sw,inl] of PORTS){ if(variant==='hop'&&sw==='S1') continue;
+      for(const pr of PRIOS){ const c=cnt[sw+'|'+inl+'|'+pr]||0, k=inl+'|'+pr, lo=variant==='nohyst'?xoff:xon;
+        if(!xsent[k]&&c>xoff){ xsent[k]=true; ev.push({k:'sendPause',sw,link:inl,prio:pr,c});
+          if(variant==='instant') paused[k]=true; else ctl.push({kind:'pfc',link:inl,prio:pr,on:true,sent:t,at:t+d}); }
+        else if(xsent[k]&&c<=lo){ xsent[k]=false; ev.push({k:'sendResume',sw,link:inl,prio:pr,c});
+          if(variant==='instant') paused[k]=false; else ctl.push({kind:'pfc',link:inl,prio:pr,on:false,sent:t,at:t+d}); } } }
+    FLOWS.forEach(f=>eHist[f][t]=rcv[f].e);
+    // 5. record
+    H.t.push(t);
+    PORTS.forEach(([sw,inl])=>PRIOS.forEach(pr=>{ const c=cnt[sw+'|'+inl+'|'+pr]||0; H.cnt[inl+pr].push(c); if(c>H.maxc[inl+pr]) H.maxc[inl+pr]=c; }));
+    H.eqR.push(eq['S2|R']||0);
+    H.paused.push(Object.keys(paused).filter(k=>paused[k]).sort());
+    H.got.push({...got}); H.sent.push({...sent}); H.drops.push(drops); H.ev.push(ev);
+    H.wire.push(wire.map(x=>({link:x.link,f:x.f,frac:(t+1-x.sent)/d})));
+    H.ctl.push(ctl.filter(c=>c.kind==='pfc').map(c=>({link:c.link,on:c.on,frac:(t+1-c.sent)/d})));
+  }
+  H.P=P; return H;
+}
+// ---- labels ---- (two = C sits on its own priority 4: then every link name carries its priority)
+const CANON=['A|3','C|3','U|3','B|3','A|4','C|4','U|4','B|4'];
+function linkName(k,two){ const [l,pr]=k.split('|'); return LINKS[l].nm+(two||pr==='4'?'·P'+pr:''); }
+function setLabel(keys,flowOnly,two){ // flowOnly marks S1→S2 as 'only R-bound packets stopped' (meaningful only when C shares priority 3)
+  const ks=keys.slice().sort((a,b)=>CANON.indexOf(a)-CANON.indexOf(b));
+  if(!ks.length) return '没有链路被 PAUSE';
+  return ks.map(k=>linkName(k,two)+(flowOnly&&k.startsWith('U|')?'（只停去 R 的包）':'')).join('、')+' 被 PAUSE';
+}
+function downLabel(keys,two){ // the misconception "PAUSE stops the link leaving the congested queue"
+  const DO=['U|3','U|4','R|3','R|4'], s=new Set(keys.map(k=>{ const [l,pr]=k.split('|'); return (l==='A'||l==='C'?'U':'R')+'|'+pr; }));
+  const xs=DO.filter(x=>s.has(x)); return xs.length?xs.map(x=>linkName(x,two)).join('、')+' 被 PAUSE':'没有链路被 PAUSE'; }
+const QN={A:'S1 的 A 入口',C:'S1 的 C 入口',U:'S2 的 S1→S2 入口',B:'S2 的 B→S2 入口',ER:'S2→R 出口队列',ED:'S2→D 出口队列',EU:'S1→S2 出口队列'};
+const QO=['A','C','U','B','EU','ER','ED'];
+function dropLabel(qs,fs){ if(!qs.length) return null;
+  const q=[...new Set(qs)].sort((a,b)=>QO.indexOf(a)-QO.indexOf(b)).map(x=>QN[x]), f=[...new Set(fs)].sort();
+  return q.join('、')+' 溢出，丢 '+f.join('、')+' 的包'; }
+function eventsText(H,a,b,dropFrom,hide,lag){ // events in ticks (a, b]; drops in ticks [dropFrom, b] and before hide;
+  // lag > 0 (while predicting): a PAUSE / resume sent at tick t whose effect lands after b (t + lag > b) is not listed yet
+  const out=[], lo=dropFrom==null?a+1:Math.min(a+1,dropFrom), hi=hide==null?Infinity:hide, two=H.P.cprio===4;
+  for(let t=Math.max(0,lo);t<=b;t++){ if(t>a)
+    for(const e of H.ev[t]){
+      const pn=PNAME[e.link]+(two||e.prio===4?'·P'+e.prio:'');
+      if((e.k==='sendPause'||e.k==='sendResume')&&lag&&t+lag>b) continue;
+      if(e.k==='sendPause') out.push({c:'on',t,x:`${pn} 计数 ${e.c} > XOFF，向上游发 PAUSE`});
+      else if(e.k==='sendResume') out.push({c:'off',t,x:`${pn} 计数 ${e.c} ≤ XON，发时长 0 的 PAUSE（恢复）`});
+      else if(e.k==='pauseOn') out.push({c:'on',t,x:`PAUSE 到达上游：${linkName(e.link+'|'+e.prio,two)} 停发`});
+      else if(e.k==='pauseOff') out.push({c:'off',t,x:`恢复帧到达：${linkName(e.link+'|'+e.prio,two)} 重新发送`});
+      else if(e.k==='nak') out.push({c:'rc',t,x:`${e.f} 收到 NAK，从 PSN ${e.e} 起全部重发（go-back-N）`});
+      else if(e.k==='timeout') out.push({c:'rc',t,x:`${e.f} 超时，从最老未确认的 PSN ${e.e} 重发`});
+    }
+    if(t<hi&&H.drops[t].length){ const m={}; H.drops[t].forEach(x=>{ const k=QN[x.q]; (m[k]=m[k]||[]).push(x.f); });
+      for(const k in m) out.push({c:'drop',t,x:`${k} 已满，丢 ${m[k].sort().join('、')}`}); }
+  }
+  return out;
+}
+function order(labels,seed){ // seeded Fisher–Yates over an FNV hash of every label, with warm-up: the answer's slot carries no information
+  let x=2166136261>>>0; for(const ch of String(seed)+'|'+labels.join('|')){ x^=ch.charCodeAt(0); x=Math.imul(x,16777619)>>>0; }
+  x^=x>>>16; x=Math.imul(x,0x85ebca6b)>>>0; x^=x>>>13; x=Math.imul(x,0xc2b2ae35)>>>0; x^=x>>>16; x=(x||1)>>>0;   // fmix32: similar seeds give unrelated streams
+  const r=()=>{ x^=x<<13; x>>>=0; x^=x>>>17; x^=x<<5; x>>>=0; return x; }; for(let w=0;w<8;w++) r();
+  const a=labels.slice(); for(let i=a.length-1;i>0;i--){ const j=r()%(i+1); [a[i],a[j]]=[a[j],a[i]]; } return a; }
+const NODROP={1:'不丢包：这段时间里 PAUSE 赶在溢出之前生效',0:'不丢包：拥塞的交换机会让上游先停下'};
+// rate questions: a flow's deliveries in the last 30 ticks, as the nearest of four per-tick values
+const RATEV=[0,1/3,1/2,1], RATEW=['约 0.00 个包','约 0.33 个包','约 0.50 个包','约 1.00 个包'], RATETAG=['stuck','threeway','shared','unaffected'];
+const rateBucket=n=>{ const x=n/30; let b=0; RATEV.forEach((v,i)=>{ if(Math.abs(x-v)<Math.abs(x-RATEV[b])) b=i; }); return b; };
+const rateLabel=(f,b)=>`${f} 平均每 tick 交付${RATEW[b]}`;
+const last30got=(X,f,Tend)=>X.got[Tend][f]-X.got[Tend-30][f];
+const everPaused=X=>new Set(X.paused.flat()).size;                 // distinct (link, priority) pairs ever paused
+function stall(X,f){ let best=0,cur=0; for(let t=1;t<X.got.length;t++){ if(X.got[t][f]>0&&X.got[t][f]===X.got[t-1][f]){ cur++; if(cur>best) best=cur; } else cur=0; } return best; }
+const bursts=X=>group(dropTicks(X,X.t.length),'drop').map(g=>X.drops.slice(g.t0,g.t+1).flat().length);
+const sameModel=(P,Q)=>['d','xoff','xon','hr','pfc','cprio'].every(k=>P[k]===Q[k]);
+const bare=l=>l.replace(/·P\d/g,'');
+const toks=c=>c.replace(/ 被 PAUSE$/,'').split(/[、，：\s]+/).filter(Boolean);
+const centrality=(c,ch)=>toks(c).reduce((a,x)=>a+ch.filter(o=>o!==c&&toks(o).includes(x)).length,0);   // how many tokens c shares with the other choices
+// the default run's PAUSE-set sequence (consecutive repeats merged): a run with other parameters auto-plays the steps that only repeat it
+let REFSEQ=null;
+function pauseSeq(P){ const H=simulate(P), two=P.cprio===4, s=[setLabel([])];
+  group(changeTicks(H,P.T),'pause').forEach(g=>{ const b=bare(setLabel(H.paused[g.t],false,two)); if(s[s.length-1]!==b) s.push(b); }); return s; }
+// ---- trace. Questions asked before tick 0 (aggregates), then steps: (1) ticks where the real PAUSE set changes (changes ≤ 2 ticks apart are one step);
+//  (2) ticks where a wrong rule would change it but the real run does not (answer: unchanged); (3) drop bursts;
+//  (4) in a lossless PFC run, the first burst that half the headroom would drop (answer: no drop).
+//  ask=victim turns the PAUSE steps into "how many packets did C deliver since the last step". Steps that only repeat are auto-played. ----
+const RSALT='|r0', OSALT='#8#';   // salt of the seeded rank choice for count questions (salts chosen so the presets' answers spread over ranks and slots)
+const stepSig=(kind,t,correct)=>kind+'@'+t+':'+bare(correct);
+let DEFSCORED=null;
+function defScored(){ if(!DEFSCORED){ DEFSCORED=new Set(); const T=trace(DEF);
+  DEFSCORED=new Set(T.states.filter(s=>s.choices&&!s.auto).map(s=>stepSig(s.kind,s.result.t??-1,s.rule))); } return DEFSCORED; }
+function group(ts,kind,extra){ const out=[]; for(let i=0;i<ts.length;){ let j=i; while(j+1<ts.length&&ts[j+1]-ts[j]<=2) j++; out.push({kind,t:ts[j],t0:ts[i],...extra}); i=j+1; } return out; }
+function changeTicks(X,T){ const c=[]; for(let t=0;t<T;t++){ const p=t?X.paused[t-1]:[]; if(p.join()!==X.paused[t].join()) c.push(t); } return c; }
+function dropTicks(X,T){ const c=[]; for(let t=0;t<T;t++) if(X.drops[t].length) c.push(t); return c; }
+function trace(P){
+  const H=simulate(P,'ok'), V={}; ['flow','hop','nohyst','instant'].forEach(v=>V[v]=simulate(P,v));
+  const T=P.T, Tend=T-1, two=P.cprio===4, L=(k,fo)=>setLabel(k,fo,two), victim=P.ask==='victim';
+  const key=fmtParams(P), hsh=x=>{ let h=2166136261; for(const ch of String(x)) h=Math.imul(h^ch.charCodeAt(0),16777619)>>>0;
+    h^=h>>>16; h=Math.imul(h,0x85ebca6b)>>>0; h^=h>>>13; h=Math.imul(h,0xc2b2ae35)>>>0; return (h^h>>>16)>>>0; };   // FNV-1a + fmix32
+  const Vs=two?simulate({...P,cprio:3},'ok'):null;            // "C is stopped anyway": the same run with C back on priority 3
+  const realT=changeTicks(H,T), steps=group(realT,'pause');
+  if(!victim){
+    const decoyT=[...new Set(['flow','hop','nohyst','instant'].flatMap(v=>changeTicks(V[v],T)))].filter(t=>realT.every(r=>Math.abs(r-t)>2)).sort((a,b)=>a-b);
+    group(decoyT,'pause',{decoy:true}).filter(g=>steps.every(s=>s.decoy||Math.abs(s.t-g.t)>2)).forEach(g=>steps.push(g)); }
+  group(dropTicks(H,T),'drop').forEach(g=>steps.push(g));
+  let Vh=null;
+  if(!victim&&P.pfc&&P.ask!=='drops'&&!H.drops.some(x=>x.length)&&P.hr>0){ Vh=simulate({...P,hr:Math.floor(P.hr/2)},'ok'); const g=group(dropTicks(Vh,T),'drop',{nodrop:true})[0]; if(g) steps.push(g); }
+  steps.sort((a,b)=>a.t-b.t||(a.kind==='pause'?-1:1));
+  const MAXS=16; if(steps.length>MAXS) steps.length=MAXS;
+  const ref=!victim&&!sameModel(P,DEF)?(REFSEQ=REFSEQ||pauseSeq(DEF)):null;
+  // ---- questions before tick 0 ----
+  const qs=[], num=(n,u)=>n+' '+u;
+  const mk=(kind,desc,correct,cands,result,fixed)=>({kind,t:-1,desc,correct,cands,result,fixed});
+  if(victim){
+    const n=stall(H,'C');
+    if(n>0) qs.push(mk('agg',`整段运行（到第 ${Tend} tick）里，C 最长连续几个 tick 一个包也没有交付？`,num(n,'个 tick'),
+      [['flow',stall(V.flow,'C')],['nohyst',stall(V.nohyst,'C')],['instant',stall(V.instant,'C')],['hop',stall(V.hop,'C')],['sameA',stall(H,'A')],['line',0]].map(([g,v])=>[g,num(v,'个 tick')]),{kind:'stall',n}));
+  } else if(P.pfc&&P.ask==='drops'){
+    const N=H.drops.flat().length;
+    if(N){ const bs=bursts(H);
+      qs.push(mk('agg',`整段运行（到第 ${Tend} tick）里，一共丢几个包？`,num(N,'个'),
+        [['none',0],...bs.map(b=>['burst',b]),['first',bs.length?bs[0]+(bs[1]||0):0],...['flow','nohyst','instant','hop'].map(v=>[v,V[v].drops.flat().length]),
+         ['lossy',simulate({...P,pfc:0}).drops.flat().length],['halfhr',simulate({...P,hr:Math.floor(P.hr/2)}).drops.flat().length]].map(([g,v])=>[g,num(v,'个')]),{kind:'drops',n:N})); }
+    else {   // lossless: "0 drops" would be the answer of most such runs; ask where the counter peaks instead (it needs XOFF + 2dr)
+      const m=H.maxc.A3;
+      if(m>0) qs.push(mk('agg',`整段运行里，S1 的 A 入口计数器最高到几个包？`,num(m,'个'),
+        [['xoff',P.xoff],['xoffd',P.xoff+P.d],['bound2',P.xoff+4*P.d],['xoffhr2',P.xoff+Math.floor(P.hr/2)],['cap',P.xoff+P.hr]].map(([g,v])=>[g,num(v,'个')]),{kind:'peak',n:m}));
+      if(qs.length) qs[qs.length-1].max=P.xoff+P.hr; }   // the counter cannot exceed the buffer
+  } else if(P.pfc){
+    const K=everPaused(H);
+    if(K>=1&&K<=4&&!two&&sameModel(P,DEF)){   // only for the default model (elsewhere the answer is almost always 4); distractors: the counts the wrong rules give, "S2→R is paused too", all six links, none
+      qs.push(mk('agg',`整段运行（到第 ${Tend} tick）里，一共有几条链路被 PAUSE 过？`,num(K,'条'),
+        [...['hop','flow','nohyst','instant'].map(v=>[v,everPaused(V[v])]),['down',K+1],['all',6],['none',0]].map(([g,v])=>[g,num(v,'条')]),{kind:'links',n:K}));
+      qs[qs.length-1].max=6; }
+  } else if(Tend>=30){
+    const b=rateBucket(last30got(H,'A',Tend));
+    qs.push(mk('rate',`整段运行结束时（第 ${Tend} tick），最后 30 tick 里 A 平均每 tick 交付几个包？`,rateLabel('A',b),RATEV.map((v,i)=>[RATETAG[i],rateLabel('A',i)]),{kind:'rate',f:'A',b},true));
+  }
+  if(!P.pfc){   // tail drop: how many of A's packets does the full egress drop? (needs go-back-N: lost ≠ not delivered)
+    const w=Math.min(30,Tend+1), a=Tend-w, sA=H.sent[Tend].A-(a>=0?H.sent[a].A:0), dA=H.drops.slice(a+1).flat().filter(x=>x.f==='A').length,
+      gA=H.got[Tend].A-(a>=0?H.got[a].A:0), win=w===30?'最后 30 tick ':'整段运行';
+    qs.push(mk('agg',`${win}里 A 发出 ${sA} 个包，其中有几个在 S2→R 出口被丢？`,num(dA,'个'),
+      [['allLost',sA-gA],['none',0],['oneRtt',2*3*P.d],['delivered',gA],['allSent',sA]].map(([g,v])=>[g,num(v,'个')]),{kind:'dropsA',n:dA,sA,w}));
+    qs[qs.length-1].max=sA;
+  }
+  if(!victim&&P.pfc&&P.ask!=='drops'&&Tend>=30){   // (with PFC off C is trivially unaffected)   // with ask=drops the 60-tick window is still transient: no rate question
+    const b=rateBucket(last30got(H,'C',Tend));
+    qs.push(mk('rate',`整段运行结束时（第 ${Tend} tick），最后 30 tick 里 C 平均每 tick 交付几个包？`,rateLabel('C',b),RATEV.map((v,i)=>[RATETAG[i],rateLabel('C',i)]),{kind:'rate',f:'C',b},true));
+  }
+  // ---- per-step questions ----
+  const kept=[]; let prevT=-1;
+  steps.forEach(S=>{
+    let correct, cands=[], desc, result;
+    if(S.kind==='pause'&&victim){
+      const a=prevT, w=S.t-a, cnt=(X,f)=>X.got[S.t][f||'C']-(a>=0?X.got[a][f||'C']:0), n=cnt(H);
+      correct=num(n,'个');
+      cands=[['flow',cnt(V.flow)],['sameA',cnt(H,'A')],['nohyst',cnt(V.nohyst)],['instant',cnt(V.instant)],['line',w],['half',Math.floor(w/2)],['stuck',0]].map(([g,v])=>[g,num(v,'个')]);
+      desc=`推进到第 ${S.t} tick：${a>=0?`从第 ${a} tick 到这里`:'从开始到这里'}，C 交付了几个包？`;
+      result={kind:'victim',t:S.t,a,n};
+    } else if(S.kind==='pause'){
+      const cur=H.paused[S.t], before=prevT>=0?H.paused[prevT]:[];
+      correct=L(cur);
+      const sp=Vs?Vs.paused[S.t].map(k=>k==='C|3'?'C|4':k):null;
+      cands=[ ...(sp?[['sameprio',L(sp)]]:[]), ['prev',L(before)],
+              ['flow',L(V.flow.paused[S.t],P.cprio===3)], ['hop',L(V.hop.paused[S.t])], ['nohyst',L(V.nohyst.paused[S.t])],
+              ['instant',L(V.instant.paused[S.t])], ['down',downLabel(cur,two)],
+              ['all',L(two?['A|3','C|4','U|3','B|3']:['A|3','C|3','U|3','B|3'])],
+              ['host',L(two?['A|3','C|4']:['A|3','C|3'])],                     // "PAUSE stops only the hosts"
+              ['down',linkName('R|3',two)+' 被 PAUSE'],
+              ...[['A|3'],['U|3'],['B|3'],[two?'C|4':'C|3'],['A|3','U|3','B|3'],['U|3']].map(k=>['part',L(k)]) ];   // partial sets: the spread stopped early
+      desc=`推进到第 ${S.t} tick：哪些链路此刻处于 PAUSE？`;
+      result={kind:'pause',t:S.t,set:cur.slice(),decoy:!!S.decoy};
+    } else {
+      if(S.nodrop) S.t0=Math.max(S.t0,prevT+1);   // the window starts after the tick on screen
+      const dq=[],fs=[]; for(let t=S.t0;t<=S.t;t++) H.drops[t].forEach(x=>{ dq.push(x.q); fs.push(x.f); });
+      const none=NODROP[P.pfc];
+      if(S.nodrop){
+        const vq=[],vf=[]; for(let t=S.t0;t<=S.t;t++) Vh.drops[t].forEach(x=>{ vq.push(x.q); vf.push(x.f); });
+        correct=none;
+        cands=[ ['lowhr',dropLabel(vq,vf)], ['lossy',dropLabel(['ER'],['A','B'])], ['first',dropLabel(['A','C'],['A','C'])], ['port',dropLabel(['U','B'],['A','B'])],
+                ['port',dropLabel(['U','B'],['A','B','C'])], ['port',dropLabel(['U'],['A','C'])], ['port',dropLabel(['B'],['B'])] ];
+      } else {
+        correct=dropLabel(dq,fs);
+        const uniq=[...new Set(fs)], noC=uniq.filter(f=>f!=='C'), withC=[...new Set([...uniq,'C'])];
+        cands=[ ...(P.pfc?[['none',none]]:[]), ['lossy',dropLabel(['ER'],['A','B'])], ['port',dropLabel(['U','B'],['A','B','C'])],
+                ['every',dropLabel(['A','C','U','B'],['A','B','C'])],                                       // "every ingress on the path overflows"
+                ['victim',dropLabel(dq,withC)], ['flow',noC.length?dropLabel(dq,noC):null], ['first',dropLabel(['A','C'],['A','C'])],
+                ['port',dropLabel(['U','B'],['A','B'])], ['first',dropLabel(['A','C'],['A','B','C'])], ['lossy',dropLabel(['ER'],['A','B','C'])],
+                ['port',dropLabel(['U'],['A','C'])], ['port',dropLabel(['B'],['B'])], ...(P.pfc?[]:[['none',none]]) ];
+      }
+      desc=S.t0<S.t?`推进到第 ${S.t} tick：第 ${S.t0}–${S.t} tick 里有没有丢包？丢在哪个队列、丢了谁的包？`:`推进到第 ${S.t} tick：这一 tick 里有没有丢包？丢在哪个队列、丢了谁的包？`;
+      result={kind:'drop',t0:S.t0,t:S.t,qs:[...new Set(dq)],fs:[...new Set(fs)].sort(),nodrop:!!S.nodrop};
+    }
+    qs.push({kind:S.kind,t:S.t,t0:S.t0,decoy:!!S.decoy,desc,correct,cands,result,curL:S.kind==='pause'&&!victim?L(prevT>=0?H.paused[prevT]:[]):null,max:victim&&S.kind==='pause'?S.t-prevT:undefined});
+    kept.push(S); prevT=S.t;
+  });
+  // ---- auto-play: steps that only repeat are shown but not asked ----
+  let lastRule=null, scoredDecoy=false, prefixOk=!!ref; const seq=[setLabel([])], scoredSigs=new Set();
+  // the same physical run as the default except C's priority, the length or the question style: a step the default already
+  // scores (same kind, tick and answer) is not asked again
+  const dsig=key!==fmtParams(DEF)&&['d','xoff','xon','hr','pfc'].every(x=>P[x]===DEF[x])?defScored():null;
+  qs.forEach(q=>{ let auto=false;
+    if(dsig&&q.t>=0&&dsig.has(stepSig(q.kind,q.t,q.correct))) auto=true;
+    if(q.max!=null&&q.kind==='pause'&&parseInt(q.correct,10)===q.max) auto=true;                          // C delivered every tick: nothing to predict
+    if(q.kind==='drop'&&!P.pfc) auto=true;
+    if(two&&q.kind==='pause'&&!victim&&q.t>=0&&Vs&&L(Vs.paused[q.t].map(k=>k==='C|3'?'C|4':k))===q.correct) auto=true;   // C's priority makes no difference here                                                                  // PFC off: the drop location is the egress by construction; the aggregate asks the count
+    if(q.kind==='pause'&&!victim){
+      const b=bare(q.correct); if(seq[seq.length-1]!==b) seq.push(b);
+      if(prefixOk&&seq.length<=ref.length&&seq.every((x,i)=>x===ref[i])) auto=true; else prefixOk=false;   // the default already asked this
+      if(q.decoy&&scoredDecoy) auto=true; }                                                                // at most one scored "unchanged"
+    if(q.correct===lastRule) auto=true;                                                                    // same answer as the last scored step
+    const sig=q.kind+':'+bare(q.correct);
+    if((q.kind==='drop'||q.kind==='pause'&&!victim)&&!q.decoy&&scoredSigs.has(sig)) auto=true;           // a PAUSE set / drop already asked earlier in this run
+    if(!auto){ lastRule=q.correct; if(q.decoy) scoredDecoy=true; scoredSigs.add(sig); }
+    q.auto=auto; });
+  // the PAUSE set on screen is offered on a scored step about three times as often as it is the answer, so picking it scores chance
+  const sp=qs.filter(q=>q.kind==='pause'&&!victim&&!q.auto), nd=sp.filter(q=>q.decoy).length;
+  sp.filter(q=>!q.decoy).sort((x,y)=>hsh(key+x.t)-hsh(key+y.t)).forEach((q,i)=>q.offerCur=i<3*nd);
+  // ---- choices: distractors in priority order, chosen so that the answer is the most "central" choice about one time in four ----
+  const states=[];
+  qs.forEach((q,j)=>{
+    const st={desc:q.desc,result:q.result,rule:q.correct,kind:q.kind,auto:q.auto}, src={};
+    let pick;
+    if(q.fixed){ pick=q.cands.filter(([,l])=>l!==q.correct).map(([g,l])=>{ src[l]=g; return l; }); }
+    else {
+      const seen=new Set([q.correct]), pool=[];
+      const add=(g,l)=>{ if(l&&q.max!=null&&parseInt(l,10)>q.max) return; if(l&&!seen.has(l)){ if(q.curL&&l===q.curL&&!q.offerCur) return; seen.add(l); pool.push([g,l]); } };
+      if(q.kind==='pause'&&!victim) add('none',L([]));
+      q.cands.forEach(([g,l])=>add(g,l));
+      const numQ=/^\d+ /.test(q.correct);
+      if(numQ){ const n=parseInt(q.correct,10), u=q.correct.replace(/^\d+ /,'');   // numeric questions: pad with neighbours on both sides
+        for(const dlt of [...new Set([1,2,3,4,Math.round(n/4),Math.round(n/2)])].filter(x=>x>0)){ add('pad',(n+dlt)+' '+u); if(n-dlt>=0) add('pad',(n-dlt)+' '+u); }
+        if(pool.length<3){ q.max=null; for(let dlt=1;pool.length<3;dlt++) add('pad',(n+dlt)+' '+u); } }   // a tiny window: values above the bound are unavoidable
+      let best=null;
+      if(numQ){   // centrality says nothing about numbers: pick the triple that puts the answer at a hashed rank (0 = smallest of the four),
+        //            preferring misconception values over padding, and never leaving the answer as the only value with neighbours on both sides
+        const n0=parseInt(q.correct,10), v=c=>parseInt(c,10); let bc=1e9;
+        // a count of 0 is necessarily the smallest choice; victim windows end at 0 about one time in four, so the others avoid rank 0
+        const P8=pool.slice(0,14), below=P8.filter(x=>v(x[1])<n0).length, above=P8.length-below;
+        // target rank: the count questions of one run walk through a seeded permutation of 0..3, clamped to the ranks the pool allows
+        // target rank: an independent seeded draw, uniform over the ranks the pool allows (no dependence on earlier steps)
+        const zero=q.kind==='pause'&&victim&&n0>0&&P8.some(x=>v(x[1])===0);   // victim windows always offer "0 个": picking 0 then scores its base rate
+        const rlo=Math.max(0,3-above,zero?1:0), rhi=Math.max(rlo,Math.min(3,below)), rank=rlo+hsh(key+RSALT+j)%(rhi-rlo+1);
+        for(let x=0;x<P8.length;x++) for(let y=x+1;y<P8.length;y++) for(let z=y+1;z<P8.length;z++){
+          const ch=[q.correct,P8[x][1],P8[y][1],P8[z][1]].map(v), r=ch.filter(w=>w<ch[0]).length,
+            nb=i=>ch.some(w=>w===ch[i]-1)&&ch.some(w=>w===ch[i]+1), lone=nb(0)&&![1,2,3].some(nb),
+            mis=[x,y,z].filter(i=>P8[i][0]!=='pad').length, far=[x,y,z].filter(i=>P8[i][0]==='pad').reduce((a,i)=>a+Math.min(5,Math.abs(v(P8[i][1])-ch[0])),0),
+            lenU=ch.filter(w=>String(w).length===String(ch[0]).length).length===1,   // the only 1-digit / 2-digit value
+            difL=ch.filter(w=>String(w).length<String(ch[0]).length).length,                  // shorter numbers than the answer: "pick a 2-digit one"
+            c=100*Math.abs(r-rank)+10*lone+5*lenU+0.6*difL-mis-0.01*far;
+          if(zero&&!ch.includes(0)) continue;
+          if(c<bc){ bc=c; best=[x,y,z]; } }
+        pick=best.map(i=>{ src[P8[i][1]]=P8[i][0]; return P8[i][1]; });
+      } else {
+      // ... and, as a second goal, the longest label about one time in four
+      const P8=pool.slice(0,9), want=hsh(key+'|'+j)%2===0, wantL=hsh(key+'|L'+j)%4===0,
+        must=P8.findIndex(x=>x[0]==='sameprio'||q.kind==='drop'&&P.pfc&&x[1]===NODROP[1]);   // always offered: the same-priority run; "no drop" when PFC is on
+      for(const useL of [true,false]){
+      combos: for(let x=0;x<P8.length;x++) for(let y=x+1;y<P8.length;y++) for(let z=y+1;z<P8.length;z++){
+        if(must>=0&&x!==must&&y!==must&&z!==must) continue;
+        const ch=[q.correct,P8[x][1],P8[y][1],P8[z][1]], sc=ch.map(c=>centrality(c,ch)), top=sc[0]>=Math.max(sc[1],sc[2],sc[3]),
+          lng=ch[0].length>=Math.max(ch[1].length,ch[2].length,ch[3].length);
+        if(top===want&&(!useL||lng===wantL)){ best=[x,y,z]; break combos; } }
+      if(best) break; }
+      if(!best) best=must>0?[0,must,must===1?2:1]:[0,1,2].filter(i=>i<P8.length);
+      pick=best.map(i=>{ src[P8[i][1]]=P8[i][0]; return P8[i][1]; });
+      }
+    }
+    st.choices=order([q.correct,...pick],key+OSALT+j); st.src=src;
+    states.push(st);
+  });
+  // fill each state with the tick it shows; state j shows the tick of question j-1 (state 0 and every aggregate question: before tick 0)
+  const view=(t,hide)=>t<0?{t:-1,cnt:Object.fromEntries(Object.keys(H.cnt).map(k=>[k,0])),eqR:0,paused:[],got:{A:0,B:0,C:0},sent:{A:0,B:0,C:0},drops:0,wire:[],ctl:[],ev:[]}:
+    {t,cnt:Object.fromEntries(Object.keys(H.cnt).map(k=>[k,H.cnt[k][t]])),eqR:H.eqR[t],paused:H.paused[t],got:H.got[t],sent:H.sent[t],
+     drops:H.drops.slice(0,Math.min(t+1,hide==null?t+1:hide)).reduce((a,x)=>a+x.length,0),wire:H.wire[t],ctl:H.ctl[t],ev:H.ev[t],hide};
+  // a state shown right before a drop question must not reveal drops that belong to that question
+  states.forEach((s,j)=>{ const t=j?qs[j-1].t:-1, nx=qs[j], hide=nx.kind==='drop'&&nx.t0<=t?nx.t0:null; Object.assign(s,view(t,hide)); });
+  const fin=view(qs.length?qs[qs.length-1].t:-1); fin.done=true; states.push(fin);
+  if(Tend>fin.t){ fin.done=false; fin.tail=true; fin.rule=`继续到第 ${Tend} tick`; fin.choices=null; fin.desc=fin.rule;
+    const end=view(Tend); end.done=true; states.push(end); }
+  return {states,H,P,steps:kept,Tend,pre:qs.length-kept.length};
+}
+// ---- independent oracle: shift-register pipes per link, plain arrays per ingress class; same model, written separately ----
+function oracle(P){
+  const {d,xoff,xon,hr,pfc,cprio,T}=P;
+  const pr={A:3,B:3,C:cprio}, hops={A:3,B:2,C:3};
+  const pipe={}; ['A','C','U','B','R','D'].forEach(l=>pipe[l]=Array.from({length:d},()=>[]));
+  const back={}; ['A','B','C'].forEach(f=>back[f]=Array.from({length:hops[f]*d},()=>[]));  // feedback (NAK) pipes
+  const pfcPipe={}; ['A','C','U','B'].forEach(l=>pfcPipe[l]=Array.from({length:d},()=>[]));
+  const route={A:{A:'U',U:'R'},B:{B:'R'},C:{C:'U',U:'D'}};
+  const Q={}; // sw.inl.prio.out -> [ {f,psn} ]
+  const sws={S1:['A3','A4','C3','C4'],S2:['U3','U4','B3','B4']};
+  const ptr={'S1U':0,'S2R':0,'S2D':0};
+  const stop={}; const outstanding={};
+  const nxt={A:0,B:0,C:0}, una={A:0,B:0,C:0}, last={A:0,B:0,C:0}, ep={A:0,B:0,C:0}, nk={A:false,B:false,C:false}, eh={A:[],B:[],C:[]};
+  const res={paused:[],drops:[],got:[],maxc:{}};
+  const occ=(sw,cls)=>['U','R','D'].reduce((a,o)=>a+((Q[sw+cls+o]||[]).length),0);
+  const egr=(sw,o)=>sws[sw].reduce((a,c)=>a+((Q[sw+c+o]||[]).length),0);
+  for(let t=0;t<T;t++){
+    // pipes shift: element 0 arrives now
+    for(const l in pfcPipe){ const a=pfcPipe[l].shift(); pfcPipe[l].push([]); a.forEach(m=>stop[l+m.p]=m.on); }
+    for(const f in back){ const a=back[f].shift(); back[f].push([]); a.forEach(e=>{ nxt[f]=e; last[f]=t; }); }
+    for(const f of ['A','B','C']){ const u=t-hops[f]*d>=0?eh[f][t-hops[f]*d]:0; if(u>una[f]){ una[f]=u; last[f]=t; } if(nxt[f]>una[f]&&t-last[f]>=8*d){ nxt[f]=una[f]; last[f]=t; } }
+    const dropped=[];
+    const sh={}; for(const l of ['A','C','U','B','R','D']){ sh[l]=pipe[l].shift(); pipe[l].push([]); }
+    for(const l of (t%2?['D','R','B','U','C','A']:['A','C','U','B','R','D'])){ const a=sh[l];
+      for(const x of a){
+        if(l==='R'||l==='D'){ if(x.psn===ep[x.f]){ ep[x.f]++; nk[x.f]=false; } else if(x.psn>ep[x.f]&&!nk[x.f]){ nk[x.f]=true; back[x.f][hops[x.f]*d-1].push(ep[x.f]); } continue; }
+        const sw=LINKS[l].to, o=route[x.f][l], cls=l+x.p;
+        const full=pfc?occ(sw,cls)>=xoff+hr:egr(sw,o)>=xoff+hr;
+        if(full){ dropped.push((pfc?l:'E'+o)+x.f); continue; }
+        (Q[sw+cls+o]=Q[sw+cls+o]||[]).push(x);
+      } }
+    // send
+    const send=(l,x)=>pipe[l][d-1].push(x);
+    for(const f of ['A','B','C']){ const l=PATH[f][0]; if(!stop[l+pr[f]]) send(l,{f,psn:nxt[f]++,p:pr[f]}); }
+    for(const [sw,o] of [['S1','U'],['S2','R'],['S2','D']]){
+      let c=LINKS[o].cap; const cl=sws[sw];
+      while(c>0){ let hit=-1; for(let j=0;j<cl.length;j++){ const i=(ptr[sw+o]+j)%cl.length, q=Q[sw+cl[i]+o]; if(q&&q.length&&!stop[o+cl[i][1]]){ hit=i; break; } }
+        if(hit<0) break; send(o,Q[sw+cl[hit]+o].shift()); ptr[sw+o]=(hit+1)%cl.length; c--; } }
+    if(pfc) for(const sw of ['S1','S2']) for(const cls of sws[sw]){ const n=occ(sw,cls), l=cls[0], p=+cls[1];
+      if(!outstanding[cls]&&n>xoff){ outstanding[cls]=true; pfcPipe[l][d-1].push({p,on:true}); }
+      else if(outstanding[cls]&&n<=xon){ outstanding[cls]=false; pfcPipe[l][d-1].push({p,on:false}); } }
+    for(const f of ['A','B','C']) eh[f][t]=ep[f];
+    for(const sw of ['S1','S2']) for(const cls of sws[sw]){ res.maxc[cls]=Math.max(res.maxc[cls]||0,occ(sw,cls)); }
+    res.paused.push(Object.keys(stop).filter(k=>stop[k]).map(k=>k[0]+'|'+k[1]).sort());
+    res.drops.push(dropped.sort()); res.got.push({...ep});
+  }
+  return res;
+}
+// ---- closed forms used in the prose ----
+function headroomBytes(rateGbps,meters,nsPerM,maxFrameB){ const prop=2*meters*nsPerM*rateGbps/8; return {prop, frames:2*maxFrameB, total:prop+2*maxFrameB}; }
+function wireBytes(payload,reth){ return 20+14+20+8+12+(reth?16:0)+payload+4+4; }
+const PRESET_SRC=['d=2 xoff=8 xon=4 hr=4 pfc=1 cprio=3 T=50','d=4 xoff=8 xon=4 hr=4 pfc=1 cprio=3 T=60 ask=drops','d=4 xoff=8 xon=4 hr=8 pfc=1 cprio=3 T=60 ask=drops','d=2 xoff=8 xon=4 hr=4 pfc=0 cprio=3 T=64','d=2 xoff=8 xon=4 hr=4 pfc=1 cprio=4 T=56','d=2 xoff=8 xon=4 hr=4 pfc=1 cprio=3 T=50 ask=victim'];
+function last30(P,f,T,what){ const H=simulate({...P,T}), a=H[what||'got']; return a[T-1][f]-a[T-31][f]; }   // = the widget's "近 30 tick" column at the last tick
+function choiceGuessers(){ // simple guessers that read only the choice set or the screen; each must stay near chance
+  const size=c=>c.split('、').length;
+  return {
+    first:(s)=>s.choices[0], last:(s)=>s.choices[s.choices.length-1],
+    longest:(s)=>s.choices.reduce((a,c)=>c.length>a.length?c:a),
+    shortest:(s)=>s.choices.reduce((a,c)=>c.length<a.length?c:a),
+    sharedToken:(s)=>{ let best=null,bv=-1; for(const c of s.choices){ const v=centrality(c,s.choices); if(v>bv){ bv=v; best=c; } } return best; },
+    majoritySize:(s)=>{ const m={}; s.choices.forEach(c=>m[size(c)]=(m[size(c)]||0)+1); const k=Object.keys(m).sort((a,b)=>m[b]-m[a])[0]; return s.choices.find(c=>String(size(c))===k); },
+    leastCentral:(s)=>{ let best=null,bv=1e9; for(const c of s.choices){ const v=centrality(c,s.choices); if(v<bv){ bv=v; best=c; } } return best; },
+    middleNumber:(s)=>{ const ns=s.choices.map(c=>parseFloat(c.replace(/^[^\d]*/,''))); if(ns.some(isNaN)) return s.choices[1]; const so=ns.slice().sort((a,b)=>a-b); return s.choices[ns.indexOf(so[1])]; },
+    notLongest:(s)=>{ const L=s.choices.reduce((a,c)=>c.length>a.length?c:a); return s.choices.find(c=>c!==L); },
+    noSuffix:(s)=>{ const ok=s.choices.filter(c=>!/只停去 R|S2→R(·P\d)? 被 PAUSE/.test(c)); return ok[0]||s.choices[0]; },
+    // count questions ("13 个", "4 条"): guessers that read only the magnitudes
+    maxNum:(s)=>byRank(s,ns=>ns.length-1), minNum:(s)=>byRank(s,()=>0), secondLargest:(s)=>byRank(s,ns=>ns.length-2),
+    pickZero:(s)=>s.choices.find(c=>/^0 /.test(c))||null,
+  };
+  function byRank(s,f){ if(!s.choices.every(c=>/^\d+ /.test(c))) return null; const ns=s.choices.map(c=>parseInt(c,10)), so=ns.slice().sort((a,b)=>a-b); return s.choices[ns.indexOf(so[f(so)])]; }
+}
+function selfTest(){
+  const fails=[], pos=[0,0,0,0], G=choiceGuessers(), gs={}, cur={n:0,acc:0,chance:0}, kpos={};
+  Object.keys(G).forEach(g=>gs[g]={n:0,ok:0});
+  const tally=(key,g,ok)=>{ const x=gs[key+':'+g]=gs[key+':'+g]||{n:0,ok:0}; x.n++; if(ok) x.ok++; };
+  const scoredSeq={};
+  const check=(src)=>{ const P=parseInput(src), T=trace(P), H=T.H, O=oracle(P), two=P.cprio===4;
+    for(let t=0;t<P.T;t++){
+      if(O.paused[t].join()!==H.paused[t].join()){ fails.push(`${src} t${t}: paused ${H.paused[t]} vs oracle ${O.paused[t]}`); break; }
+      if(['A','B','C'].some(f=>O.got[t][f]!==H.got[t][f])){ fails.push(`${src} t${t}: delivered differs from oracle`); break; }
+      if(H.drops[t].map(x=>x.q+x.f).sort().join()!==O.drops[t].join()){ fails.push(`${src} t${t}: drops differ from oracle`); break; } }
+    for(const k in O.maxc){ const hk=k[0]+k[1]; if(O.maxc[k]!==H.maxc[hk]) fails.push(`${src}: max counter ${hk}`);
+      if(P.pfc){ const cap=LINKS[k[0]].cap; if(H.maxc[hk]>P.xoff+Math.min(P.hr,2*P.d*cap)) fails.push(`${src}: ${hk} max ${H.maxc[hk]} exceeds XOFF+min(hr,2dr)`); } }
+    const nd=H.drops.reduce((a,x)=>a+x.length,0);
+    if(P.pfc&&P.hr>=4*P.d&&nd) fails.push(`${src}: drops although hr ≥ 2·d·2`);
+    if(!P.pfc&&H.paused.some(x=>x.length)) fails.push(`${src}: paused with PFC off`);
+    const Vs=two?simulate({...P,cprio:3}):null;
+    let decoys=0, lastRule=null; const seq=[], seen=new Set();
+    T.states.forEach((s,j)=>{ if(!s.choices) return;
+      if(!s.choices.includes(s.rule)) fails.push(`${src} #${j}: answer not in choices`);
+      if(new Set(s.choices).size!==s.choices.length) fails.push(`${src} #${j}: duplicate choices`);
+      if(s.choices.length!==4) fails.push(`${src} #${j}: not 4 choices`);
+      if(s.choices.some(c=>c!==s.rule&&!s.src[c])) fails.push(`${src} #${j}: a distractor without a misconception`);
+      if(two&&s.choices.some(c=>c.includes('只停去 R'))) fails.push(`${src} #${j}: per-flow label is meaningless when C is on P4`);
+      const r=s.result;
+      if(r.kind==='pause'&&s.rule!==setLabel(H.paused[r.t],false,two)) fails.push(`${src} #${j}: rule mismatch`);
+      if(r.kind==='pause'&&r.decoy&&s.rule!==setLabel(s.paused,false,two)) fails.push(`${src} #${j}: decoy step changes the set`);
+      if(r.kind==='drop'){ const any=H.drops.slice(r.t0,r.t+1).some(x=>x.length);
+        if(r.nodrop===any) fails.push(`${src} #${j}: drop answer disagrees with the run`);
+        if(P.pfc&&!s.choices.includes(NODROP[1])) fails.push(`${src} #${j}: PFC on, but "不丢包" not offered`);
+        const vis=H.drops.slice(0,Math.max(0,s.t+1)).reduce((a,x,i)=>a+(i<r.t0?x.length:0),0); if(s.drops!==vis) fails.push(`${src} #${j}: state before a drop question shows its drops`); }
+      if(r.kind==='pause'&&Vs){ const sp=setLabel(Vs.paused[r.t].map(k=>k==='C|3'?'C|4':k),false,true); if(sp!==s.rule&&!s.choices.includes(sp)) fails.push(`${src} #${j}: same-priority distractor missing`); }
+      if(r.kind==='rate'&&rateLabel(r.f,rateBucket(last30got(H,r.f,T.Tend)))!==s.rule) fails.push(`${src} #${j}: rate answer`);
+      if(r.kind==='links'&&everPaused(H)!==r.n) fails.push(`${src} #${j}: links-ever-paused answer`);
+      if(r.kind==='drops'&&H.drops.flat().length!==r.n) fails.push(`${src} #${j}: total-drops answer`);
+      if(r.kind==='stall'&&stall(H,'C')!==r.n) fails.push(`${src} #${j}: stall answer`);
+      if(r.kind==='peak'&&(O.maxc.A3!==r.n||H.drops.flat().length)) fails.push(`${src} #${j}: peak answer`);
+      if(r.kind==='dropsA'){ const a=T.Tend-r.w, od=O.drops.slice(a+1).flat().filter(x=>x.endsWith('A')).length; if(od!==r.n||H.sent[T.Tend].A-(a>=0?H.sent[a].A:0)!==r.sA) fails.push(`${src} #${j}: dropsA answer`); }
+      if(r.kind==='victim'&&H.got[r.t].C-(r.a>=0?H.got[r.a].C:0)!==r.n) fails.push(`${src} #${j}: victim window answer`);
+      if(s.auto) return;
+      // ---- scored steps: no near-duplicates, no leak through the choice set or the screen ----
+      if(r.kind==='pause'&&r.decoy) decoys++;
+      if(s.rule===lastRule) fails.push(`${src} #${j}: two consecutive scored steps share the answer`);
+      lastRule=s.rule; seq.push(r.kind+'@'+(r.t??-1)+':'+bare(s.rule));
+      { const sig=r.kind+':'+bare(s.rule); if(r.kind!=='victim'&&!r.decoy&&seen.has(sig)) fails.push(`${src} #${j}: scored step repeats an earlier answer`); seen.add(sig); }
+      const ap=s.choices.indexOf(s.rule); pos[ap]++; (kpos[r.kind]=kpos[r.kind]||[0,0,0,0])[ap]++;
+      for(const g in G){ const ok=G[g](s)===s.rule; gs[g].n++; if(ok) gs[g].ok++; tally(r.kind,g,ok); }
+      if(r.kind==='pause'&&!P.ask.startsWith('v')){ const c=setLabel(s.paused,false,two); cur.n++; cur.chance+=1/4; cur.acc+=s.choices.includes(c)?(c===s.rule?1:0):1/4; }
+      if(r.kind==='pause'){   // the event log while predicting: nothing it lists may announce a PAUSE / resume that lands after the shown tick
+        const prev=T.states[j-1];
+        for(let t=Math.max(0,(prev?prev.t:-1)+1);t<=s.t;t++) for(const e of H.ev[t]) if((e.k==='sendPause'||e.k==='sendResume')&&t+P.d>s.t){
+          const shown=eventsText(H,prev?prev.t:-1,s.t,prev?prev.hide:null,s.hide,P.d).some(x=>x.t===t&&/XOFF|XON/.test(x.x)); if(shown) fails.push(`${src} #${j}: log announces a pending PAUSE`); } }
+    });
+    if(decoys>1) fails.push(`${src}: ${decoys} scored "unchanged" steps`);
+    scoredSeq[src]=seq;
+    return T; };
+  PRESET_SRC.forEach(check);   // PFC frames in flight would mark the links about to change: the UI hides them while predicting
+  // presets other than the default must ask something the default does not
+  PRESET_SRC.slice(1).forEach(src=>{ if(scoredSeq[src].every(x=>scoredSeq[PRESET_SRC[0]].includes(x))) fails.push(`${src}: scored steps only repeat the default's`);
+    scoredSeq[src].filter(x=>!x.includes('@-1:')&&scoredSeq[PRESET_SRC[0]].includes(x)).forEach(x=>fails.push(`${src}: scores the default's step ${x} again`)); });
+  { const pp=[0,0,0,0]; PRESET_SRC.forEach(src=>{ const T=trace(parseInput(src)); T.states.forEach(s=>{ if(s.choices&&!s.auto) pp[s.choices.indexOf(s.rule)]++; }); });
+    const n=pp.reduce((a,b)=>a+b,0); if(pp.some(c=>c/n>0.40)) fails.push(`presets: answer position ${pp}`); selfTest.ppos=pp; }
+  let seed=11; const rnd=n=>{ seed=(seed*1103515245+12345)%2147483648; return Math.floor(seed/2147483648*n); };
+  for(let i=0;i<240;i++){ const d=1+rnd(4), xoff=3+rnd(12), xon=rnd(xoff), hr=rnd(14), pfc=rnd(5)?1:0, cprio=rnd(3)?3:4, T=20+rnd(90), ask=ASKS[rnd(6)%3===0?rnd(3):0];
+    check(`d=${d} xoff=${xoff} xon=${xon} hr=${hr} pfc=${pfc} cprio=${cprio} T=${T} ask=${ask}`); }
+  let s2=987654; const r2=n=>{ s2=(s2*48271)%2147483647; return s2%n; };   // a second, independent generator that forces every question style
+  for(let i=0;i<300;i++){ const d=1+r2(5), xoff=3+r2(15), xon=r2(xoff), hr=r2(20), pfc=r2(4)?1:0, cprio=r2(2)?3:4, T=30+r2(120), ask=ASKS[r2(3)];
+    check(`d=${d} xoff=${xoff} xon=${xon} hr=${hr} pfc=${pfc} cprio=${cprio} T=${T} ask=${ask}`); }
+  for(let i=0;i<300;i++){ const d=1+r2(5), xoff=3+r2(15), xon=r2(xoff), hr=r2(20), pfc=r2(6)?1:0, T=30+r2(120), ask=ASKS[i%3];   // more of the rarer aggregate kinds
+    check(`d=${d} xoff=${xoff} xon=${xon} hr=${hr} pfc=${pfc} cprio=3 T=${T} ask=${ask}`); }
+  { const n=pos.reduce((a,b)=>a+b,0); if(pos.some(c=>Math.abs(c/n-0.25)>0.04)) fails.push(`answer position is guessable: ${pos}`); }
+  for(const k in kpos){ const n=kpos[k].reduce((a,b)=>a+b,0); if(n>=100&&kpos[k].some(c=>Math.abs(c/n-0.25)>0.08)) fails.push(`answer position of "${k}" questions: ${kpos[k]}`); }   // smaller kinds: reported in selfTest.stats.kpos
+  // pooled over all kinds (≤ 30 %), and per question kind with n ≥ 40 (≤ 35 %)
+  for(const g in gs){ const n=gs[g].n, a=gs[g].ok/n, perKind=g.includes(':');
+    if(!perKind&&a>0.30) fails.push(`guesser "${g}" scores ${(100*a).toFixed(1)}% on ${n} scored steps`);
+    if(perKind&&n>=40&&a>0.35) fails.push(`guesser "${g}" scores ${(100*a).toFixed(1)}% on ${n} scored steps`); }
+  if(cur.acc/cur.n>0.30) fails.push(`"pick the PAUSE set on screen" scores ${(100*cur.acc/cur.n).toFixed(1)}%`);
+  selfTest.stats={pos,gs,cur,kpos};
+  // ---- every number quoted in the prose ----
+  const want=(c,m)=>{ if(!c) fails.push('prose: '+m); };
+  const P0=parseInput(PRESET_SRC[0]), T0=trace(P0), H0=T0.H, S0=T0.states, R0=S0.filter(s=>s.result).map(s=>s.result);
+  const kinds=S0.filter(s=>s.choices).map(s=>(s.auto?'auto-':'')+s.result.kind+(s.result.t??'')).join();
+  want(kinds==='links,rate,pause23,drop24,pause30,pause33,pause38,auto-pause44,pause47'&&T0.Tend===49&&S0[9].tail&&!S0[9].choices&&S0.length===11,'default: steps 1-9 as described, step 10 runs to tick 49');
+  want(R0[0].n===4&&S0[0].rule==='4 条'&&[...new Set(H0.paused.flat())].sort().join()==='A|3,B|3,C|3,U|3','default step 1: 4 links paused (A→S1, C→S1, S1→S2, B→S2), never S2→R');
+  want(S0[1].rule===rateLabel('C',2)&&last30got(H0,'C',49)===15,'default step 2: C about 1/2 per tick');
+  const L=x=>setLabel(x);
+  want(L(R0[2].set)==='S1→S2、B→S2 被 PAUSE'&&R0[3].nodrop&&L(R0[4].set)==='S1→S2、B→S2 被 PAUSE'&&R0[4].decoy&&!S0[4].auto&&L(R0[5].set)==='A→S1、C→S1、S1→S2、B→S2 被 PAUSE'&&L(R0[6].set)==='A→S1、C→S1 被 PAUSE'&&L(R0[7].set)==='A→S1、C→S1 被 PAUSE'&&S0[7].auto&&R0[8].set.length===0,'default: sets of steps 3-9, step 8 auto-played');
+  want(R0[3].kind==='drop'&&R0[3].t0===24&&R0[3].t===24&&R0[3].nodrop&&S0[3].t===23,'default step 4: shown at tick 23, asks about tick 24: no drop');
+  want(H0.cnt.U3[23]===10&&H0.cnt.B3[23]===10&&H0.maxc.U3===10&&H0.maxc.B3===10&&P0.xoff+P0.hr===12,'default: S2 counters 10 at tick 23, peak 10, room for 12');
+  want(H0.cnt.U3[30]===7&&H0.cnt.B3[30]===7&&H0.cnt.A3[30]===8&&H0.cnt.C3[30]===8,'default step 5: S2 at 7, S1 at 8');
+  want(H0.cnt.A3[33]===11&&H0.cnt.C3[33]===11&&H0.cnt.A3[34]===12&&H0.cnt.C3[34]===12,'default: S1 counters 11 at tick 33, 12 at tick 34');
+  want(H0.cnt.A3[44]===5&&H0.cnt.C3[44]===5,'default step 8: S1 counters 5 at tick 44');
+  { const H=simulate({...P0,T:200}); want([...Array(100).keys()].every(i=>H.paused[60+i].join()===H.paused[90+i].join()),'default: PAUSE pattern has period 30'); }
+  const evAt=(t,k,l)=>H0.ev[t].find(e=>e.k===k&&e.link===l);
+  want(evAt(20,'sendPause','B')&&evAt(20,'sendPause','B').c===9&&evAt(21,'sendPause','U')&&evAt(21,'sendPause','U').c===9&&evAt(22,'pauseOn','B')&&evAt(23,'pauseOn','U'),'default: S2 sends PAUSE at 20/21 (count 9), effective 22/23');
+  want(evAt(31,'sendPause','A')&&evAt(31,'sendPause','C')&&evAt(33,'pauseOn','A')&&evAt(33,'pauseOn','C'),'default: S1 pauses A and C at 31, effective 33');
+  want(evAt(35,'sendResume','B')&&evAt(35,'sendResume','B').c===4&&evAt(36,'sendResume','U')&&evAt(37,'pauseOff','B')&&evAt(38,'pauseOff','U'),'default: S2 resumes at 35/36 (count 4), effective 37/38');
+  want(evAt(45,'sendResume','A')&&evAt(45,'sendResume','A').c===4&&evAt(47,'pauseOff','C'),'default: S1 resumes at 45 (count 4), effective 47');
+  want(H0.maxc.A3===12&&H0.maxc.C3===12&&P0.xoff+2*P0.d*1===12,'default: S1 peaks 12 = 8 + 2·2·1');
+  { const H2=simulate({...P0,hr:2}), h2=H2.drops.slice(0,25).flat(); want(H0.drops.flat().length===0&&h2.length>0&&h2.every(x=>x.sw==='S2')&&H2.drops.findIndex(x=>x.length)===22&&H2.drops[22].every(x=>x.q==='U'),'default: zero drops; with hr=2, S2\'s S1 ingress overflows from tick 22'); }
+  want(H0.got.every((g,t)=>t<6||g.A===Math.floor((t-4)/2)),'default: A delivers steadily at 1/2 per tick');
+  want(['A','B','C'].every(f=>last30(P0,f,50)===15)&&['A','B','C'].every(f=>last30(P0,f,200)===15),'default: last 30 ticks 15/15/15 (0.5 each), also at T=200');
+  want(S0.filter(s=>s.choices).flatMap(s=>Object.values(s.src||{})).filter((v,i,a)=>a.indexOf(v)===i).length>=10,'default exercises many misconceptions');
+  // experiment 2: the victim (preset 5 = the default run, asking about C)
+  const T5=trace(parseInput(PRESET_SRC[5])), S5=T5.states.filter(s=>s.choices);
+  want(stall(H0,'C')===15&&H0.got[26].C===21&&H0.got[41].C===21&&H0.got[42].C===22,'exp2: C stalls 15 ticks, 21 from tick 26 through 41, resumes at 42');
+  want(S5.map(s=>s.result.kind+(s.result.t??'')+':'+s.result.n).join()==='stall:15,victim23:18,victim33:3,victim38:0,victim47:6'&&S5.every(s=>!s.auto),'exp2: preset asks stall 15, then C 18 / 3 / 0 / 6');
+  want(H0.got[38].A-H0.got[33].A===3,'exp2: A delivers 3 in ticks 33-38');
+  // experiment 1: headroom
+  const minHr=d=>{ let h=0; while(simulate(parseInput(`d=${d} xoff=8 xon=4 hr=${h} pfc=1 T=200`)).drops.flat().length) h++; return h; };
+  want(minHr(2)===4&&minHr(3)===6&&minHr(4)===8,'exp1: minimal lossless headroom 4/6/8 for d=2/3/4');
+  want([2,3,4].every(d=>simulate(parseInput(`d=${d} xoff=8 xon=4 hr=${2*d} pfc=1 T=200`)).maxc.U3===8+d),'exp1: S2 S1-ingress peak XOFF + d = 10/11/12');
+  const P1=parseInput(PRESET_SRC[1]), T1=trace(P1), R1=T1.states.filter(s=>s.result).map(s=>s.result);
+  want(R1[0].kind==='drops'&&R1[0].n===13&&bursts(T1.H).join()==='5,8','exp1: aggregate question 13 drops = 5 + 8');
+  const d1=R1.find(r=>r.kind==='drop'); want(d1&&d1.t0===30&&d1.t===32&&d1.qs.join()==='U,B'&&d1.fs.join()==='A,B,C','exp1: first drops at S2 ingress in ticks 30-32 hit A, B and C');
+  const d1b=R1.filter(r=>r.kind==='drop')[1]; want(d1b&&d1b.qs.slice().sort().join()==='A,C'&&d1b.fs.join()==='A,C'&&d1b.t0===41&&d1b.t===44,'exp1: second drops at S1 ingress ticks 41-44, A and C');
+  want(T1.H.drops.flat().length===13,'exp1: 13 drops in 60 ticks');
+  const T1b=trace(parseInput(PRESET_SRC[2])), R1b=T1b.states.filter(s=>s.result).map(s=>s.result);
+  want(T1b.H.drops.flat().length===0&&T1b.H.maxc.A3===16&&16===8+2*4*1&&R1b[0].kind==='peak'&&R1b[0].n===16&&!T1b.states[0].auto,'exp1: hr=8 at d=4 is lossless; the preset asks the S1 peak 16 = 8 + 2·4·1');
+  want(!R1b.some(r=>r.kind==='drop'),'exp1: hr=8 asks no drop step (the peak decides it)');
+  want(R1.filter((r,i)=>!T1.states.filter(s=>s.result)[i].auto).map(r=>r.kind+(r.t??'')).join()==='drops,drop32,drop44','exp1 (hr=4): scored steps are the total, then the drops at ticks 32 and 44');
+  want(last30(P1,'A',60)===15&&last30(P1,'B',60)===14&&last30(P1,'C',60)===4,'exp1: last 30 of 60 ticks A 15 (0.50), B 14 (0.47), C 4 (0.13)');
+  want(last30(P1,'A',200)===6&&last30(P1,'B',200)===10&&last30(P1,'C',200)===2,'exp1: last 30 of 200 ticks A 6, B 10, C 2');
+  want(T1.H.maxc.A3===12&&T1.H.maxc.C3===12,'exp1: S1 ingress peak 12 with d=4 hr=4');
+  want(T1.states.some(s=>s.hide===41),'exp1: the tick-41 drops are hidden before their question');
+  // experiment 3: PFC off
+  const P3=parseInput(PRESET_SRC[3]), T3=trace(P3), R3=T3.states.filter(s=>s.result).map(s=>s.result);
+  const dr3=R3.filter(r=>r.kind==='drop');
+  want(dr3.length===1&&dr3[0].qs.join()==='ER'&&dr3[0].fs.join()==='A,B'&&dr3[0].t0===15&&dr3[0].t===63&&T3.H.drops.findIndex(x=>x.length)===15,'exp3: drops from tick 15, only S2→R egress, flows A and B');
+  { const S3=T3.states.filter(s=>s.choices); want(S3.map(s=>(s.auto?'auto-':'')+s.result.kind+(s.result.n??'')).join()==='rate,dropsA15,auto-drop'&&S3[0].rule===rateLabel('A',0)&&S3[1].result.sA===30,'exp3: scored: A rate about 0, then "A sends 30, how many dropped" = 15; the drop location is auto-played'); }
+  want(simulate(P3).drops.slice(15,64).every(x=>x.length),'exp3: drops every tick 15-63');
+  want(last30(P3,'A',64)===1&&last30(P3,'B',64)===1&&last30(P3,'C',64)===30,'exp3: last 30 ticks 1/1/30 (0.03/0.03/1.00)');
+  { const H=simulate(P3), dA=H.drops.slice(34).flat().filter(x=>x.f==='A').length; want(dA===15&&last30(P3,'A',64,'sent')===30,'exp3: in the last 30 ticks A sends 30 and loses 15 (p = 1/2)'); }
+  want(2*3*P3.d===12&&simulate(P3).sent[63].A===64,'exp3: A RTT 12 ticks, A sends every tick');
+  { const W=12, p=0.5, eta=(1-p)/(1-p+W*p); want(Math.abs(eta-1/13)<1e-12&&eta.toFixed(2)==='0.08','exp3: eta = 1/13 ≈ 0.08'); }
+  // experiment 4: other priority
+  const P4=parseInput(PRESET_SRC[4]); want(last30(P4,'A',56)===15&&last30(P4,'B',56)===15&&last30(P4,'C',56)===30,'exp4: last 30 ticks 15/15/30: C back to 1');
+  const T4=trace(P4); want(!T4.H.paused.some(x=>x.includes('C|3')||x.includes('C|4')||x.includes('U|4')),'exp4: C path never paused');
+  want(T4.H.maxc.C4===0&&T4.H.maxc.U4===0&&T4.H.paused.some(x=>x.includes('A|3')),'exp4: P4 counters stay 0, A→S1 still paused');
+  want([...new Set(T4.H.paused.flat())].sort().join()==='A|3,B|3,U|3'&&!T4.states.some(s=>s.result&&s.result.kind==='links'),'exp4: 3 links ever paused (not asked: it would rule out "C is stopped too")');
+  want(T4.H.paused[33].join()==='A|3,B|3,U|3'&&T4.H.paused[38].join()==='A|3'&&T4.H.paused[53].join()==='B|3,U|3','exp4: sets at ticks 33, 38, 53');
+  want(T4.states.filter(s=>s.choices).map(s=>(s.auto?'auto-':'')+s.result.kind+(s.result.t??'')).join()==='rate,auto-pause23,auto-drop24,auto-pause30,pause33,pause38,auto-pause44,auto-pause47,auto-pause53'&&T4.states[0].rule===rateLabel('C',3),'exp4: scored: C rate about 1, then ticks 33 and 38; ticks where C\'s priority makes no difference are auto-played');
+  // ---- real-world numbers ----
+  const hb=headroomBytes(100,100,5,wireBytes(4096,true)-20);
+  want(hb.prop===12500&&wireBytes(4096,true)-20===4174&&hb.frames===8348&&hb.total+64===20912,'headroom 12500 + 8348 + 64 = 20912 B');
+  want(wireBytes(4096,false)===4178&&wireBytes(4096,true)===4194&&(4096/4178*100).toFixed(2)==='98.04'&&(4096/4194*100).toFixed(2)==='97.66','wire efficiency 98.04 / 97.66');
+  want((1<<20)/4096===256&&100e9*1e-6/8===12500&&(20912/1024).toFixed(1)==='20.4','256 packets, 12.5 KB per µs, 20.4 KiB');
+  want((512/100).toFixed(2)==='5.12'&&(65535*512/100/1000).toFixed(1)==='335.5','pause quanta 5.12 ns, max 335.5 µs');
+  return fails;
+}
+if(typeof window==='undefined'){ const f=selfTest(); console.log(f.length?'FAIL\n'+f.join('\n'):'self-test ok'); if(f.length) process.exitCode=1; }
+</script>
+<script>
+const $=s=>document.querySelector(s);
+const TEXCOL={'#000001':'var(--blue)','#000002':'var(--yellow)','#000003':'var(--teal)','#000004':'var(--red)'};
+function renderTex(){
+  document.querySelectorAll('.tex').forEach(el=>{
+    const tex=el.dataset.src||el.textContent; el.dataset.src=tex;
+    if(window.katex){ try{ katex.render(tex,el,{output:'mathml',displayMode:el.classList.contains('display'),throwOnError:false,colorIsTextColor:true});
+      el.querySelectorAll('[mathcolor]').forEach(n=>{const c=TEXCOL[n.getAttribute('mathcolor').toLowerCase()]; if(c){n.removeAttribute('mathcolor'); n.style.color=c;}}); return; }catch(e){} }
+    el.textContent=tex;
+  });
+}
+$('#openAll').addEventListener('click',()=>document.querySelectorAll('details.more').forEach(d=>d.open=true));
+$('#closeAll').addEventListener('click',()=>document.querySelectorAll('details.more').forEach(d=>d.open=false));
+
+const PRESETS=[{name:'默认：incast，C 去往空闲的 D',src:PRESET_SRC[0]},{name:'线缆加长：d=4、hr=4',src:PRESET_SRC[1]},{name:'线缆加长：d=4、hr=8',src:PRESET_SRC[2]},{name:'关闭 PFC',src:PRESET_SRC[3]},{name:'C 用优先级 4',src:PRESET_SRC[4]},{name:'默认例子，只问 C 的交付',src:PRESET_SRC[5]}];
+let TR,k=0,answered=new Map(),reached=0,flash=null;   // answered: step index -> first attempt {guess, ok}; only first attempts count
+const presetBox=$('#presets'), choiceBox=$('#choices');
+PRESETS.forEach((p,j)=>{const b=document.createElement('button');b.className='chip';b.textContent=p.name;b.dataset.p=j;b.addEventListener('click',()=>load(p.src));presetBox.append(b,' ')});
+document.querySelectorAll('[data-load]').forEach(b=>b.addEventListener('click',()=>{load(PRESETS[+b.dataset.load].src);$('#lab').scrollIntoView({behavior:'smooth',block:'start'})}));
+$('#custom').addEventListener('submit',e=>{e.preventDefault();load($('#customInput').value)});
+
+function load(src){
+  let P; try{ P=parseInput(src); }catch(err){ const e=$('#err'); e.textContent=err.message; e.hidden=false; return; }
+  const e=$('#err'); e.hidden=true; $('#customInput').value=src; TR=trace(P); k=0; answered=new Map(); reached=0; flash=null;
+  if(!TR.states.some(s=>s.choices)){ e.textContent=`这组参数在 ${P.T} tick 内既没有 PAUSE 也没有丢包，没有可预测的事件：把 T 调大，或把 xoff 调小。`; e.hidden=false; }
+  presetBox.querySelectorAll('.chip').forEach(b=>b.setAttribute('aria-pressed',String(PRESETS[+b.dataset.p].src===src)));
+  render();
+}
+const last=()=>TR.states.length-1;
+const predicting=()=>$('#predict').checked&&k<last()&&!!TR.states[k].choices&&!TR.states[k].auto;
+const autoNow=()=>$('#predict').checked&&k<last()&&!!TR.states[k].choices&&TR.states[k].auto;   // a step that only repeats: shown with its answer, not scored
+const esc=t=>String(t).replace(/&/g,'&amp;').replace(/</g,'&lt;');
+
+// ---- topology ----
+const NODE={A:[34,62],C:[34,186],S1:[150,150],S2:[282,150],B:[282,232],R:[378,62],D:[378,186]};
+function bars(P){ return [['A',3,'S1','A'],['C',P.cprio,'S1','C'],['U',3,'S2','S1'],...(P.cprio===4?[['U',4,'S2','P4']]:[]),['B',3,'S2','B']]; }
+function topoSVG(s,hideCtl){
+  const P=TR.P, W=410, Hh=262, cap=P.xoff+P.hr; let g='';
+  const pausedL=new Set(s.paused.map(x=>x.split('|')[0])), pausedK=new Set(s.paused);
+  for(const l of LORDER){ const L=LINKS[l], [x1,y1]=NODE[L.from], [x2,y2]=NODE[L.to];
+    g+=`<line class="lk${pausedL.has(l)?' on':''}" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}"/>`;
+    if(pausedL.has(l)){ const px=x1+(x2-x1)*0.3, py=y1+(y2-y1)*0.3;
+      g+=`<text class="pz" x="${px}" y="${py+5}" text-anchor="middle">‖</text>`;
+      const pr=s.paused.filter(x=>x[0]===l).map(x=>'P'+x.split('|')[1]).join(' ');
+      g+=`<text class="sm" x="${px+(l==='B'?10:0)}" y="${py+(l==='B'?5:-9)}" text-anchor="${l==='B'?'start':'middle'}" style="fill:var(--yellow)">${pr}</text>`; } }
+  // packets in flight
+  const lane={A:-3.5,B:0,C:3.5};
+  for(const w of s.wire){ const L=LINKS[w.link], [x1,y1]=NODE[L.from], [x2,y2]=NODE[L.to], f=Math.min(.86,Math.max(.14,w.frac-.5/TR.P.d));
+    const dx=x2-x1, dy=y2-y1, n=Math.hypot(dx,dy), ox=-dy/n*lane[w.f], oy=dx/n*lane[w.f];
+    g+=`<circle class="pk-${w.f}" cx="${(x1+dx*f+ox).toFixed(1)}" cy="${(y1+dy*f+oy).toFixed(1)}" r="4"/>`; }
+  for(const c of (hideCtl?[]:s.ctl)){ const L=LINKS[c.link], [x1,y1]=NODE[L.from], [x2,y2]=NODE[L.to], f=Math.min(.9,Math.max(.1,c.frac-.5/TR.P.d));
+    const x=x2+(x1-x2)*f, y=y2+(y1-y2)*f; g+=`<rect class="${c.on?'cf-on':'cf-off'}" x="${(x-4).toFixed(1)}" y="${(y-4).toFixed(1)}" width="8" height="8" transform="rotate(45 ${x.toFixed(1)} ${y.toFixed(1)})"/>`; }
+  // nodes
+  for(const n of ['A','C','B','R','D']){ const [x,y]=NODE[n]; g+=`<circle class="host" cx="${x}" cy="${y}" r="15"/><text class="nm" x="${x}" y="${y+4.5}" text-anchor="middle">${n}</text>`; }
+  for(const n of ['S1','S2']){ const [x,y]=NODE[n]; g+=`<rect class="sw" x="${x-24}" y="${y-15}" width="48" height="30" rx="5"/><text class="nm" x="${x}" y="${y+4.5}" text-anchor="middle">${n}</text>`; }
+  g+=`<text class="sm" x="${NODE.R[0]}" y="${NODE.R[1]-21}" text-anchor="middle">慢</text><text class="sm" x="${NODE.D[0]}" y="${NODE.D[1]+28}" text-anchor="middle">空闲</text>`;
+  g+=`<text class="sm" x="${(NODE.S1[0]+NODE.S2[0])/2}" y="${NODE.S1[1]+16}" text-anchor="middle">2×</text>`;
+  // ingress counter bars above each switch
+  const BH=74, top=26, sc=v=>top+BH-Math.min(1,v/Math.max(cap,1))*BH;
+  const bl=bars(P), bySw={S1:bl.filter(b=>b[2]==='S1'),S2:bl.filter(b=>b[2]==='S2')};
+  for(const sw of ['S1','S2']){ const list=bySw[sw], x0=NODE[sw][0]-list.length*10;
+    list.forEach(([l,pr,,tag],i)=>{ const x=x0+i*20, v=s.cnt[l+pr]||0;
+      g+=`<rect class="bar-bg" x="${x}" y="${top}" width="12" height="${BH}"/>`;
+      if(P.pfc){ g+=`<rect class="bar-hr" x="${x}" y="${sc(cap)}" width="12" height="${sc(P.xoff)-sc(cap)}"/>`; }
+      g+=`<rect class="bar-q" x="${x}" y="${sc(v)}" width="12" height="${top+BH-sc(v)}"/>`;
+      if(P.pfc){ g+=`<line class="l-off" x1="${x-3}" x2="${x+15}" y1="${sc(P.xoff)}" y2="${sc(P.xoff)}"/><line class="l-on" x1="${x-3}" x2="${x+15}" y1="${sc(P.xon)}" y2="${sc(P.xon)}"/>`; }
+      g+=`<text class="qn" x="${x+6}" y="${top-5}" text-anchor="middle">${v}</text><text class="sm" x="${x+6}" y="${top+BH+11}" text-anchor="middle">${tag}</text>`; });
+  }
+  if(!P.pfc){ const x=NODE.S2[0]+44, v=s.eqR; g+=`<rect class="bar-bg" x="${x}" y="${top}" width="12" height="${BH}"/><rect class="bar-q" x="${x}" y="${sc(v)}" width="12" height="${top+BH-sc(v)}"/>`+
+    `<line class="l-cap" x1="${x-3}" x2="${x+15}" y1="${sc(cap)}" y2="${sc(cap)}"/><text class="qn" x="${x+6}" y="${top-5}" text-anchor="middle">${v}</text><text class="sm" x="${x+6}" y="${top+BH+11}" text-anchor="middle">→R</text>`; }
+  g+=`<text class="sm" x="4" y="${Hh-6}">tick ${s.t<0?'—':s.t}${P.pfc?'':' · PFC 关：右侧柱是 S2→R 出口队列'}</text>`;
+  return `<svg viewBox="0 0 ${W} ${Hh}" role="img" aria-label="拓扑，第 ${s.t} tick，被 PAUSE：${esc(setLabel(s.paused,false,P.cprio===4))}">${g}</svg>`;
+}
+// ---- time series of each ingress counter ----
+const SHORT={A:'S1·A 入口',C:'S1·C 入口',U:'S2·S1 入口',B:'S2·B 入口'};
+function tsHTML(s,hide){
+  const P=TR.P, H=TR.H, Tn=TR.Tend+1, cap=P.xoff+P.hr, W=400, h=46, t=s.t;
+  const X=i=>(i+.5)/Tn*W, Y=v=>h-3-Math.min(1,v/Math.max(cap,1))*(h-8);
+  const rows=bars(P).map(([l,pr,sw,tag])=>{ const key=l+pr, arr=H.cnt[key]; let g='';
+    for(let i=0;i<=t;i++) if(H.paused[i].includes(l+'|'+pr)) g+=`<rect class="pz" x="${(i/Tn*W).toFixed(1)}" y="0" width="${(W/Tn+.4).toFixed(1)}" height="${h}"/>`;
+    if(P.pfc) g+=`<line class="xoff" x1="0" x2="${W}" y1="${Y(P.xoff)}" y2="${Y(P.xoff)}"/><line class="xon" x1="0" x2="${W}" y1="${Y(P.xon)}" y2="${Y(P.xon)}"/>`;
+    g+=`<line class="ax" x1="0" x2="${W}" y1="${h-3}" y2="${h-3}"/>`;
+    for(let i=0;i<=t&&i<(s.hide==null?Infinity:s.hide);i++) if(H.drops[i].some(x=>x.q===l||(!P.pfc&&x.q==='ER'&&(l==='U'||l==='B')&&x.f===(l==='U'?'A':'B')))) g+=`<line class="dx" x1="${X(i)}" x2="${X(i)}" y1="2" y2="${h-3}"/>`;
+    if(t>=0){ g+=`<polyline class="q" points="${arr.slice(0,t+1).map((v,i)=>X(i).toFixed(1)+','+Y(v).toFixed(1)).join(' ')}"/>`;
+      g+=`<line class="now" x1="${X(t)}" x2="${X(t)}" y1="0" y2="${h}"/>`; }
+    return `<div class="row"><span class="rl">${SHORT[l]}${pr===4?'·P4':''}<br>峰值 ${t>=0?Math.max(...arr.slice(0,t+1)):0}</span><svg viewBox="0 0 ${W} ${h}" preserveAspectRatio="none" style="height:${h}px">${g}</svg></div>`; });
+  return rows.join('')+`<div class="ctrs">横轴 0–${TR.Tend} tick · ${P.pfc?'虚线：黄 XOFF = '+P.xoff+'，青 XON = '+P.xon+(hide&&s.result&&s.result.kind==='peak'?'':' · 柱顶 = XOFF + hr = '+cap):'PFC 关：S2 入口不设阈值，S2→R 出口满 '+cap+' 个包即丢'}</div>`;
+}
+function flowsHTML(s){
+  const P=TR.P, two=P.cprio===4, path={A:'A→S1→S2→R',B:'B→S2→R',C:'C→S1→S2→D'}, pr={A:3,B:3,C:P.cprio};
+  const w=Math.min(30,s.t+1), recent=f=>{ const g0=s.t-w>=0?TR.H.got[s.t-w][f]:0; return ((s.got[f]-g0)/w).toFixed(2); };
+  return `<div class="tscroll"><table class="fl"><tr><th>流</th><th>路径</th><th>优先级</th><th>已发</th><th>交付</th><th>近 30 tick 交付/tick</th></tr>`+
+    ['A','B','C'].map(f=>`<tr${f==='C'?' class="victim"':''}><td>${f}</td><td class="mono">${path[f]}</td><td class="n">${pr[f]}</td><td class="n">${s.sent[f]}</td><td class="n">${s.got[f]}</td><td class="n">${s.t<0?'—':recent(f)}</td></tr>`).join('')+
+    `</table></div><div class="ctrs">累计丢包 <b>${s.drops}</b> · 当前被 PAUSE：<b>${esc(s.paused.length?s.paused.slice().sort((a,b)=>CANON.indexOf(a)-CANON.indexOf(b)).map(k=>linkName(k,two)).join('、'):'无')}</b></div>`;
+}
+function render(){
+  const s=TR.states[k], prev=k>0?TR.states[k-1]:null, fb=!!flash, pred=predicting()&&!fb;
+  reached=Math.max(reached,k);   // furthest state shown: an answer already seen there can no longer be a first attempt
+  // a scored step still to be predicted (shown during the previous step's feedback too): PFC frames in flight would give it away
+  const pending=$('#predict').checked&&k<last()&&!!s.choices&&!s.auto&&!answered.has(k)&&k>=reached, hide=pred||pending;
+  $('#lab').classList.toggle('predicting',pred);
+  $('#view').innerHTML=topoSVG(s,hide);
+  $('#ts').innerHTML=tsHTML(s,hide);
+  $('#flows').innerHTML=flowsHTML(s);
+  const evs=prev?eventsText(TR.H,prev.t,s.t,prev.hide,s.hide,hide?TR.P.d:0):[], shown=evs.slice(-12);
+  $('#log').innerHTML=prev?((evs.length>shown.length?`<li><span class="tk"></span><span class="rc">（前面还有 ${evs.length-shown.length} 条）</span></li>`:'')+
+    (shown.length?shown.map(e=>`<li><span class="tk">t${e.t}</span><span class="${e.c}">${esc(e.x)}</span></li>`).join(''):'<li><span class="tk"></span><span class="rc">这段时间没有 PFC 事件</span></li>')):'<li><span class="tk"></span><span class="rc">（尚未开始）</span></li>';
+  const au=!fb&&autoNow(), src=pred||au?s:(prev||null);
+  choiceBox.innerHTML='';
+  if(src&&src.choices) src.choices.forEach(c=>{ const b=document.createElement('button'); b.type='button'; b.className='choice'; b.textContent=c; b.tabIndex=pred?0:-1;
+    if(flash){ if(c===flash.guess) b.classList.add(flash.ok?'good':'bad'); if(!flash.ok&&c===flash.ans) b.classList.add('good'); }
+    else if(!pred&&c===src.rule) b.classList.add('fired');
+    b.addEventListener('click',()=>guess(c)); choiceBox.append(b); });
+  else if(src) choiceBox.innerHTML='<p class="score">这一步只是把时间走完，不需要预测。</p>';
+  const cur=k<last()?s:null;
+  $('#choicesTitle').textContent=pred?'预测':au?'自动播放 · 不计分':(prev?(prev.auto&&prev.choices?'刚才这一步（自动播放 · 不计分）':'刚才这一步'):'下一步');
+  $('#nextop').textContent=pred||au?`第 ${k+1} 步：${s.desc}`:(prev?`第 ${k} 步：${prev.desc}`:(cur?`第 1 步：${cur.desc}`:''));
+  $('#nextop').hidden=!src&&!cur;
+  $('#bBack').disabled=k===0; $('#bEnd').disabled=k>=last();
+  $('#bNext').disabled=k>=last()&&!fb; $('#bNext').textContent=fb?'继续 →':(pred?'跳过，直接看答案 →':'下一步 →');
+  const st=$('#status'), where=`已完成 ${k}/${last()} 步 · tick ${s.t<0?'—':s.t}`;
+  if(flash) st.innerHTML=(flash.ok?`<span class="good">✓ 正确</span>`:`<span class="bad">✗ 不对</span>，绿色的是正确结果`)+(flash.again?'（这一步的答案已经看过，不计分）':'')+` · ${where}`;
+  else if(s.done) st.textContent=`结束 · tick ${s.t} · 丢包 ${s.drops} · 交付 A ${s.got.A} / B ${s.got.B} / C ${s.got.C}`;
+  else st.textContent=where;
+  const vals=[...answered.values()];
+  $('#score').textContent=vals.length?`预测 ${vals.filter(v=>v.ok).length}/${vals.length}`:'';
+}
+function guess(c){ if(flash||!predicting()) return; const ans=TR.states[k].rule, again=answered.has(k)||k<reached;
+  if(!again) answered.set(k,{guess:c,ok:c===ans});      // stepping back and answering again shows feedback but does not change the score
+  flash={guess:c,ans,ok:c===ans,again}; k++; render(); }
+function step(d){ if(flash&&d>0){ flash=null; render(); return; } flash=null; k=Math.max(0,Math.min(last(),k+d)); render(); }
+$('#bNext').addEventListener('click',()=>step(1));
+$('#bBack').addEventListener('click',()=>step(-1));
+$('#bReset').addEventListener('click',()=>{k=0;flash=null;answered=new Map();reached=0;render()});
+$('#bEnd').addEventListener('click',()=>{flash=null;k=last();render()});
+$('#predict').addEventListener('change',()=>{ if(!$('#predict').checked) reached=Math.max(reached,k+1);   // looking without predicting forfeits this step's score
+  flash=null; render(); });
+document.addEventListener('keydown',e=>{ if(e.target.closest('input,textarea'))return; if(e.key==='ArrowRight')step(1); if(e.key==='ArrowLeft')step(-1); });
+renderTex();
+load(PRESETS[0].src);
+</script>

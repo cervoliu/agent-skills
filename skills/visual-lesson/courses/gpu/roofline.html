@@ -1,0 +1,929 @@
+<meta charset="utf-8">
+<title>Roofline 模型</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Noto+Sans+SC:wght@400;500;700&family=Noto+Serif+SC:wght@600;900&display=swap">
+<style>
+/* Layout: one reading column (≤720px) interleaved with wide "stage" widgets (≤1080px); sticky top bar */
+/* Semantic colors in this lesson: blue = bytes / bandwidth β / slanted roof; teal = FLOPs / peak π / flat roof;
+   yellow = intensity I, ridge I*, current kernel; green = correct, red = wrong */
+:root{
+  --bg:#f3f5f6; --panel:#ffffff; --stage:#e9eef1; --ink:#1a1e23; --muted:#5a6570; --line:#d3dae0;
+  --blue:#1b7aa0; --yellow:#a07400; --teal:#0d7c66; --red:#c0392b; --green:#3b8226; --brown:#985a1c;
+  --f-body:"Noto Sans SC", -apple-system, "PingFang SC", system-ui, sans-serif;
+  --f-head:"Noto Serif SC", "Songti SC", serif;
+  --f-mono:"JetBrains Mono", ui-monospace, Menlo, monospace;
+}
+@media (prefers-color-scheme: dark){ :root:not([data-theme="light"]){
+  --bg:#101317; --panel:#171b21; --stage:#0b0e11; --ink:#e7e5e0; --muted:#97a1ab; --line:#29303a;
+  --blue:#58c4dd; --yellow:#f0d25a; --teal:#5cd0b3; --red:#fc6255; --green:#83c167; --brown:#d1955b; color-scheme:dark } }
+:root[data-theme="dark"]{
+  --bg:#101317; --panel:#171b21; --stage:#0b0e11; --ink:#e7e5e0; --muted:#97a1ab; --line:#29303a;
+  --blue:#58c4dd; --yellow:#f0d25a; --teal:#5cd0b3; --red:#fc6255; --green:#83c167; --brown:#d1955b; color-scheme:dark }
+
+body{background:var(--bg);color:var(--ink);font-family:var(--f-body);font-size:16px;line-height:1.75;
+  padding-left:max(16px, env(safe-area-inset-left, 0px));padding-right:max(16px, env(safe-area-inset-right, 0px))}
+body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top, 0px);z-index:10;background:var(--bg)}
+.top{position:sticky;top:env(safe-area-inset-top, 0px);z-index:5;background:var(--bg);border-bottom:1px solid var(--line);
+  display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;justify-content:space-between;padding-block:10px;max-width:1080px;margin:0 auto}
+.crumb{font-size:13px;color:var(--muted);letter-spacing:.04em}
+.crumb b{color:var(--ink);font-weight:500}
+main{max-width:1080px;margin:0 auto;padding-block:8px 80px}
+.col{max-width:720px;margin:0 auto}
+.kicker{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--muted);margin:40px 0 4px}
+h1{font-family:var(--f-head);font-weight:900;font-size:clamp(30px,5vw,44px);line-height:1.2;margin:0 0 12px;text-wrap:balance}
+h2{font-family:var(--f-head);font-weight:600;font-size:22px;margin:48px 0 8px;text-wrap:balance}
+h3{font-size:12px;font-weight:500;letter-spacing:.1em;color:var(--muted);margin:0 0 8px}
+p{margin:10px 0}
+.lede{font-size:18px;color:var(--muted)}
+code,.mono{font-family:var(--f-mono);font-size:.9em}
+.tex.display{display:block;overflow-x:auto;padding:6px 0;margin:6px 0;font-size:1.12em}
+math{font-family:"STIX Two Math","Cambria Math","Latin Modern Math",math}
+.k-blue{color:var(--blue)} .k-yellow{color:var(--yellow)} .k-teal{color:var(--teal)} .k-red{color:var(--red)}
+.takeaway{border-top:2px solid var(--ink);border-bottom:1px solid var(--line);padding:10px 0;margin:24px 0;font-weight:500}
+pre.code{font-family:var(--f-mono);font-size:13px;line-height:1.6;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 12px;overflow-x:auto}
+ul.plain{padding-left:1.2em;margin:8px 0} ul.plain li{margin:4px 0}
+.loadrow{margin:12px 0 4px}
+table.nums{border-collapse:collapse;font-size:14px;margin:8px 0;min-width:100%}
+table.nums th,table.nums td{border-bottom:1px solid var(--line);padding:4px 10px;text-align:right;white-space:nowrap}
+table.nums th:first-child,table.nums td:first-child{text-align:left}
+table.nums th{font-weight:500;color:var(--muted);font-size:12.5px}
+.scroll{overflow-x:auto}
+
+/* content tree: expandable nodes sit right under the paragraph they deepen; nesting draws the tree */
+details.more{margin:10px 0;border-left:1px solid var(--line);padding-left:14px}
+details.more>summary{cursor:pointer;list-style:none;color:var(--blue);font-weight:500;font-size:15px;padding:2px 0;display:flex;gap:8px;align-items:baseline}
+details.more>summary::-webkit-details-marker{display:none}
+details.more>summary::before{content:"+";font-family:var(--f-mono);color:var(--muted);width:1ch;flex:none}
+details.more[open]>summary::before{content:"−"}
+details.more>summary:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+details.more>.body{padding:2px 0 6px}
+details.more>.body>p:first-child{margin-top:4px}
+details.more details.more>summary{font-size:14.5px}
+.treebtns{display:flex;gap:6px}
+
+/* stage widget (stepper) */
+.stage{background:var(--stage);border:1px solid var(--line);border-radius:14px;padding:18px;margin:24px 0;position:relative}
+@media (max-width:520px){.stage{padding:10px}}
+.stage-head{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:14px}
+#presets{display:flex;flex-wrap:wrap;gap:6px}
+.chip{font:inherit;font-size:13px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:4px 10px;cursor:pointer}
+.chip[aria-pressed="true"]{border-color:var(--blue);color:var(--blue)}
+.chip:focus-visible,.btn:focus-visible,.choice:focus-visible,input:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+#custom{display:flex;gap:6px;flex:1 1 260px;min-width:0}
+#custom input{flex:1;min-width:0;font-family:var(--f-mono);font-size:13px;padding:4px 8px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--ink)}
+.err{color:var(--red);font-size:13px;margin:0 0 10px}
+.pane{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px;min-width:0}
+.lab{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:14px;align-items:start}
+@media (max-width:820px){.lab{grid-template-columns:minmax(0,1fr)}}
+.side{display:grid;grid-template-columns:minmax(0,1fr);gap:14px;min-width:0}
+.choices{display:grid;gap:6px}
+.choice{font:inherit;font-family:var(--f-mono);font-size:13.5px;text-align:left;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:6px 10px;cursor:default}
+.predicting .choice{cursor:pointer}
+.predicting .choice:hover{border-color:var(--yellow)}
+.choice.good{border-color:var(--green);box-shadow:0 0 0 2px var(--green)}
+.choice.bad{border-color:var(--red);box-shadow:0 0 0 2px var(--red)}
+.choice.fired{border-color:var(--ink);box-shadow:0 0 0 1px var(--ink)}
+.choice:disabled{opacity:.55}
+.qnote{font-size:13px;color:var(--muted);margin:8px 0 0}
+.controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:16px}
+.btn{font:inherit;font-size:14px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:5px 12px;cursor:pointer}
+.btn.primary{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.btn:disabled{opacity:.4;cursor:default}
+.toggle{display:flex;gap:6px;align-items:center;font-size:14px;margin-left:4px}
+.status{flex:1 1 220px;font-size:14px;color:var(--muted);min-width:0}
+.status .good{color:var(--green)} .status .bad{color:var(--red)}
+.score{font-family:var(--f-mono);font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
+.prereq{font-size:13px;color:var(--muted);margin:-2px 0 0}
+.prereq:empty{display:none}
+.prereq a,.dag a{color:var(--blue)}
+.dag{margin-top:56px;border-top:1px solid var(--line);padding-top:14px;display:grid;gap:6px;font-size:13px;color:var(--muted)}
+.dag .row{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline}
+.dag .lbl{min-width:3.5em}
+.dag .none{opacity:.7}
+@media (prefers-reduced-motion: reduce){*{animation:none!important;transition:none!important}}
+
+/* lesson widget: roofline chart, current kernel, count table */
+.chartwrap{overflow-x:auto}
+#chart{display:block;width:100%;min-width:300px;height:auto;margin:0 auto}
+#chart text{font-family:var(--f-mono);font-size:12px;fill:var(--muted)}
+#chart .grid{stroke:var(--line);stroke-width:1}
+#chart .axis{stroke:var(--muted);stroke-width:1}
+#chart .roof-mem{stroke:var(--blue);stroke-width:3;fill:none}
+#chart .roof-cmp{stroke:var(--teal);stroke-width:3;fill:none}
+#chart .ext{stroke-width:1.5;stroke-dasharray:4 5;fill:none;opacity:.55}
+#chart .ridge{stroke:var(--yellow);stroke-width:1.5;stroke-dasharray:5 4}
+#chart .reg-mem{fill:color-mix(in oklab, var(--blue) 7%, transparent)}
+#chart .reg-cmp{fill:color-mix(in oklab, var(--teal) 7%, transparent)}
+#chart .drop{stroke:var(--muted);stroke-width:1;stroke-dasharray:2 3}
+#chart .pt-mem{fill:var(--blue)} #chart .pt-cmp{fill:var(--teal)}
+#chart .cur{fill:none;stroke:var(--yellow);stroke-width:3}
+#chart .ghost{fill:none;stroke:var(--muted);stroke-width:1.5;stroke-dasharray:3 3}
+#chart text.lbl-pt{fill:var(--ink);font-size:11.5px}
+#chart text.t-blue{fill:var(--blue)} #chart text.t-teal{fill:var(--teal)} #chart text.t-yellow{fill:var(--yellow)}
+#chart text.region{font-family:var(--f-body);font-size:13px}
+.kcode{font-family:var(--f-mono);font-size:12px;line-height:1.55;background:var(--stage);border-radius:6px;padding:8px 10px;margin:6px 0 8px;white-space:pre;overflow-x:auto}
+.calc{font-family:var(--f-mono);font-size:13px;line-height:1.85}
+.calc .row{display:flex;gap:4px 10px;flex-wrap:wrap;align-items:baseline}
+.calc .lbl{color:var(--muted);min-width:4.2em;font-family:var(--f-body);font-size:13px}
+.calc .ans{font-weight:600}
+.kname{font-weight:500;font-size:15px}
+.kunit{font-size:12.5px;color:var(--muted)}
+#tbl table.nums{font-family:var(--f-mono);font-size:12.5px;margin:0}
+#tbl td.q{color:var(--muted)}
+#tbl tr.cur td{background:color-mix(in oklab, var(--yellow) 14%, transparent)}
+#tbl tr.next td:first-child{color:var(--yellow)}
+.tag-mem{color:var(--blue)} .tag-cmp{color:var(--teal)}
+.mach{font-family:var(--f-mono);font-size:12.5px;color:var(--muted);margin:0 0 6px}
+.tblpane{margin-top:14px}
+p code,li code,.body code{overflow-wrap:anywhere}
+</style>
+
+<div class="top">
+  <div class="crumb">GPU 课程 · <b>Roofline 模型</b></div>
+  <div class="treebtns"><button class="chip" id="openAll">全部展开</button><button class="chip" id="closeAll">全部收起</button></div>
+</div>
+
+<main>
+<div class="col">
+  <p class="kicker">Performance Model</p>
+  <h1>Roofline：kernel 撞上的是哪一堵墙</h1>
+  <p class="lede">一个 kernel 跑不快，要么是算不过来，要么是数据搬不过来。这一课只讲一件事：怎样数出一个 kernel 的 FLOPs 和字节，用一个比值判断它撞上的是哪一堵墙，以及最多能跑多快。</p>
+  <p class="prereq"><!--PREREQ--><!--/PREREQ--></p>
+
+  <h2>问题：同一块 GPU，差两个数量级</h2>
+  <p>在同一块 GPU 上写两个都“没什么可优化”的 FP32 kernel：</p>
+<pre class="code">// ① 向量加：每个线程一个元素，访问完全合并
+c[i] = a[i] + b[i];
+
+// ② 分块矩阵乘：每个 CTA 算 C 的 128×128 tile，
+//    沿 K 每步把 A、B 的一小块搬进 shared memory 再反复使用
+for (k0 = 0; k0 &lt; K; k0 += 8) { load_tiles(); __syncthreads(); mma_on_smem(); }</pre>
+  <p>用 FLOP/s 来衡量，在同一块 GPU 上，① 连峰值的百分之一都到不了，② 却能接近峰值，差两个数量级以上。① 写得很差吗？不是。它每做 1 次加法就要搬好几个 float，瓶颈根本不在算术单元上，再怎么优化指令也没用；② 每搬 1 个字节能做很多次运算，于是能把算术单元喂饱。</p>
+  <p>要回答“这个 kernel 还能快多少、该往哪个方向优化”，需要一个同时看算力和搬运量的模型。Samuel Williams、Andrew Waterman 和 David Patterson 在 2008 年的 Berkeley 技术报告（2009 年发表于 <i>Communications of the ACM</i>）里把它画成一张图，因为形状像屋顶，叫 <b>Roofline</b>。它属于“界与瓶颈分析”（bound and bottleneck analysis）：不预测确切性能，只给出上界并指出瓶颈是谁。</p>
+  <details class="more"><summary>论文用的是 operational intensity，不是 arithmetic intensity</summary><div class="body">
+    <p>论文把强度定义为“每字节 <b>DRAM</b> 流量的运算数”，而且特意说明：字节是被 cache 层次过滤之后、真正到达主存的那些，量的是 cache 与内存之间的流量，而不是处理器与 cache 之间的流量。为了和当时“arithmetic intensity”“machine balance”（量处理器与 cache 间流量）的用法区分，他们另起了名字 operational intensity，也顺便覆盖不是算术运算的 kernel。</p>
+    <p>今天 GPU 社区普遍说“算术强度”，指的通常就是 FLOPs 除以 DRAM 字节。本课沿用“算术强度”这个叫法，但分母始终是 global memory 与 DRAM 之间的流量。</p>
+  </div></details>
+
+  <h2>四个数：机器的 π、β，kernel 的 F、B</h2>
+  <p>机器用两个数描述：峰值算力 <span class="tex">\color{#000003}{\pi}</span>（FLOP/s）和显存带宽 <span class="tex">\color{#000001}{\beta}</span>（B/s）。本课用一台<b>假想</b>的 GPU，数量级和当代数据中心 GPU 不用 Tensor Core 时的 FP32 相近：</p>
+  <div class="tex display">\color{#000003}{\pi} = 60\ \text{TFLOP/s},\qquad \color{#000001}{\beta} = 3\ \text{TB/s}</div>
+  <p>kernel 也用两个数描述：总运算数 <span class="tex">\color{#000003}{F}</span>（FLOPs）和它与 DRAM 之间搬运的总字节数 <span class="tex">\color{#000001}{B}</span>。两者的比值就是<b>算术强度</b>：</p>
+  <div class="tex display">\color{#000002}{I} = \frac{\color{#000003}{F}}{\color{#000001}{B}}\quad [\text{FLOP/B}]</div>
+  <p>例如向量加每个元素做 1 次加法，读两个 float、写一个 float：</p>
+  <div class="tex display">\color{#000002}{I}_{\text{add}} = \frac{\color{#000003}{1}}{\color{#000001}{4+4+4}} = \frac{1}{12}</div>
+  <p>在本课的计数模型里（不考虑 cache 挡掉多少流量），I 只取决于 kernel 的算法和数据复用，与机器无关；这正是它好用的地方：同一个 kernel 换一台机器，只要重画屋顶。F 和 B 按“每个元素”“每个 k 步”这样的单位工作量来数就够了，比值不变。</p>
+  <details class="more"><summary>FLOP 怎么数：乘加算 2 个</summary><div class="body">
+    <p>惯例是一次乘加 <code>a*b+c</code> 算 2 FLOPs，哪怕硬件用一条 FFMA 指令完成。峰值 π 也按这个惯例标称，两边一致才可比。CUTLASS profiler 的输出就是这样数的：对 <code>m=3456, n=4096, k=4096</code> 的 SGEMM，它报告</p>
+    <div class="tex display">\color{#000003}{F} = 2MNK + 2MN = 115\,992\,428\,544,\qquad \color{#000001}{B} = 4(MK + KN + MN) = 180\,355\,072</div>
+    <p>两个数都可以从公式逐位算出来。B 恰好是每个矩阵读写一次的字节数。F 在 2MNK 之外多出的 2MN 是 profiler 的计数惯例：按 epilogue <span class="tex">a\cdot\text{acc} + b\cdot C</span>（a、b 是 GEMM 的两个标量）每元素两次运算记。这次运行 b = 0，C 不被读取，所以 B 里 C 只算写出的一次。</p>
+  </div></details>
+  <details class="more"><summary>B 数的是哪一层的流量</summary><div class="body">
+    <p>严格说是 L2 与 DRAM 之间的流量。本课的计数是一个<b>模型</b>：把 kernel 从 global memory 读写的每个字节都当作 DRAM 流量，即假设 cache 什么也没挡住。对没有复用的流式 kernel 这几乎精确；对朴素 GEMM 这类有隐藏复用的 kernel，真实的 DRAM 流量会小一些，真实的 I 会大一些。</p>
+    <p>反过来，有一个下界：每个输入至少读一次、每个输出至少写一次。论文把它和 cache 的 3C 模型联系起来：强制缺失（compulsory miss）给出最小流量，也就给出最大可能的 I；容量缺失和冲突缺失只会把 I 往下拉。</p>
+  </div></details>
+
+  <h2>从时间推出屋顶</h2>
+  <p>kernel 运行时间至少要够把运算做完，也至少要够把字节搬完：</p>
+  <div class="tex display">T \;\ge\; \frac{\color{#000003}{F}}{\color{#000003}{\pi}},\qquad T \;\ge\; \frac{\color{#000001}{B}}{\color{#000001}{\beta}}</div>
+  <p>假设计算和搬运可以完全重叠（这是模型的核心假设），T 就取两者中较大的那个。可达性能 <span class="tex">P = \color{#000003}{F}/T</span>：</p>
+  <div class="tex display">P = \frac{\color{#000003}{F}}{\max\!\big(\color{#000003}{F}/\color{#000003}{\pi},\ \color{#000001}{B}/\color{#000001}{\beta}\big)} = \min\!\big(\color{#000003}{\pi},\ \color{#000002}{I}\cdot\color{#000001}{\beta}\big)</div>
+  <details class="more"><summary>如果计算和搬运不能重叠</summary><div class="body">
+    <p>另一个极端是两者完全串行，<span class="tex">T = \color{#000003}{F}/\color{#000003}{\pi} + \color{#000001}{B}/\color{#000001}{\beta}</span>，于是</p>
+    <div class="tex display">P_{\text{串行}} = \frac{1}{1/\color{#000003}{\pi} + 1/(\color{#000002}{I}\color{#000001}{\beta})},\qquad \tfrac12\min(\color{#000003}{\pi}, \color{#000002}{I}\color{#000001}{\beta}) \;\le\; P_{\text{串行}} \;\le\; \min(\color{#000003}{\pi}, \color{#000002}{I}\color{#000001}{\beta})</div>
+    <p>min 的拐角被磨圆了：在两项相等的位置 <span class="tex">\color{#000002}{I} = \color{#000003}{\pi}/\color{#000001}{\beta}</span>（下面的脊点），P 最多只能到 π/2 = 30 TFLOP/s。真实 GPU 介于两者之间：靠大量 warp 并发和异步拷贝来重叠。离脊点越近，重叠做得好不好越要紧。</p>
+  </div></details>
+  <p>这就是整个模型。两项相等的位置叫<b>脊点</b>（ridge point）：</p>
+  <div class="tex display">\color{#000002}{I^*} = \frac{\color{#000003}{\pi}}{\color{#000001}{\beta}} = \frac{\color{#000003}{60}}{\color{#000001}{3}} = \color{#000002}{20}\ \text{FLOP/B}</div>
+  <p><span class="tex">\color{#000002}{I} &lt; \color{#000002}{I^*}</span> 时 kernel <b>受带宽限制</b>，P 随 I 线性增长；<span class="tex">\color{#000002}{I} \ge \color{#000002}{I^*}</span> 时<b>受算力限制</b>，P 封顶在 π。I* 是这台机器的一个性格参数：它说的是“每搬 1 个字节至少要做多少运算，才能把算术单元喂饱”。</p>
+  <details class="more"><summary>论文里的例子：Opteron X2 → X4，脊点从 1.0 移到 4.4</summary><div class="body">
+    <p>论文比较了同一插槽上的两代 AMD Opteron：X4 核数翻倍、每核浮点吞吐也翻倍，内存通道却不变。屋顶的平顶升高了四倍多，斜线不动，于是脊点从 1.0 FLOP/B 右移到 4.4 FLOP/B。论文的结论是：强度低于 1 的 kernel 换到新机器上不会变快。这条“算力涨得比带宽快，脊点不断右移”的趋势在 GPU 上一直延续。</p>
+  </div></details>
+  <p>画在双对数坐标上，<span class="tex">\log P = \log \color{#000002}{I} + \log\color{#000001}{\beta}</span> 是一条斜率为 1 的直线，π 是一条水平线，两段拼起来就是屋顶的形状。</p>
+  <details class="more"><summary>为什么非要画成双对数坐标</summary><div class="body">
+    <p>真实 kernel 的 I 横跨好几个数量级：向量加约 0.08，大矩阵乘可以上百。线性坐标下左边的 kernel 全挤在原点附近。双对数坐标下每个数量级占同样宽度，带宽屋顶变成 45° 的直线，“比脊点低几倍”直接读成水平距离。</p>
+  </div></details>
+
+  <h2>实验台</h2>
+  <p>默认载入一串矩阵乘 kernel：先是每个线程直接从 global 读 A、B 的朴素版本，然后是 shared memory 分块，正方形 tile 边长依次为 16、32、64、128。每个 CTA（thread block，一组共享同一块片上 shared memory 的线程）负责 C 的一个 BM×BN tile（这里 BM = BN = 边长），沿 K 每步把 A 的 BM×8 块和 B 的 8×BN 块从 global 搬进 shared memory，再在上面做 BM·BN·8 次乘加；C tile 留在寄存器里，最后只写一次。随着 tile 变大，I 会怎样变化？这一串里第一个越过脊点的是哪一个，还是一个都越不过？</p>
+</div>
+
+<section class="stage" id="lab" aria-label="Roofline 实验台">
+  <div class="stage-head">
+    <div role="group" aria-label="预设" id="presets"></div>
+    <form id="custom"><input id="customInput" aria-label="自定义 kernel 列表" spellcheck="false"><button class="chip" type="submit">载入</button></form>
+  </div>
+  <p class="err" id="err" hidden></p>
+  <div class="lab">
+    <div class="pane">
+      <h3>双对数 roofline · <span class="k-blue">蓝：带宽屋顶 I·β</span> · <span class="k-teal">青：算力屋顶 π</span> · <span class="k-yellow">黄：脊点 I* 与当前 kernel</span> · 点的颜色＝瓶颈</h3>
+      <p class="mach" id="mach"></p>
+      <div class="chartwrap"><svg id="chart" viewBox="0 0 560 400" role="img" aria-label="roofline 图"></svg></div>
+    </div>
+    <div class="side">
+      <div class="pane"><h3 id="kTitle">当前 kernel</h3><div id="kview"></div></div>
+      <div class="pane" id="qpane"><h3 id="qTitle">预测</h3><div class="choices" id="choices"></div><p class="qnote" id="qnote"></p></div>
+    </div>
+  </div>
+  <div class="pane tblpane"><h3>计数表 · F、B 按单位工作量 · <span class="tag-mem">蓝＝受带宽限制</span> · <span class="tag-cmp">青＝受算力限制</span> · ? ＝ 还没算</h3><div class="scroll" id="tbl"></div></div>
+  <div class="controls">
+    <button class="btn" id="bReset" title="重置">⟲</button>
+    <button class="btn" id="bBack" title="上一步 (←)">← 上一步</button>
+    <button class="btn primary" id="bNext" title="下一步 (→)">下一步 →</button>
+    <button class="btn" id="bEnd">跳到结尾</button>
+    <label class="toggle"><input type="checkbox" id="predict" checked> 先预测</label>
+    <span class="status" id="status" aria-live="polite"></span>
+    <span class="score" id="score"></span>
+  </div>
+</section>
+
+<div class="col">
+  <h2>实验一：向量加，深陷带宽墙</h2>
+  <p>逐元素的流式 kernel：SAXPY（<code>y = a·x + y</code>）、向量加，以及对每个元素求一个 d 次多项式（d = 8 和 d = 100）。它们离脊点有多远？每个元素多做几十次运算，要多付出多少时间？</p>
+  <div class="loadrow"><button class="chip" data-load="1">在实验台载入流式 kernel</button></div>
+  <p>向量加每个元素 1 FLOP、12 字节，<span class="tex">\color{#000002}{I} = 1/12</span>，比脊点低 240 倍。SAXPY 多一次乘法（一次乘加），F = 2，字节不变，I = 1/6。两者的可达性能：</p>
+  <div class="tex display">P_{\text{add}} = \color{#000002}{\tfrac{1}{12}}\cdot\color{#000001}{3} = 0.25\ \text{TFLOP/s},\qquad P_{\text{saxpy}} = \color{#000002}{\tfrac16}\cdot\color{#000001}{3} = 0.5\ \text{TFLOP/s}</div>
+  <p>SAXPY 的 FLOP/s 是向量加的两倍，运行时间却一样，因为两者搬的字节一样多。对这类 kernel，FLOP/s 是个误导人的指标；该看的是达到了 β 的百分之几。能做的也只有减少字节：把访问写成合并的（一个 warp 的访问落在连续地址上，见“Global memory 合并访问”），或者把相邻的逐元素 kernel 融合成一个，省掉中间结果的写出和读回。</p>
+  <p>反过来说，在带宽墙下面<b>运算是免费的</b>。用 Horner 法对每个元素求一个 d 次多项式：读 4 字节、写 4 字节，做 d 次乘加，<span class="tex">\color{#000002}{I} = 2d/8 = d/4</span>。每个元素的时间是</p>
+  <div class="tex display">T_{\text{元素}} = \max\!\Big(\frac{\color{#000003}{2d}\ \text{FLOP}}{\color{#000003}{60}\ \text{TFLOP/s}},\ \frac{\color{#000001}{8}\ \text{B}}{\color{#000001}{3}\ \text{TB/s}}\Big) = \max\!\Big(\frac{2d}{60},\ \frac{8}{3}\Big)\ \text{ps},\qquad \frac{2d}{60} = \frac{8}{3} \iff d = 80</div>
+  <p>d 从 1 增到 80，每个元素都要花 8 B ÷ 3 TB/s ≈ 2.67 ps，次数涨 80 倍，时间不变。d = 8 时 I = 2，P = 6 TFLOP/s；d = 100 时 I = 25，越过脊点，<span class="tex">\color{#000002}{I}\color{#000001}{\beta} = 75</span>，但 P 封顶在 60。</p>
+  <details class="more"><summary>由此而来的优化：kernel fusion</summary><div class="body">
+    <p>两个连着跑的流式 kernel，<code>d = a + b</code> 再 <code>e = 2*d + c</code>，分开写要 1 + 2 = 3 FLOPs、12 + 12 = 24 字节，I = 1/8。中间结果 d 写出去又读回来，纯属浪费。融合成一个 kernel 后只读 a、b、c、写 e：</p>
+    <div class="tex display">\color{#000002}{I}_{\text{分开}} = \frac{3}{24} = \frac18 \;\longrightarrow\; \color{#000002}{I}_{\text{融合}} = \frac{3}{16},\qquad \text{时间} \times \frac{16}{24}</div>
+    <p>运算一个没少，字节少了三分之一，快 1.5 倍。深度学习编译器把逐元素算子融合进前后的大算子，算的就是这笔账。</p>
+  </div></details>
+  <details class="more"><summary>流式 kernel 的 β 能吃满吗</summary><div class="body">
+    <p>屋顶上的 β 是“访问模式最理想时”能持续达到的带宽，论文里用一组逐步优化的微基准测出来，而不是 DRAM 芯片的引脚带宽。访问不合并、每个 32 字节扇区只用到一部分时，有效带宽会打折扣，相当于斜屋顶下方又压了一条更低的线。论文把这类线叫 ceiling，见“Global memory 合并访问”。</p>
+  </div></details>
+
+  <h2>实验二：stencil，复用有上限</h2>
+  <p>二维 5 点 stencil：每个输出点是它自己和上下左右四个邻居的加权和。先不复用，再让一个 CTA 负责 8×8、16×16 个输出点、把输入搬进 shared memory 共用，最后是每个输入只读一次的理想情况。复用能把强度推到多高，够不够得着脊点？</p>
+  <div class="loadrow"><button class="chip" data-load="2">在实验台载入 stencil 复用</button></div>
+  <p>二维 5 点 stencil 每个输出点做 5 次乘、4 次加，F = 9。不做复用时 5 个输入各从 global 读一次，再写 1 个输出：</p>
+  <div class="tex display">\color{#000002}{I}_{\text{无复用}} = \frac{\color{#000003}{9}}{\color{#000001}{5\cdot4 + 4}} = \frac{9}{24} = \frac38,\qquad P = 1.125\ \text{TFLOP/s}</div>
+  <p>但每个输入点其实被它上下左右和自己共 5 个输出用到。让一个 CTA 负责 T×T 个输出点，先把要用的输入搬进 shared memory，每个只读一次：要读的是 T×T 的内部加上四边各一条 halo，四个角用不到，共 <span class="tex">T^2 + 4T</span> 个：</p>
+  <div class="tex display">\color{#000002}{I}(T) = \frac{\color{#000003}{9T^2}}{\color{#000001}{4(T^2+4T) + 4T^2}} = \frac{9T}{8T+16}\;\xrightarrow{T\to\infty}\;\frac98</div>
+  <p>T = 8 时 I = 9/10，T = 16 时恰好 I = 1、P = 3 TFLOP/s。理想复用（每个输入只读一次）比无复用高 3 倍，但也就到 9/8，离脊点 20 还差 17.8 倍。原因在分子：每个输出点只有 9 次运算，tile 再大也只能把分母压到“读 1 个、写 1 个”的 8 字节。stencil 天生受带宽限制，优化它的目标是让真实流量逼近这个 8 字节的下界。</p>
+  <details class="more"><summary>为什么是 T² + 4T：数 halo</summary><div class="body">
+    <p>输出 tile 覆盖 <span class="tex">[0,T)\times[0,T)</span>。5 点模板用到的输入是它自己和四个邻居，所以需要的输入是内部 <span class="tex">T^2</span> 个，加上上下左右各一条长为 T 的边：<span class="tex">T^2 + 4T</span>。四个角点 <span class="tex">(-1,-1)</span> 之类不在任何输出的模板里。</p>
+  </div></details>
+  <details class="more"><summary>论文里的 3D stencil：0.33 FLOP/B</summary><div class="body">
+    <p>论文测的是 3D 热方程 7 点 stencil（双精度）：每点 8 FLOPs，24 字节的强制流量，I = 0.33。论文特别注明这个数是在 write-allocate 的体系结构上算的：写一个不在 cache 里的行之前要先把它读进来，所以写出的数据在流量里要算两次（读 8 + 写 8 + 写分配 8 = 24 字节，这是按双精度的推算）。本课的模型把写只算一次。</p>
+  </div></details>
+
+  <h2>实验三：GEMM 分块越过脊点</h2>
+  <p>实验台默认载入的是朴素 GEMM 和正方形 tile。这里换成矩形 tile：16×64、32×128、64×128、128×256，前两个和 32×32、64×64 的正方形用一样多的累加器。tile 的形状怎样影响 I？这一串里哪一个先越过脊点？</p>
+  <div class="loadrow"><button class="chip" data-load="3">在实验台载入矩形 tile</button></div>
+  <p>先回到默认那一串。对 C(M×N) = A(M×K)·B(K×N)，朴素 GEMM 的内层循环每次读 A、B 各一个 float，做一次乘加：<span class="tex">\color{#000002}{I} = 2/8 = 1/4</span>，P = 0.75 TFLOP/s，只有峰值的 1.25%。它和向量加一样贴在斜坡底部，尽管同一个 A 元素其实要被 N 个输出用到。</p>
+  <p>分块把这份复用拿出来。一个 CTA 负责 C 的 BM×BN tile，沿 K 每步搬 A 的 BM×BK 块和 B 的 BK×BN 块：</p>
+  <div class="tex display">\color{#000002}{I} = \frac{\color{#000003}{2\,BM\,BN\,BK}}{\color{#000001}{4\,(BM + BN)\,BK}} = \frac{BM\cdot BN}{2(BM+BN)}\;\overset{BM=BN=T}{=}\;\frac{T}{4}</div>
+  <p>BK 约掉了，I 只看 tile 的形状，而且随边长<b>线性</b>增长：T = 16、32、64、128 依次是 I = 4、8、16、32，P = 12、24、48、60 TFLOP/s。越过脊点需要 <span class="tex">\color{#000002}{T/4} \ge \color{#000002}{20}</span>，即 <span class="tex">T \ge 80</span>，所以第一个越过的是 128，它也是默认实验台上最后一个放上图的 kernel：<span class="tex">\color{#000002}{I}\color{#000001}{\beta} = 96</span>，但算力屋顶只有 <span class="tex">\color{#000003}{\pi} = 60</span>，斜线在这里不再起作用。</p>
+  <p>矩形 tile 用同一个公式。同样多的累加器，矩形的 I 比正方形低：16×64 是 <span class="tex">1024/160 = 6.4</span>（32×32 是 8），32×128 是 12.8（64×64 是 16），P = 38.4 TFLOP/s。但越过脊点看的是 <span class="tex">BM\cdot BN/(2(BM+BN)) \ge 20</span>，不必是正方形：64×128 的 I = 64/3 ≈ 21.3，只有 128×128 一半大就已经越过，P = 60；128×256 的 I = 128/3 ≈ 42.7，也只封顶在 60。</p>
+  <details class="more"><summary>推导：为什么是 BM·BN / (2(BM+BN))</summary><div class="body">
+    <p>整个 C 有 <span class="tex">(M/BM)(N/BN)</span> 个 CTA，每个沿 K 走 <span class="tex">K/BK</span> 步。逐项数：</p>
+    <div class="tex display">\begin{aligned} \color{#000003}{F} &amp;= 2MNK \\ \color{#000001}{B} &amp;= \underbrace{\tfrac{M}{BM}\tfrac{N}{BN}\tfrac{K}{BK}\cdot 4(BM\cdot BK + BK\cdot BN)}_{\text{A、B 块}} + \underbrace{4MN}_{\text{写 C}} = 4MNK\Big(\frac1{BN} + \frac1{BM}\Big) + 4MN \end{aligned}</div>
+    <p>A 的每个元素被读了 N/BN 次（每个 CTA 列一次），B 的每个元素被读了 M/BM 次。分块前它们各被读 N 次、M 次，所以 tile 边长就是复用倍数。用元素个数说，就是 <span class="tex">MNK(1/BM + 1/BN)</span> 次读取，“GEMM 分层分块”会从这里出发。</p>
+    <p>C 那一项除以 F 是 <span class="tex">2/K</span> 量级，K 大时可以忽略；正文的公式就是 <span class="tex">K\to\infty</span> 的极限，带上 C 的精确 I 总是略小一点。</p>
+    <details class="more"><summary>同样大小的 tile，为什么正方形最好</summary><div class="body">
+      <p>固定 tile 面积 <span class="tex">BM\cdot BN = S</span>，I 的分母 <span class="tex">BM + BN</span> 在 <span class="tex">BM = BN = \sqrt S</span> 时最小（算术–几何平均不等式）。所以同样多的累加器，正方形 tile 的强度最高。例如 64×256 的 I 是 <span class="tex">64\cdot256/(2\cdot320) = 25.6</span>，比同面积 128×128 正方形的 32 低。</p>
+    </div></details>
+  </div></details>
+  <p>NVIDIA 的 CUDA C++ GEMM 模板库 CUTLASS 的文档对此的说法是：更大的 threadblock tile 意味着更少的 global memory 读取，从而 DRAM 带宽不至于成为瓶颈。</p>
+  <details class="more"><summary>tile 能无限变大吗</summary><div class="body">
+    <p>不能，代价落在片上存储上。一个 128×128 的 FP32 C tile 有 16384 个累加器，CUTLASS 的 <code>sgemm_128x128_8x2</code> 用 8 个 warp（256 个线程），每个线程要在寄存器里放 64 个。每个 k 步的 A、B 块是 <span class="tex">4\cdot(128+128)\cdot 8 = 8192</span> 字节，双缓冲 2 份就是 16 KB shared memory。CUTLASS 文档指出累加器通常占去每个线程至少一半的寄存器预算，于是占用率偏低，要靠软件流水线来掩盖延迟。</p>
+    <p>还有一个代价是并行度：tile 太大而 M、N 太小时，CTA 太少，填不满所有 SM。</p>
+  </div></details>
+  <details class="more"><summary>换一台算力翻倍的机器：脊点右移</summary><div class="body">
+    <p>把 π 提到 120 TFLOP/s、β 不变，<span class="tex">I^* = 40</span>。64×64、128×128、192×192、256×256 这几个 tile 各落在哪里，哪个先越过新的脊点？</p>
+    <div class="loadrow"><button class="chip" data-load="4">在实验台载入这台机器</button></div>
+    <p>tile 64 的 P 还是 48 TFLOP/s：它本来就受带宽限制，算力翻倍对它毫无帮助。tile 128 的 I = 32 掉回斜坡上，P = 96 TFLOP/s，算力只用到 80%。要重新越过脊点，需要 192×192（I = 48）或 256×256（I = 64）这样更大的 tile。这正是论文里 Opteron X2 → X4 的故事在 GPU 上重演：算力涨得比带宽快，kernel 就得找到更多复用。</p>
+  </div></details>
+  <details class="more"><summary>整题的强度上限，与多层 roofline</summary><div class="body">
+    <p>每个矩阵只读写一次时流量最小。“FLOP 怎么数”里那个 CUTLASS profiler 的例子（m=3456, n=4096, k=4096）给出 F/B ≈ 643 FLOP/B，远在脊点右边。tile 128 的 32 FLOP/B 是“每个 CTA 各读各的、cache 不帮忙”的值；真实运行中相邻 CTA 读的是同一块 A 或 B，L2 会挡掉一部分，DRAM 看到的 I 介于两者之间。CUTLASS 用 threadblock rasterization（调整 CTA 的发射顺序）来提高这种 L2 复用。</p>
+    <p>于是每一层存储都可以画自己的屋顶：DRAM、L2、shared memory 各有带宽，同一个 kernel 对每一层有各自的强度，P 不超过所有屋顶的最小值。</p>
+    <details class="more"><summary>shared memory 那一层：同一个公式又出现了</summary><div class="body">
+      <p>如果每次乘加都从 shared memory 读两个 float，对 shared memory 的强度就是 <span class="tex">2/8 = 1/4</span>，和朴素 GEMM 对 DRAM 一模一样，只是换了一层。解法也一样：让每个线程负责 C 的一个 TM×TN 小块，每步从 shared memory 读 TM + TN 个数、做 TM·TN 次乘加，强度又是 <span class="tex">TM\cdot TN/(2(TM+TN))</span>；8×8 时为 2 FLOP/B。“GEMM 分层分块”讲的就是这个公式在 CTA、warp、线程三层上的重复。</p>
+    </div></details>
+  </div></details>
+
+  <h2>小结</h2>
+  <p class="takeaway">P = min(π, I·β)。数清 F 和 B，比较 I 与 I* = π/β，就知道 kernel 撞上的是哪一堵墙、离墙还有多远。</p>
+  <p>三个实验对应强度增长的几种方式：</p>
+  <div class="scroll"><table class="nums">
+    <tr><th>kernel</th><th>I 随复用</th><th>极限</th><th>结论</th></tr>
+    <tr><td>流式（向量加、SAXPY）</td><td>没有复用</td><td>1/12、1/6</td><td>只能优化字节：合并访问、融合</td></tr>
+    <tr><td>逐元素多项式（Horner）</td><td>与复用无关，每元素运算随 d 增长</td><td>d/4</td><td>d &lt; 80 时多算是免费的；d ≥ 80 越过脊点</td></tr>
+    <tr><td>stencil</td><td>9T/(8T+16)</td><td>9/8</td><td>有上限，永远在脊点左边</td></tr>
+    <tr><td>GEMM 分块</td><td>T/4</td><td>随 T 线性增长</td><td>tile 够大就越过脊点</td></tr>
+  </table></div>
+  <p>优化方向因此很明确：脊点左边的 kernel 要减少字节，脊点右边的要提高算术单元的利用率；对着 FLOP/s 一个数字埋头优化，常常是在错误的那堵墙上用力。</p>
+
+  <h2>接下来</h2>
+  <p>Roofline 给的是上界，而且只有两个参数。它不说一个 kernel 为什么<b>低于</b>屋顶，也不说怎样真正造出 I = T/4 的那份复用。</p>
+  <details class="more"><summary>roofline 不告诉你什么</summary><div class="body">
+    <ul class="plain">
+      <li><b>延迟。</b>屋顶假设计算和搬运完全重叠。并发的 warp 太少、没有足够的在途访存时，带宽本身就用不满，点落在屋顶下方，而模型看不出原因。</li>
+      <li><b>占用率与资源。</b>大 tile 提高了 I，却吃掉寄存器和 shared memory，可能让每个 SM 上的 warp 太少，反过来损害重叠。</li>
+      <li><b>指令发射。</b>π 是“每拍都发出有用的乘加”时的峰值。地址计算、同步、类型转换都占发射槽；只有加法没有乘加的 kernel 最多只到 π 的一半。论文把这些画成平顶下方的 ceiling（ILP、SIMD、浮点运算配比）。</li>
+      <li><b>访存模式。</b>β 是理想访问下的带宽。未合并的访问、shared memory 的 bank 冲突会让有效带宽打折扣。</li>
+    </ul>
+  </div></details>
+  <p>后续的“GEMM 分层分块”从实验三的公式出发，把 CTA tile 再切成 warp tile 和 MMA 指令 tile（一条矩阵乘加指令一次处理的小块），让每一层都复用数据；β 能不能真正吃满，则取决于“Global memory 合并访问”讲的访存模式。</p>
+
+  <!-- generated by courses/build_nav.py from the course manifest; do not hand-edit -->
+  <nav class="dag" aria-label="课程图"><!--DAGNAV--><div class="row"><span class="lbl">前置</span><span class="none">无，可以直接开始</span></div><div class="row"><span class="lbl">后续</span><a href="https://claude.ai/artifact/995WzWyViCywTyXBA2LsTb">GEMM 分层分块</a></div><div class="row"><span class="lbl">课程图</span><a href="https://claude.ai/artifact/FxDeziXqgbNXEhuMeZNNKV">GPU 课程</a></div><!--/DAGNAV--></nav>
+</div>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
+<script id="logic">
+// ---- pure logic: no DOM. Extract this block and run it in node; selfTest() checks it against brute-force loop counters. ----
+// Model: P = min(pi, I*bw), I = F/B exact rational (F FLOPs, B global-memory bytes, FP32 = 4 B, multiply-add = 2 FLOPs).
+// Units: pi in TFLOP/s, bw in TB/s, so I*bw is in TFLOP/s and the ridge I* = pi/bw is in FLOP/B.
+const ELEM = 4, BK = 8;
+const DEFAULT_MACHINE = {pi: 60, bw: 3};
+function gcd(a, b){ a = Math.abs(a); b = Math.abs(b); while(b){ const t = a % b; a = b; b = t; } return a; }
+function rat(n, d){ const g = gcd(n, d) || 1; return {n: n / g, d: d / g}; }
+const req = (a, b) => a.n * b.d === b.n * a.d;
+const rval = r => r.n / r.d;
+function fmtRat(r){
+  if(r.d === 1) return String(r.n);
+  const v = r.n / r.d, dec = v >= 10 ? v.toFixed(1) : v >= 1 ? v.toFixed(2) : v.toPrecision(2);
+  return r.d <= 64 ? `${r.n}/${r.d}` + (Number.isInteger(v) ? '' : ` ≈ ${+dec}`) : `≈ ${+dec}`;
+}
+function fmtNum(x){
+  if(Math.abs(x - Math.round(x)) < 1e-9) return String(Math.round(x));
+  if(x >= 100) return String(Math.round(x));
+  if(x >= 10) return String(+x.toFixed(1));
+  if(x >= 1) return String(+x.toFixed(3));
+  return String(+x.toPrecision(3));
+}
+
+// ---- kernels: counts per "unit of work" (one element, one stencil point/tile, one inner iteration, one k-step) ----
+// F = FLOPs, fma = how many of those FLOP pairs are multiply-adds, Bl = bytes loaded, Bs = bytes stored
+function makeKernel(spec){
+  const k = {...spec};
+  switch(spec.kind){
+    case 'vecadd': Object.assign(k, {fam: 'stream', label: '向量加', short: 'add', unit: '每个元素', F: 1, fma: 0, Bl: 8, Bs: 4,
+      code: 'c[i] = a[i] + b[i];          // float',
+      fx: '1 次加法 = 1', bx: '读 a[i]、b[i] 4+4，写 c[i] 4 = 12'}); break;
+    case 'saxpy': Object.assign(k, {fam: 'stream', label: 'SAXPY', short: 'saxpy', unit: '每个元素', F: 2, fma: 1, Bl: 8, Bs: 4,
+      code: 'y[i] = a * x[i] + y[i];      // float，a 在寄存器里',
+      fx: '1 次乘加 = 2', bx: '读 x[i]、y[i] 4+4，写 y[i] 4 = 12'}); break;
+    case 'poly': Object.assign(k, {fam: 'poly', label: `多项式 d=${spec.d}`, short: `p${spec.d}`, unit: '每个元素', F: 2 * spec.d, fma: spec.d, Bl: 4, Bs: 4,
+      code: `float t = x[i], s = c[${spec.d}];\nfor (int j = ${spec.d - 1}; j >= 0; j--) s = s * t + c[j];\ny[i] = s;                    // 系数 c[] 在寄存器里`,
+      fx: `${spec.d} 次乘加 = ${2 * spec.d}`, bx: '读 x[i] 4，写 y[i] 4 = 8'}); break;
+    case 'stencil': Object.assign(k, {fam: 'stencil', label: 'stencil 无复用', short: 'st', unit: '每个输出点', F: 9, fma: 4, Bl: 20, Bs: 4,
+      code: 'out[i][j] = w0*u[i][j] + w1*u[i-1][j] + w2*u[i+1][j]\n          + w3*u[i][j-1] + w4*u[i][j+1];\n// 五个输入都直接从 global 读，不复用',
+      fx: '1 次乘 + 4 次乘加 = 9', bx: '读 5 个 u 共 20，写 out 4 = 24'}); break;
+    case 'stencilT': { const T = spec.T; Object.assign(k, {fam: 'stencil', label: `stencil tile ${T}`, short: `st${T}`, unit: `每个 ${T}×${T} 输出 tile`,
+      F: 9 * T * T, fma: 4 * T * T, Bl: ELEM * (T * T + 4 * T), Bs: ELEM * T * T,
+      code: `// 一个 CTA 负责 ${T}×${T} 个输出点：\n// 先把它们要用到的全部输入（含四边各一条 halo）\n// 从 global 搬进 shared memory，每个只读一次；\n// 然后每个点照常算 5 项加权和`,
+      fx: `9 × ${T}² = ${9 * T * T}`, bx: `读 (${T}² + 4·${T}) 个 u = ${T * T + 4 * T} 个 × 4，写 ${T}² × 4 = ${ELEM * (2 * T * T + 4 * T)}`}); break; }
+    case 'stencilInf': Object.assign(k, {fam: 'stencil', label: 'stencil 理想复用', short: 'st∞', unit: '每个输出点', F: 9, fma: 4, Bl: 4, Bs: 4,
+      code: '// 模型：整个网格里每个输入点只从 DRAM 读一次\n// （tile 无穷大，halo 可忽略）',
+      fx: '9', bx: '读 1 个 u 4，写 out 4 = 8'}); break;
+    case 'naive': Object.assign(k, {fam: 'naive', label: '朴素 GEMM', short: 'naive', unit: '内层循环每次迭代', F: 2, fma: 1, Bl: 8, Bs: 0,
+      code: '// 一个线程算 C 的一个元素\nfor (int k = 0; k < K; k++)\n  acc += A[i*K + k] * B[k*N + j];\nC[i*N + j] = acc;    // 只写一次，K 大时忽略\n// 模型：A、B 每次都从 DRAM 来，没有 cache',
+      fx: '1 次乘加 = 2', bx: '读 A、B 各 4 = 8（忽略 C）'}); break;
+    case 'tile': { const {BM, BN} = spec; Object.assign(k, {fam: 'tile', label: `分块 ${BM}×${BN}`, short: BM === BN ? `T${BM}` : `${BM}×${BN}`, unit: `每个 CTA 每个 k 步（BK = ${BK}）`,
+      F: 2 * BM * BN * BK, fma: BM * BN * BK, Bl: ELEM * (BM + BN) * BK, Bs: 0,
+      code: `// 一个 CTA 负责 C 的 ${BM}×${BN} tile，沿 K 每步 BK = ${BK}：\n//   A 的 ${BM}×${BK} 块、B 的 ${BK}×${BN} 块 global → smem\n//   在 smem 上做 ${BM}×${BN}×${BK} 次乘加\n// C tile 留在寄存器里，最后写一次（忽略）`,
+      fx: `2·${BM}·${BN}·${BK} = ${2 * BM * BN * BK}`, bx: `4·(${BM}+${BN})·${BK} = ${ELEM * (BM + BN) * BK}`}); break; }
+    case 'custom': Object.assign(k, {fam: 'custom', label: `自定义 ${spec.F}/${spec.B}`, short: `${spec.F}/${spec.B}`, unit: '自定义', F: spec.F, fma: 0, Bl: spec.B, Bs: 0,
+      code: `// 直接给出：${spec.F} FLOPs，${spec.B} 字节`, fx: String(spec.F), bx: String(spec.B)}); break;
+    default: throw new Error('未知 kernel');
+  }
+  k.B = k.Bl + k.Bs; k.I = rat(k.F, k.B);
+  return k;
+}
+const attain = (I, m) => Math.min(m.pi, rval(I) * m.bw);          // the roofline
+const ridge = m => m.pi / m.bw;
+const computeBound = (I, m) => I.n * m.bw >= m.pi * I.d - 1e-9;      // I >= I*, exact for integer machines
+
+// ---- parser: "[pi=60 bw=3 |] item, item, ..." ----
+function parseItem(s){
+  const t = s.trim().toLowerCase().replace(/\s+/g, ' ');
+  let m;
+  if(t === 'vecadd' || t === 'add') return {kind: 'vecadd'};
+  if(t === 'saxpy') return {kind: 'saxpy'};
+  if(t === 'naive') return {kind: 'naive'};
+  if(t === 'stencil') return {kind: 'stencil'};
+  if(t === 'stencil inf' || t === 'stencil ∞') return {kind: 'stencilInf'};
+  if((m = /^stencil\s+(\d+)$/.exec(t))){ const T = +m[1]; if(T < 1 || T > 256) throw new Error(`stencil 的 tile 边长要在 1–256 之间：“${s.trim()}”`); return {kind: 'stencilT', T}; }
+  if((m = /^poly\s+(\d+)$/.exec(t))){ const d = +m[1]; if(d < 1 || d > 4096) throw new Error(`多项式次数要在 1–4096 之间：“${s.trim()}”`); return {kind: 'poly', d}; }
+  if((m = /^tile\s+(\d+)\s*[x×*]\s*(\d+)$/.exec(t))){ const BM = +m[1], BN = +m[2]; if(BM < 1 || BN < 1 || BM > 1024 || BN > 1024) throw new Error(`tile 边长要在 1–1024 之间：“${s.trim()}”`); return {kind: 'tile', BM, BN}; }
+  if((m = /^(\d+)\s*\/\s*(\d+)$/.exec(t))){ const F = +m[1], B = +m[2]; if(F < 1 || B < 1) throw new Error(`FLOPs 和字节都要是正整数：“${s.trim()}”`); return {kind: 'custom', F, B}; }
+  throw new Error(`看不懂“${s.trim()}”。可用：vecadd, saxpy, poly 8, stencil, stencil 16, stencil inf, naive, tile 64x64, 9/24`);
+}
+function parseConfig(src){
+  let mach = {...DEFAULT_MACHINE}, body = src;
+  const bar = src.indexOf('|');
+  if(bar >= 0){
+    const head = src.slice(0, bar); body = src.slice(bar + 1);
+    const re = /(pi|π|bw|β)\s*=\s*([0-9]*\.?[0-9]+)/gi; let m, seen = 0;
+    while((m = re.exec(head))){ const v = +m[2]; if(!(v > 0) || v > 100000) throw new Error('π 和 β 要是正数'); if(/pi|π/i.test(m[1])) mach.pi = v; else mach.bw = v; seen++; }
+    if(!seen || head.replace(re, '').replace(/[,;\s]/g, '')) throw new Error('机器参数写成 pi=60 bw=3 | …（单位 TFLOP/s 和 TB/s）');
+  }
+  const items = body.split(',').map(x => x.trim()).filter(Boolean);
+  if(!items.length) throw new Error('至少给一个 kernel，例如 vecadd, tile 64x64');
+  if(items.length > 10) throw new Error('最多 10 个 kernel');
+  const kernels = items.map(parseItem).map(makeKernel);
+  const text = (bar >= 0 ? `pi=${mach.pi} bw=${mach.bw} | ` : '') + items.map(x => x.toLowerCase().replace(/\s+/g, ' ')).join(', ');
+  return {mach, kernels, text};
+}
+
+// ---- which kernels get a question (value-independent): per run of one family,
+// first -> predict I; last (run >= 2) -> predict P; second-to-last (run >= 4) -> predict P; custom never ----
+function plan(kernels){
+  const ask = kernels.map(() => 'auto');
+  let i = 0;
+  while(i < kernels.length){
+    let j = i; while(j + 1 < kernels.length && kernels[j + 1].fam === kernels[i].fam) j++;
+    const L = j - i + 1;
+    if(kernels[i].fam !== 'custom'){
+      ask[i] = 'I';
+      if(L >= 2) ask[j] = 'P';
+      if(L >= 4) ask[j - 1] = 'P';
+    }
+    i = j + 1;
+  }
+  return ask;
+}
+// Choices: the right value plus 3 distractors. How many sit below the answer is a hash of the kernel,
+// so the answer's position varies; typical miscounts are preferred, then factors of 2.
+function hashStr(str){ let h = 2166136261; for(const ch of str){ h ^= ch.codePointAt(0); h = Math.imul(h, 16777619) >>> 0; } return h; }
+function pickAround(ans, below, above, nBelow, key, eq){
+  const uniq = arr => arr.filter((x, i) => !eq(x, ans) && arr.findIndex(y => eq(x, y)) === i);
+  const lo = uniq(below), hi = uniq(above);
+  let nb = Math.min(nBelow, lo.length), na = 3 - nb;
+  if(na > hi.length){ na = hi.length; nb = Math.min(lo.length, 3 - na); }
+  return [...lo.slice(0, nb), ans, ...hi.slice(0, na)].sort(key);
+}
+// I question: miscounts = forgot the store (higher), counted elements not bytes (x4), multiply-add as 1 FLOP (lower)
+function iChoices(k){
+  const I = k.I, mul = (a, b) => rat(I.n * a, I.d * b), lt = r => r.n * I.d < I.n * r.d;
+  const miss = [];
+  if(k.Bs > 0) miss.push(rat(k.F, k.Bl));
+  miss.push(rat(k.F * ELEM, k.B));
+  if(k.fma > 0) miss.push(rat(k.F - k.fma, k.B));
+  const below = [...miss.filter(lt), mul(1, 2), mul(1, 4)].filter(r => r.n > 0 && lt(r));
+  const above = [...miss.filter(r => !lt(r)), mul(2, 1), mul(4, 1)];
+  return pickAround(I, below, above, hashStr(k.label) % 3, (a, b) => a.n * b.d - b.n * a.d, req);
+}
+// P question (TFLOP/s): ignoring either roof, and the miscounts pushed through the roofline
+function pChoices(k, m){
+  const P = attain(k.I, m), eq = (a, b) => fmtNum(a) === fmtNum(b);
+  const cand = [rval(k.I) * m.bw, m.pi, attain(rat(k.F - k.fma, k.B), m), attain(rat(k.F * ELEM, k.B), m)];
+  const below = [...cand.filter(v => v < P && !eq(v, P)), P / 2, P / 4];
+  const above = [...cand.filter(v => v > P && !eq(v, P)), P * 2, P * 4];
+  return pickAround(P, below, above, hashStr(k.label + '|P') % 3, (a, b) => a - b, eq);
+}
+function firstCross(kernels, m){ const i = kernels.findIndex(k => computeBound(k.I, m)); return i; } // -1 = none
+
+// ---- trace: state 0 asks the aggregate question; state at[j] belongs to kernel j; the last state is done.
+// states[at[j]].placed = j counts the kernels already on the chart before kernel j.
+// An 'auto' kernel is drawn placed at its own state at[j]. An asked kernel (I or P) stays hidden at at[j]
+// while the learner predicts; the next state at[j]+1 is its reveal ({kind:'reveal'}, placed = j+1), so every
+// step changes exactly one kernel. With prediction off the UI shows the kernel placed at at[j] and skips the reveal.
+// A preset may override plan() with its own ask list (cfg.ask, same length; custom kernels stay 'auto').
+function trace(cfg){
+  const {kernels, mach} = cfg, N = kernels.length;
+  const ask = Array.isArray(cfg.ask) && cfg.ask.length === N ? cfg.ask.map((a, j) => kernels[j].fam === 'custom' ? 'auto' : a) : plan(kernels);
+  const states = [{placed: 0, rule: {kind: 'agg', ans: firstCross(kernels, mach)}}], at = [];
+  kernels.forEach((k, j) => {
+    const r = {kind: ask[j], j};
+    if(ask[j] === 'I'){ r.choices = iChoices(k); r.ans = r.choices.findIndex(x => req(x, k.I)); }
+    if(ask[j] === 'P'){ r.choices = pChoices(k, mach); r.ans = r.choices.findIndex(x => fmtNum(x) === fmtNum(attain(k.I, mach))); }
+    at.push(states.length);
+    states.push({placed: j, rule: r});
+    if(ask[j] !== 'auto') states.push({placed: j + 1, rule: {kind: 'reveal', j, of: ask[j]}});
+  });
+  states.push({placed: N, done: true});
+  return {cfg, states, at, last: states.length - 1, ask, cross: firstCross(kernels, mach)};
+}
+
+const PRESETS = [
+  {name: 'GEMM 分块', src: 'naive, tile 16x16, tile 32x32, tile 64x64, tile 128x128'},
+  {name: '流式 kernel', src: 'vecadd, saxpy, poly 8, poly 100', ask: ['auto', 'P', 'I', 'P']},
+  {name: 'Stencil 复用', src: 'stencil, stencil 8, stencil 16, stencil inf'},
+  {name: '矩形 tile', src: 'tile 16x64, tile 32x128, tile 64x128, tile 128x256', ask: ['I', 'P', 'P', 'auto']},
+  {name: '算力翻倍的机器', src: 'pi=120 bw=3 | tile 64x64, tile 128x128, tile 192x192, tile 256x256', ask: ['P', 'P', 'P', 'auto']},
+  {name: '全部放在一起', src: 'vecadd, saxpy, stencil, stencil inf, naive, tile 16x16, tile 32x32, tile 64x64, tile 128x128', ask: Array(9).fill('auto')},
+];
+const presetConfig = p => ({...parseConfig(p.src), ask: p.ask});
+
+// ---- independent oracle: run the loops and tally FLOPs and global bytes ----
+function bruteTiledGemm(M, N, K, BM, BN, bk){
+  // also really multiply small integers, so the loop structure is checked against the naive product
+  const A = [], B = [], C = new Array(M * N).fill(0);
+  for(let i = 0; i < M * K; i++) A.push((i * 7 + 3) % 5 - 2);
+  for(let i = 0; i < K * N; i++) B.push((i * 3 + 1) % 7 - 3);
+  let flops = 0, bytes = 0;
+  for(let bm = 0; bm < M; bm += BM) for(let bn = 0; bn < N; bn += BN){
+    const acc = new Array(BM * BN).fill(0);
+    for(let k0 = 0; k0 < K; k0 += bk){
+      const sA = [], sB = [];
+      for(let i = 0; i < BM; i++) for(let kk = 0; kk < bk; kk++){ sA.push(A[(bm + i) * K + k0 + kk]); bytes += ELEM; }
+      for(let kk = 0; kk < bk; kk++) for(let j = 0; j < BN; j++){ sB.push(B[(k0 + kk) * N + bn + j]); bytes += ELEM; }
+      for(let i = 0; i < BM; i++) for(let j = 0; j < BN; j++) for(let kk = 0; kk < bk; kk++){ acc[i * BN + j] += sA[i * bk + kk] * sB[kk * BN + j]; flops += 2; }
+    }
+    for(let i = 0; i < BM; i++) for(let j = 0; j < BN; j++){ C[(bm + i) * N + bn + j] = acc[i * BN + j]; bytes += ELEM; }
+  }
+  for(let i = 0; i < M; i++) for(let j = 0; j < N; j++){ let s = 0; for(let k = 0; k < K; k++) s += A[i * K + k] * B[k * N + j]; if(s !== C[i * N + j]) throw new Error('selfTest: tiled GEMM product wrong'); }
+  return {flops, bytes, cStore: ELEM * M * N};
+}
+function bruteNaiveGemm(M, N, K){
+  let flops = 0, bytes = 0;
+  for(let i = 0; i < M; i++) for(let j = 0; j < N; j++){ for(let k = 0; k < K; k++){ bytes += 2 * ELEM; flops += 2; } bytes += ELEM; }
+  return {flops, bytes, cStore: ELEM * M * N};
+}
+// 5-point stencil on an n x n output grid; T = 0: no reuse, T > 0: T x T tiles with halo, each input once per tile
+function bruteStencil(n, T){
+  let flops = 0, bytes = 0;
+  const nb = [[0, 0], [-1, 0], [1, 0], [0, -1], [0, 1]];
+  if(T === 0){ for(let i = 0; i < n; i++) for(let j = 0; j < n; j++){ for(const _ of nb) bytes += ELEM; flops += 9; bytes += ELEM; } return {flops, bytes}; }
+  for(let ti = 0; ti < n; ti += T) for(let tj = 0; tj < n; tj += T){
+    const need = new Set();
+    for(let i = ti; i < ti + T; i++) for(let j = tj; j < tj + T; j++){ for(const [a, b] of nb) need.add((i + a) + ',' + (j + b)); flops += 9; bytes += ELEM; }
+    bytes += ELEM * need.size;
+  }
+  return {flops, bytes};
+}
+function bruteStream(kind, n, d){
+  let flops = 0, bytes = 0;
+  for(let i = 0; i < n; i++){
+    if(kind === 'vecadd'){ bytes += 2 * ELEM; flops += 1; bytes += ELEM; }
+    if(kind === 'saxpy'){ bytes += 2 * ELEM; flops += 2; bytes += ELEM; }
+    if(kind === 'poly'){ bytes += ELEM; for(let j = 0; j < d; j++) flops += 2; bytes += ELEM; }
+  }
+  return {flops, bytes};
+}
+function check(c, msg){ if(!c) throw new Error('selfTest: ' + msg); }
+const near = (a, b) => Math.abs(a - b) <= 1e-9 * Math.max(1, Math.abs(a), Math.abs(b));
+function prng(seed){ let s = seed >>> 0; return () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296; }; }
+const sameRatio = (f1, b1, f2, b2) => f1 * b2 === f2 * b1;
+
+function selfTest(){
+  const rnd = prng(20091), ri = (lo, hi) => lo + Math.floor(rnd() * (hi - lo + 1));
+  let nb = 0;
+  // 1. closed forms vs loop counters (integer cross-multiplication, no float equality)
+  for(let t = 0; t < 40; t++){
+    const BM = [1, 2, 4, 8][ri(0, 3)], BN = [1, 2, 4, 8][ri(0, 3)], bk = [1, 2, 4][ri(0, 2)];
+    const M = BM * ri(1, 3), N = BN * ri(1, 3), K = bk * ri(1, 4);
+    const b = bruteTiledGemm(M, N, K, BM, BN, bk);
+    check(b.flops === 2 * M * N * K, 'tiled flops 2MNK');
+    check(b.bytes === ELEM * M * N * K * (BM + BN) / (BM * BN) + ELEM * M * N, 'tiled bytes = 4MNK(1/BM+1/BN) + 4MN');
+    const k = makeKernel({kind: 'tile', BM, BN});
+    check(sameRatio(b.flops, b.bytes - b.cStore, k.F, k.B), 'tile I (ignoring C) = BM BN / (2(BM+BN))');
+    check(k.I.n * 2 * (BM + BN) === BM * BN * k.I.d, 'tile closed form');
+    check(b.flops * k.B < k.F * b.bytes, 'counting C lowers I (exact I is below the K->inf limit)');
+    const nv = bruteNaiveGemm(M, N, K);
+    check(nv.flops === 2 * M * N * K && sameRatio(nv.flops, nv.bytes - nv.cStore, 1, 4), 'naive I = 1/4 ignoring C');
+    nb++;
+  }
+  for(let t = 0; t < 30; t++){
+    const T = ri(1, 9), n = T * ri(1, 4);
+    const b = bruteStencil(n, T), k = makeKernel({kind: 'stencilT', T}), tiles = (n / T) ** 2;
+    check(b.flops === tiles * k.F && b.bytes === tiles * k.B, 'stencil tile T=' + T + ' n=' + n);
+    const b0 = bruteStencil(n, 0), k0 = makeKernel({kind: 'stencil'});
+    check(b0.flops === n * n * k0.F && b0.bytes === n * n * k0.B, 'stencil no reuse');
+    nb++;
+  }
+  // whole-grid tile tends to the ideal-reuse model: bytes per point -> 8 from above
+  const kInf = makeKernel({kind: 'stencilInf'});
+  let prevBpp = Infinity;
+  for(const n of [4, 16, 64]){ const b = bruteStencil(n, n), bpp = b.bytes / (n * n); check(bpp > kInf.B && bpp < prevBpp, 'stencil bytes/point decreasing to 8'); prevBpp = bpp; }
+  for(const [kind, d] of [['vecadd', 0], ['saxpy', 0], ['poly', 8], ['poly', 128], ['poly', ri(1, 300)]]){
+    const n = ri(1, 50), b = bruteStream(kind, n, d), k = makeKernel(kind === 'poly' ? {kind, d} : {kind});
+    check(b.flops === n * k.F && b.bytes === n * k.B, 'stream ' + kind);
+    nb++;
+  }
+  // 2. the roofline itself, random machines: P = F/T with T = max(F/pi, B/bw), arms meet at I*, P monotone in I
+  for(let t = 0; t < 300; t++){
+    const m = {pi: 1 + rnd() * 999, bw: 0.1 + rnd() * 20}, F = ri(1, 100000), B = ri(1, 100000), I = rat(F, B);
+    const T = Math.max(F / m.pi, B / m.bw);
+    check(near(attain(I, m), F / T), 'P = F / max(F/pi, B/bw)');
+    check(attain(I, m) <= m.pi + 1e-9 && attain(I, m) <= rval(I) * m.bw + 1e-9, 'P under both roofs');
+    check(near(Math.min(m.pi, ridge(m) * m.bw), m.pi), 'arms meet at I*');
+    const I2 = rat(F + ri(1, 1000), B);
+    check(attain(I2, m) >= attain(I, m) - 1e-9, 'P monotone in I');
+    const noOverlap = 1 / (1 / m.pi + 1 / (rval(I) * m.bw));
+    check(noOverlap <= attain(I, m) + 1e-9 && noOverlap >= attain(I, m) / 2 - 1e-9, 'no-overlap model within factor 2');
+  }
+  // 3. every preset and random configs: trace shape, the right answer is among the choices exactly once, plan rules
+  const cfgs = PRESETS.map(presetConfig);
+  const kinds = ['vecadd', 'saxpy', 'naive', 'stencil', 'stencil inf'];
+  for(let t = 0; t < 120; t++){
+    const n = ri(1, 10), items = [];
+    for(let i = 0; i < n; i++){
+      const c = ri(0, 8);
+      items.push(c < 5 ? kinds[c] : c === 5 ? 'poly ' + ri(1, 200) : c === 6 ? 'stencil ' + ri(1, 64) : c === 7 ? `tile ${ri(1, 300)}x${ri(1, 300)}` : `${ri(1, 999)}/${ri(1, 999)}`);
+    }
+    cfgs.push(parseConfig((ri(0, 1) ? `pi=${ri(1, 500)} bw=${ri(1, 9)} | ` : '') + items.join(', ')));
+  }
+  for(const cfg of cfgs){
+    const T = trace(cfg), N = cfg.kernels.length;
+    const nAsk = T.ask.filter(a => a !== 'auto').length;
+    check(T.states.length === N + 2 + nAsk && T.last === N + 1 + nAsk && T.states[T.last].done, 'trace length = N + 2 + #asked');
+    check(T.states[0].rule.kind === 'agg', 'aggregate first');
+    const fc = cfg.kernels.findIndex(k => k.I.n * cfg.mach.bw >= cfg.mach.pi * k.I.d);
+    check(T.cross === fc, 'first crossing');
+    check(T.at.length === N && T.at[0] === 1, 'kernel 0 starts at state 1');
+    for(let j = 0; j < N; j++){
+      const s = T.states[T.at[j]], asked = T.ask[j] !== 'auto';
+      check(s.placed === j && s.rule.j === j && s.rule.kind === T.ask[j], 'state at[j] belongs to kernel j');
+      if(asked){ const v = T.states[T.at[j] + 1]; check(v.rule.kind === 'reveal' && v.rule.j === j && v.placed === j + 1, 'asked kernel j is followed by its own reveal'); }
+      check(T.at[j] + (asked ? 2 : 1) === (j + 1 < N ? T.at[j + 1] : T.last), 'one kernel per step: no state places two kernels');
+    }
+    for(let j = 0; j < N; j++){
+      const r = T.states[T.at[j]].rule, k = cfg.kernels[j];
+      if(r.kind === 'I'){ check(r.choices.length >= 2 && r.ans >= 0 && r.choices.filter(x => req(x, k.I)).length === 1, 'I choices contain answer once'); for(let q = 1; q < r.choices.length; q++) check(rval(r.choices[q - 1]) < rval(r.choices[q]), 'I choices sorted, distinct'); }
+      if(r.kind === 'P'){ check(r.choices.length >= 2 && r.ans >= 0 && near(r.choices[r.ans], attain(k.I, cfg.mach)), 'P choices contain answer'); check(new Set(r.choices.map(fmtNum)).size === r.choices.length, 'P labels distinct'); }
+      if(k.fam === 'custom') check(r.kind === 'auto', 'custom never asked');
+    }
+  }
+  let bad = 0; ['', 'tile 0x4', 'poly', 'pi=0 | add', 'foo', 'pi=60 | ', 'x | add'].forEach(s => { try{ parseConfig(s); }catch(e){ if(/[一-鿿]/.test(e.message)) bad++; } });
+  check(bad === 7, 'parser rejects bad input with Chinese messages');
+  { const c = parseConfig('pi=60, bw=3 | stencil  inf, tile 64 x 64'); check(c.mach.pi === 60 && c.mach.bw === 3 && c.kernels[0].kind === 'stencilInf' && c.kernels[1].kind === 'tile', 'parser: commas in header, extra spaces in items'); }
+
+  // 4. numbers quoted in the prose
+  const m0 = DEFAULT_MACHINE, K = s => makeKernel(parseItem(s)), P = s => attain(K(s).I, m0);
+  check(ridge(m0) === 20, 'I* = 60/3 = 20');
+  check(req(K('vecadd').I, rat(1, 12)) && P('vecadd') === 0.25, 'vecadd 1/12, 0.25 TFLOP/s');
+  check(req(K('saxpy').I, rat(1, 6)) && P('saxpy') === 0.5, 'saxpy 1/6, 0.5');
+  check(60 / 0.25 === 240 && Math.log10(240) > 2, 'gap 240x: more than two orders of magnitude');
+  check(req(K('poly 8').I, rat(2, 1)) && P('poly 8') === 6 && req(K('poly 80').I, rat(20, 1)) && P('poly 100') === 60 && req(K('poly 100').I, rat(25, 1)) && rval(K('poly 100').I) * 3 === 75, 'poly: d/4, d=8 -> 2 -> 6, d=80 ridge, d=100 -> 25, I*beta 75, P 60');
+  check(near(8 / 3, 2 * 80 / 60) && near(8 / 3, 2.6666666666666665), 'poly: 8 B / 3 TB/s = 2.67 ps = 160 FLOP / 60 TFLOP/s');
+  check(req(rat(1 + 2, 12 + 12), rat(1, 8)) && req(rat(3, 16), rat(3, 16)) && 24 / 16 === 1.5, 'fusion: 1/8 -> 3/16, 1.5x');
+  check(req(K('stencil').I, rat(3, 8)) && P('stencil') === 1.125, 'stencil 3/8 -> 1.125');
+  check(req(K('stencil inf').I, rat(9, 8)) && P('stencil inf') === 3.375, 'stencil ideal 9/8 -> 3.375');
+  check(req(rat(K('stencil inf').I.n * K('stencil').I.d, K('stencil inf').I.d * K('stencil').I.n), rat(3, 1)), 'reuse x3');
+  check(req(K('stencil 16').I, rat(1, 1)) && P('stencil 16') === 3 && req(K('stencil 8').I, rat(9, 10)) && near(P('stencil 8'), 2.7), 'stencil 16 -> 1, 8 -> 9/10');
+  for(let T = 1; T <= 256; T++){ const I = K('stencil ' + T).I; check(I.n * 8 < 9 * I.d && I.n * (8 * T + 16) === 9 * T * I.d, 'stencil tile I = 9T/(8T+16) < 9/8'); }
+  check(near(20 / (9 / 8), 160 / 9) && (160 / 9).toFixed(1) === '17.8', 'stencil ceiling 17.8x below ridge');
+  check(req(K('naive').I, rat(1, 4)) && P('naive') === 0.75 && near(P('naive') / 60, 0.0125), 'naive 1/4, 0.75, 1.25%');
+  const tiles = [[16, 4, 12], [32, 8, 24], [64, 16, 48], [128, 32, 60]];
+  for(const [T, I, p] of tiles){ const k = K(`tile ${T}x${T}`); check(req(k.I, rat(I, 1)) && req(k.I, rat(T, 4)) && P(`tile ${T}x${T}`) === p, 'tile ' + T); }
+  check(rval(K('tile 128x128').I) * 3 === 96, 'tile 128: I*beta = 96 > 60');
+  check(K('tile 64x64').F === 65536 && K('tile 64x64').B === 4096, 'tile 64 per k-step: 65536 FLOP, 4096 B');
+  check(req(K('tile 80x80').I, rat(20, 1)) && !computeBound(K('tile 79x79').I, m0) && computeBound(K('tile 80x80').I, m0), 'square tile crosses at T = 80');
+  const m2 = {pi: 120, bw: 3};
+  check(ridge(m2) === 40 && attain(K('tile 64x64').I, m2) === 48 && attain(K('tile 128x128').I, m2) === 96 && req(K('tile 192x192').I, rat(48, 1)) && computeBound(K('tile 192x192').I, m2) && attain(K('tile 256x256').I, m2) === 120 && req(K('tile 256x256').I, rat(64, 1)), 'machine x2: ridge 40, T64 -> 48, T128 -> 96, 192 = 48 crosses, 256 -> 64');
+  // rectangular tiles (experiment 3)
+  check(req(K('tile 16x64').I, rat(32, 5)) && 16 * 64 * 1 === 1024 && req(K('tile 32x32').I, rat(8, 1)) && 16 * 64 === 32 * 32, '16x64: 1024/160 = 6.4 < 8 of 32x32');
+  check(near(rval(K('tile 32x128').I), 12.8) && near(P('tile 32x128'), 38.4) && 32 * 128 === 64 * 64, '32x128: 12.8 (64x64: 16), P 38.4');
+  check(req(K('tile 64x128').I, rat(64, 3)) && (64 / 3).toFixed(1) === '21.3' && computeBound(K('tile 64x128').I, m0) && P('tile 64x128') === 60 && 2 * 64 * 128 === 128 * 128, '64x128: 64/3 = 21.3 crosses, half of 128x128');
+  check(req(K('tile 128x256').I, rat(128, 3)) && (128 / 3).toFixed(1) === '42.7' && P('tile 128x256') === 60, '128x256: 128/3 = 42.7, P 60');
+  // CUTLASS profiler example (cutlass_simt_sgemm_128x128_8x2, m=3456 n=4096 k=4096): Bytes and FLOPs as reported
+  const Mx = 3456, Nx = 4096, Kx = 4096;
+  check(ELEM * (Mx * Kx + Kx * Nx + Mx * Nx) === 180355072 && 2 * Mx * Nx * Kx + 2 * Mx * Nx === 115992428544, 'CUTLASS profiler Bytes/FLOPs');
+  check((115992428544 / 180355072).toFixed(0) === '643', 'whole-problem I ~ 643');
+  check(128 * 128 / 256 === 64 && ELEM * (128 + 128) * 8 === 8192 && 2 * 8192 === 16384, '128x128 tile, 256 threads: 64 accumulators; 8 KB per stage, 16 KB for 2 stages');
+  check(req(rat(2 * 8 * 8, ELEM * (8 + 8)), rat(2, 1)) && req(rat(2, 2 * ELEM), rat(1, 4)), 'smem level: 8x8 thread tile -> 2 FLOP/B; no register tile -> 1/4');
+  check(near(1 / (1 / 60 + 1 / (20 * 3)), 30), 'no overlap: P(I*) = pi/2 = 30');
+  check(req(K('tile 64x256').I, rat(128, 5)) && 64 * 256 === 128 * 128 && rval(K('tile 64x256').I) < rval(K('tile 128x128').I), '64x256 = 25.6 below the 128x128 square of the same area');
+  check(20 / (1 / 12) === 240 && 96 / 120 === 0.8 && 128 * 128 === 16384, 'vecadd 240x below ridge; 96/120 = 80%; 16384 accumulators');
+  check(near(4 * 3456 * 4096 / (2 * 3456 * 4096 * 4096), 2 / 4096), 'C term / F = 2/K bytes per FLOP');
+  // quoted step indices and default-trace questions
+  const Td = trace(parseConfig(PRESETS[0].src));
+  check(Td.cross === 4 && Td.cfg.kernels[4].label === '分块 128×128', 'default: first crossing is tile 128');
+  check(JSON.stringify(Td.ask) === '["I","I","auto","P","P"]', 'default: naive I, T16 I, T32 auto, T64 P, T128 P');
+  check(JSON.stringify(Td.at) === '[1,3,5,6,8]' && Td.last === 10, 'default: states 1/2 naive, 3/4 T16, 5 T32, 6/7 T64, 8/9 T128, 10 done');
+  check(Td.states[9].rule.kind === 'reveal' && Td.states[9].rule.j === 4 && Td.states[9].placed === 5 && Td.states[10].placed === 5 && Td.cross === Td.cfg.kernels.length - 1, 'default: tile 128 is the last kernel placed');
+  check(JSON.stringify(Td.states[Td.at[4]].rule.choices.map(fmtNum)) === '["30","48","60","96"]', 'default: tile 128 P choices');
+  check(JSON.stringify(Td.states[Td.at[3]].rule.choices.map(fmtNum)) === '["48","60","96","192"]', 'default: tile 64 P choices');
+  const Ts = trace(presetConfig(PRESETS[1]));
+  check(Ts.cross === 3 && JSON.stringify(Ts.ask) === '["auto","P","I","P"]', 'stream preset: vecadd auto, saxpy P, poly 8 I, poly 100 P; poly 100 crosses');
+  check(JSON.stringify(Ts.states[Ts.at[3]].rule.choices.map(fmtNum)) !== JSON.stringify(Td.states[Td.at[4]].rule.choices.map(fmtNum)), 'stream: poly P choices differ from default tile 128');
+  check(trace(presetConfig(PRESETS[2])).cross === -1, 'stencil preset: none crosses');
+  const Tr = trace(presetConfig(PRESETS[3]));
+  check(Tr.cross === 2 && JSON.stringify(Tr.ask) === '["I","P","P","auto"]' && Tr.cfg.kernels[2].label === '分块 64×128', 'rect preset: 16x64 I, 32x128 P, 64x128 P; 64x128 first to cross');
+  const T2 = trace(presetConfig(PRESETS[4]));
+  check(T2.cross === 2 && T2.cfg.kernels[2].label === '分块 192×192' && JSON.stringify(T2.ask) === '["P","P","P","auto"]', 'machine x2: P asked first, 192x192 is the first to cross');
+  { const r = T2.states[T2.at[0]].rule; check(r.kind === 'P' && near(r.choices[r.ans], 48) && r.choices.some(x => near(x, 48)), 'machine x2: tile 64 P = 48'); }
+  const Ta = trace(presetConfig(PRESETS[5]));
+  check(Ta.cross === 8 && Ta.ask.every(a => a === 'auto'), 'all: recap, only the aggregate is asked; tile 128 first to cross');
+  return `selfTest OK: ${nb} brute-force count checks, 300 random machines, ${cfgs.length} configs (${PRESETS.length} presets), prose numbers`;
+}
+</script>
+<script>
+const $=s=>document.querySelector(s);
+// KaTeX renders to native MathML; placeholder colors are remapped to theme tokens so both themes work.
+const TEXCOL={'#000001':'var(--blue)','#000002':'var(--yellow)','#000003':'var(--teal)','#000004':'var(--red)'};
+function renderTex(){
+  document.querySelectorAll('.tex').forEach(el=>{
+    const tex=el.dataset.src||el.textContent; el.dataset.src=tex;
+    if(window.katex){ try{ katex.render(tex,el,{output:'mathml',colorIsTextColor:true,displayMode:el.classList.contains('display'),throwOnError:false});
+      el.querySelectorAll('[mathcolor]').forEach(n=>{const c=TEXCOL[n.getAttribute('mathcolor').toLowerCase()]; if(c){n.removeAttribute('mathcolor'); n.style.color=c;}}); return; }catch(e){} }
+    el.textContent=tex;
+  });
+}
+$('#openAll').addEventListener('click',()=>document.querySelectorAll('details.more').forEach(d=>d.open=true));
+$('#closeAll').addEventListener('click',()=>document.querySelectorAll('details.more').forEach(d=>d.open=false));
+const esc=s=>String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+
+// ---- stepper state: precomputed trace T, k = current state; answers = first attempt per state ----
+let T,k=0,answers={},aggGuess=null,flash=null;
+const presetBox=$('#presets'), choiceBox=$('#choices');
+PRESETS.forEach((p,j)=>{const b=document.createElement('button');b.className='chip';b.textContent=p.name;b.dataset.p=j;b.addEventListener('click',()=>load(p.src,p.ask));presetBox.append(b)});
+document.querySelectorAll('[data-load]').forEach(b=>b.addEventListener('click',()=>{const p=PRESETS[+b.dataset.load];load(p.src,p.ask);$('#lab').scrollIntoView({behavior:'smooth',block:'start'})}));
+$('#custom').addEventListener('submit',e=>{e.preventDefault();load($('#customInput').value)});
+
+function load(src,ask){
+  let cfg; try{ cfg={...parseConfig(src),ask}; }catch(err){ const e=$('#err'); e.textContent=err.message; e.hidden=false; return; }
+  $('#err').hidden=true; $('#customInput').value=cfg.text; T=trace(cfg); k=0; answers={}; aggGuess=null; flash=null;
+  presetBox.querySelectorAll('.chip').forEach(b=>{ let same=false; try{ same=parseConfig(PRESETS[+b.dataset.p].src).text===cfg.text; }catch(e){} b.setAttribute('aria-pressed',String(same)); });
+  render();
+}
+const M=()=>T.cfg.mach, KS=()=>T.cfg.kernels;
+const isQ=r=>r&&(r.kind==='agg'||r.kind==='I'||r.kind==='P');
+const predicting=()=>$('#predict').checked&&k<T.last&&isQ(T.states[k].rule);
+const bound=kn=>computeBound(kn.I,M());
+const aggLabel=i=>i<0?'都不越过':KS()[i].label;
+
+// ---- chart: log-log, equal pixels per decade so the bandwidth roof is a true 45° line ----
+const PPD=64, ML=56, MR=18, MT=34, MB=46;
+function chartGeom(){
+  const m=M(), Is=KS().map(x=>rval(x.I)), Istar=ridge(m);
+  const x0=Math.floor(Math.log10(Math.min(0.05,...Is.map(v=>v/1.5)))), x1=Math.ceil(Math.log10(Math.max(100,...Is.map(v=>v*1.5),Istar*4)));
+  const y1=Math.ceil(Math.log10(m.pi)+0.15), y0=Math.min(Math.floor(Math.log10(Math.pow(10,x0)*m.bw)), y1-3);
+  const W=ML+MR+PPD*(x1-x0), H=MT+MB+PPD*(y1-y0);
+  const X=v=>ML+PPD*(Math.log10(v)-x0), Y=v=>MT+PPD*(y1-Math.log10(v));
+  return {x0,x1,y0,y1,W,H,X,Y,Istar};
+}
+const decLabel=e=>e>=0?String(Math.pow(10,e)):Math.pow(10,e).toFixed(-e);
+function drawChart(placed, curJ){
+  const g=chartGeom(), m=M(), svg=$('#chart'), {X,Y}=g;
+  svg.setAttribute('viewBox',`0 0 ${g.W} ${g.H}`); svg.style.maxWidth=Math.round(g.W*1.25)+'px';
+  const xl=X(Math.pow(10,g.x0)), xr=X(Math.pow(10,g.x1)), yt=Y(Math.pow(10,g.y1)), yb=Y(Math.pow(10,g.y0));
+  const clampY=y=>Math.max(yt,Math.min(yb,y));
+  let h='';
+  const xr0=X(g.Istar);
+  h+=`<rect class="reg-mem" x="${xl}" y="${yt}" width="${Math.max(0,xr0-xl)}" height="${yb-yt}"/>`;
+  h+=`<rect class="reg-cmp" x="${xr0}" y="${yt}" width="${Math.max(0,xr-xr0)}" height="${yb-yt}"/>`;
+  for(let e=g.x0;e<=g.x1;e++){ const x=X(Math.pow(10,e)); h+=`<line class="grid" x1="${x}" y1="${yt}" x2="${x}" y2="${yb}"/><text x="${x}" y="${yb+16}" text-anchor="middle">${decLabel(e)}</text>`; }
+  for(let e=g.y0;e<=g.y1;e++){ const y=Y(Math.pow(10,e)); h+=`<line class="grid" x1="${xl}" y1="${y}" x2="${xr}" y2="${y}"/><text x="${xl-6}" y="${y+4}" text-anchor="end">${decLabel(e)}</text>`; }
+  h+=`<line class="axis" x1="${xl}" y1="${yb}" x2="${xr}" y2="${yb}"/><line class="axis" x1="${xl}" y1="${yt}" x2="${xl}" y2="${yb}"/>`;
+  h+=`<text x="${xr}" y="${yb+36}" text-anchor="end">I（FLOP/B）→</text>`;
+  h+=`<text x="14" y="${(yt+yb)/2}" text-anchor="middle" transform="rotate(-90 14 ${(yt+yb)/2})">P（TFLOP/s）→</text>`;
+  // roofs: slanted (bandwidth) up to the ridge, flat (compute) after it; faint extensions show the roof that no longer binds
+  const xa=Math.pow(10,g.x0), xb=Math.pow(10,g.x1);
+  const memEnd=Math.min(xb, Math.pow(10,g.y1)/m.bw);
+  h+=`<line class="ext" style="stroke:var(--blue)" x1="${X(g.Istar)}" y1="${Y(m.pi)}" x2="${X(memEnd)}" y2="${clampY(Y(memEnd*m.bw))}"/>`;
+  h+=`<line class="ext" style="stroke:var(--teal)" x1="${xl}" y1="${Y(m.pi)}" x2="${X(g.Istar)}" y2="${Y(m.pi)}"/>`;
+  const memStart=Math.max(xa, Math.pow(10,g.y0)/m.bw);
+  h+=`<line class="roof-mem" x1="${X(memStart)}" y1="${Y(memStart*m.bw)}" x2="${X(g.Istar)}" y2="${Y(m.pi)}"/>`;
+  h+=`<line class="roof-cmp" x1="${X(g.Istar)}" y1="${Y(m.pi)}" x2="${xr}" y2="${Y(m.pi)}"/>`;
+  h+=`<line class="ridge" x1="${X(g.Istar)}" y1="${Y(m.pi)}" x2="${X(g.Istar)}" y2="${yb}"/>`;
+  h+=`<text class="t-yellow" x="${X(g.Istar)+4}" y="${yb-6}">I* = ${fmtNum(g.Istar)}</text>`;
+  // π label sits just left of the ridge, above the flat roof, so it never meets the compute-bound points on the right
+  const piLeft=X(g.Istar)-6-60>xl;
+  h+=`<text class="t-teal" x="${piLeft?X(g.Istar)-6:xr-4}" y="${Y(m.pi)-8}" text-anchor="end">π = ${fmtNum(m.pi)}</text>`;
+  const sx=Math.sqrt(memStart*g.Istar);
+  h+=`<text class="t-blue" x="${X(sx)-6}" y="${Y(sx*m.bw)-8}" text-anchor="end" transform="rotate(-45 ${X(sx)-6} ${Y(sx*m.bw)-8})">I·β，β = ${fmtNum(m.bw)}</text>`;
+  h+=`<text class="region t-blue" x="${xl+8}" y="${yt+18}">受带宽限制</text>`;
+  h+=`<text class="region t-teal" x="${xr-8}" y="${yb-24}" text-anchor="end">受算力限制</text>`;
+  // placed kernels
+  for(let j=0;j<placed;j++){
+    const kn=KS()[j], I=rval(kn.I), P=attain(kn.I,m), x=X(I), y=Y(P), cb=bound(kn);
+    h+=`<line class="drop" x1="${x}" y1="${y}" x2="${x}" y2="${yb}"/>`;
+    if(j===curJ&&cb&&I*m.bw>m.pi*1.05){ const yg=Y(I*m.bw); if(yg>=yt){ h+=`<line class="drop" x1="${x}" y1="${y}" x2="${x}" y2="${yg}"/><circle class="ghost" cx="${x}" cy="${yg}" r="6"/>`;
+      const left=x-120>=0; h+=`<text x="${left?x-8:x+8}" y="${Math.min(yg-13,Y(m.pi)-24)}" text-anchor="${left?'end':'start'}">I·β = ${fmtNum(I*m.bw)}，够不着</text>`; } }
+    h+=`<circle class="${cb?'pt-cmp':'pt-mem'}" cx="${x}" cy="${y}" r="5.5"/>`;
+    if(j===curJ) h+=`<circle class="cur" cx="${x}" cy="${y}" r="10"/>`;
+    const up=j%2===0;
+    h+=`<text class="lbl-pt" x="${x+8}" y="${up?y-10:y+18}">${esc(kn.short)}</text>`;
+  }
+  svg.innerHTML=h;
+}
+
+// ---- side panes ----
+function kernelHTML(kn, reveal){
+  const m=M(), q='<span class="k-yellow">?</span>';
+  const P=attain(kn.I,m), cb=bound(kn);
+  let h=`<div class="kname">${esc(kn.label)}</div><div class="kunit">单位工作量：${esc(kn.unit)}</div><div class="kcode">${esc(kn.code)}</div><div class="calc">`;
+  h+=`<div class="row"><span class="lbl k-teal">F</span><span>${reveal?esc(kn.fx):q}</span></div>`;
+  h+=`<div class="row"><span class="lbl k-blue">B</span><span>${reveal?esc(kn.bx):q}</span></div>`;
+  h+=`<div class="row"><span class="lbl k-yellow">I = F/B</span><span class="ans">${reveal?fmtRat(kn.I):q}</span></div>`;
+  h+=`<div class="row"><span class="lbl">P</span><span>${reveal?`min(<span class="k-teal">${fmtNum(m.pi)}</span>, <span class="k-yellow">${fmtNum(rval(kn.I))}</span>·<span class="k-blue">${fmtNum(m.bw)}</span>) = <span class="ans">${fmtNum(P)}</span> TFLOP/s`:q}</span></div>`;
+  if(reveal) h+=`<div class="row"><span class="lbl">瓶颈</span><span class="${cb?'tag-cmp':'tag-mem'}">${cb?'算力':'带宽'}（I ${cb?'≥':'&lt;'} I* = ${fmtNum(ridge(m))}）· ${fmtNum(P/m.pi*100)}% π</span></div>`;
+  return h+'</div>';
+}
+function overviewHTML(){
+  return `<div class="calc"><div class="row"><span class="lbl">kernel 数</span><span>${KS().length}</span></div>`+
+    `<div class="row"><span class="lbl">脊点</span><span class="k-yellow">I* = π/β = ${fmtNum(M().pi)}/${fmtNum(M().bw)} = ${fmtNum(ridge(M()))}</span></div></div>`+
+    `<p class="qnote">还没有 kernel 放上图。</p>`;
+}
+function tableHTML(placed, tgt){
+  const m=M();
+  let h='<table class="nums"><tr><th>kernel</th><th>单位</th><th>F</th><th>B</th><th>I</th><th>P</th><th>占 π</th></tr>';
+  KS().forEach((kn,j)=>{
+    const shown=j<placed, cb=bound(kn), cls=(j===placed-1&&!(tgt>=0)?'cur':'')+(j===tgt?' next':'');
+    if(shown) h+=`<tr class="${cls}"><td class="${cb?'tag-cmp':'tag-mem'}">${esc(kn.label)}</td><td>${esc(kn.unit)}</td><td>${kn.F}</td><td>${kn.B}</td><td>${fmtRat(kn.I)}</td><td>${fmtNum(attain(kn.I,m))}</td><td>${fmtNum(attain(kn.I,m)/m.pi*100)}%</td></tr>`;
+    else h+=`<tr class="${cls}"><td>${esc(kn.label)}</td><td>${esc(kn.unit)}</td><td class="q">?</td><td class="q">?</td><td class="q">?</td><td class="q">?</td><td class="q">?</td></tr>`;
+  });
+  return h+'</table>';
+}
+function choiceLabels(r){
+  if(r.kind==='agg') return [...KS().map(x=>x.label),'都不越过'];
+  if(r.kind==='I') return r.choices.map(x=>fmtRat(x)+' FLOP/B');
+  return r.choices.map(x=>fmtNum(x)+' TFLOP/s');
+}
+const aggIndex=ans=>ans<0?KS().length:ans;
+function questionTitle(r){
+  if(r.kind==='agg') return '先看整体：第一个越过脊点（I ≥ I*）的是哪一个？';
+  const kn=KS()[r.j];
+  return r.kind==='I'?`${kn.label}：算术强度 I 是多少？`:`${kn.label}：可达性能 P 是多少？`;
+}
+function drawChoices(r, mode){
+  // mode: 'ask' (clickable), 'flash' (marked), 'done-agg' (aggregate revealed)
+  choiceBox.innerHTML='';
+  choiceLabels(r).forEach((lab,i)=>{
+    const b=document.createElement('button'); b.type='button'; b.className='choice'; b.textContent=lab;
+    if(mode==='ask'){ b.addEventListener('click',()=>guess(r.kind==='agg'&&i===KS().length?-1:i)); }
+    else b.tabIndex=-1;
+    if(mode==='flash'&&r.kind!=='agg'){ if(flash&&i===flash.guess) b.classList.add(flash.ok?'good':'bad'); if(i===r.ans) b.classList.add('good'); }
+    if(mode==='flash'&&r.kind==='agg'&&i===aggIndex(flash.guess)) b.classList.add('fired');
+    if(mode==='done-agg'){ if(i===aggIndex(r.ans)) b.classList.add('good'); else if(aggGuess!==null&&i===aggIndex(aggGuess)) b.classList.add('bad'); }
+    choiceBox.append(b);
+  });
+}
+
+function flashNote(fr){
+  const m=M(), kn=KS()[fr.j], P=attain(kn.I,m);
+  return `<span class="k-teal">F = ${esc(kn.fx)}</span><br><span class="k-blue">B = ${esc(kn.bx)}</span><br><span class="k-yellow">I = ${esc(fmtRat(kn.I))}</span>，P = min(${fmtNum(m.pi)}, ${fmtNum(rval(kn.I)*m.bw)}) = ${fmtNum(P)} TFLOP/s，${bound(kn)?'受算力限制':'受带宽限制'}`;
+}
+function render(){
+  const s=T.states[k], m=M(), pred=predicting(), r=s.rule;
+  // an auto kernel (or an asked one with prediction off) is on the chart at its own step; a reveal state already counts it
+  const placed=(!pred&&!s.done&&r&&r.kind!=='agg'&&r.kind!=='reveal')?s.placed+1:s.placed;
+  const tgt=pred&&r.kind!=='agg'?r.j:-1;
+  $('#lab').classList.toggle('predicting',pred);
+  $('#mach').textContent=`假想 GPU：π = ${fmtNum(m.pi)} TFLOP/s（FP32），β = ${fmtNum(m.bw)} TB/s，I* = ${fmtNum(ridge(m))} FLOP/B`;
+  drawChart(placed, tgt>=0?-1:placed-1);
+  // current kernel pane
+  if(tgt>=0){ $('#kTitle').textContent='待预测的 kernel · 先数再选'; $('#kview').innerHTML=kernelHTML(KS()[tgt],false); }
+  else if(placed>0){ $('#kTitle').textContent='刚放上图的 kernel'; $('#kview').innerHTML=kernelHTML(KS()[placed-1],true); }
+  else { $('#kTitle').textContent='当前 kernel'; $('#kview').innerHTML=overviewHTML(); }
+  $('#tbl').innerHTML=tableHTML(placed,tgt);
+  // question pane
+  const qn=$('#qnote');
+  if(pred){
+    $('#qTitle').textContent=questionTitle(r); drawChoices(r,'ask');
+    qn.textContent=r.kind==='agg'?'答案在最后一步揭晓。':r.kind==='I'?'F、B 按上面的单位工作量数：FP32 每个数 4 字节，乘加算 2 FLOPs。':'先数 F 和 B 得到 I，再放到屋顶上。';
+  }else if(s.done){
+    const r0=T.states[0].rule; $('#qTitle').textContent='揭晓：第一个越过脊点的是哪一个？'; drawChoices(r0,'done-agg');
+    const rev=T.cross<0?'没有一个 kernel 的 I 达到 I*，全部受带宽限制。':`${aggLabel(T.cross)}：I = ${fmtRat(KS()[T.cross].I)} ≥ I* = ${fmtNum(ridge(m))}。`;
+    qn.textContent=rev;
+  }else if(r.kind==='reveal'){
+    // the asked state is right before its reveal; mark the guess (if one was made) and the right answer
+    const fr=T.states[k-1].rule; $('#qTitle').textContent='揭晓：'+questionTitle(fr); drawChoices(fr,'flash');
+    qn.innerHTML=flashNote(fr);
+  }else if(flash&&flash.kind==='agg'){
+    $('#qTitle').textContent='刚才：'+questionTitle(T.states[0].rule); drawChoices(T.states[0].rule,'flash');
+    qn.textContent=`已记下：${aggLabel(flash.guess)}。`;
+  }else{
+    $('#qTitle').textContent='预测'; choiceBox.innerHTML='';
+    qn.textContent=$('#predict').checked?(r.kind==='auto'?'这一步按同样的公式直接放上图。':''):'预测已关闭。';
+  }
+  // controls
+  $('#bBack').disabled=k===0; $('#bNext').disabled=k>=T.last; $('#bEnd').disabled=k>=T.last;
+  $('#bNext').textContent=pred?'跳过，直接看答案 →':'下一步 →';
+  const st=$('#status'), where=`第 ${k}/${T.last} 步`;
+  const endTxt=`结束：${T.cross<0?'没有 kernel 越过脊点':'第一个越过脊点的是 '+aggLabel(T.cross)}`+(aggGuess!==null?`；你在开头选了 ${aggLabel(aggGuess)}${aggGuess===T.cross?' ✓':' ✗'}`:'');
+  let fl='';
+  if(flash&&flash.kind!=='agg'&&r&&r.kind==='reveal'){ const fr=T.states[k-1].rule, labs=choiceLabels(fr); fl=flash.ok?`<span class="good">✓ ${esc(labs[fr.ans])}</span>`:`<span class="bad">✗ 你选了 ${esc(labs[flash.guess])}</span>，应该是 ${esc(labs[fr.ans])}`; }
+  if(s.done) st.innerHTML=(fl?fl+' · ':'')+esc(endTxt);
+  else if(fl) st.innerHTML=fl+' · '+where;
+  else if(flash&&flash.kind==='agg') st.textContent=`已记下，最后揭晓 · ${where}`;
+  else st.textContent=where;
+  // score: first attempt per state; the aggregate one counts once it has been revealed
+  const keys=Object.keys(answers).filter(key=>key!=='0'||s.done);
+  $('#score').textContent=keys.length?`预测 ${keys.filter(key=>answers[key]).length}/${keys.length}`:'';
+}
+function guess(i){
+  if(!predicting()) return;
+  const r=T.states[k].rule;
+  if(r.kind==='agg'){ if(!(k in answers)){ answers[k]=i===r.ans; aggGuess=i; } flash={kind:'agg',guess:aggGuess}; }
+  else { const ok=i===r.ans; if(!(k in answers)) answers[k]=ok; flash={kind:r.kind,guess:i,ok}; }
+  k++; render();
+}
+const clampK=x=>Math.max(0,Math.min(T.last,x));
+function step(d){
+  flash=null; k=clampK(k+d);
+  // with prediction off an asked kernel is already placed at its own step, so its reveal state would repeat it
+  if(!$('#predict').checked) while(k>0&&k<T.last&&T.states[k].rule.kind==='reveal') k=clampK(k+d);
+  render();
+}
+$('#bNext').addEventListener('click',()=>step(1));
+$('#bBack').addEventListener('click',()=>step(-1));
+$('#bReset').addEventListener('click',()=>{k=0;answers={};aggGuess=null;flash=null;render()});
+$('#bEnd').addEventListener('click',()=>{flash=null;k=T.last;render()});
+$('#predict').addEventListener('change',()=>{flash=null;render()});
+document.addEventListener('keydown',e=>{ if(e.target.closest('input,textarea'))return; if(e.key==='ArrowRight')step(1); if(e.key==='ArrowLeft')step(-1); });
+renderTex();
+load(PRESETS[0].src,PRESETS[0].ask);
+</script>

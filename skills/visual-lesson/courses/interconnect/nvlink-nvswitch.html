@@ -1,0 +1,1097 @@
+<meta charset="utf-8">
+<title>NVLink 与 NVSwitch</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Noto+Sans+SC:wght@400;500;700&family=Noto+Serif+SC:wght@600;900&display=swap">
+<style>
+/* Layout: one reading column (≤720px) interleaved with wide "stage" widgets (≤1080px); sticky top bar */
+:root{
+  --bg:#f3f5f6; --panel:#ffffff; --stage:#e9eef1; --ink:#1a1e23; --muted:#5a6570; --line:#d3dae0;
+  --blue:#1b7aa0; --yellow:#a07400; --teal:#0d7c66; --red:#c0392b; --green:#3b8226; --brown:#985a1c;
+  --f-body:"Noto Sans SC", -apple-system, "PingFang SC", system-ui, sans-serif;
+  --f-head:"Noto Serif SC", "Songti SC", serif;
+  --f-mono:"JetBrains Mono", ui-monospace, Menlo, monospace;
+}
+@media (prefers-color-scheme: dark){ :root:not([data-theme="light"]){
+  --bg:#101317; --panel:#171b21; --stage:#0b0e11; --ink:#e7e5e0; --muted:#97a1ab; --line:#29303a;
+  --blue:#58c4dd; --yellow:#f0d25a; --teal:#5cd0b3; --red:#fc6255; --green:#83c167; --brown:#d1955b; color-scheme:dark } }
+:root[data-theme="dark"]{
+  --bg:#101317; --panel:#171b21; --stage:#0b0e11; --ink:#e7e5e0; --muted:#97a1ab; --line:#29303a;
+  --blue:#58c4dd; --yellow:#f0d25a; --teal:#5cd0b3; --red:#fc6255; --green:#83c167; --brown:#d1955b; color-scheme:dark }
+
+body{background:var(--bg);color:var(--ink);font-family:var(--f-body);font-size:16px;line-height:1.75;
+  padding-left:max(16px, env(safe-area-inset-left, 0px));padding-right:max(16px, env(safe-area-inset-right, 0px))}
+body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top, 0px);z-index:10;background:var(--bg)}
+.top{position:sticky;top:env(safe-area-inset-top, 0px);z-index:5;background:var(--bg);border-bottom:1px solid var(--line);
+  display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;justify-content:space-between;padding-block:10px;max-width:1080px;margin:0 auto}
+.crumb{font-size:13px;color:var(--muted);letter-spacing:.04em}
+.crumb b{color:var(--ink);font-weight:500}
+main{max-width:1080px;margin:0 auto;padding-block:8px 80px}
+.col{max-width:720px;margin:0 auto}
+.kicker{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--blue);margin:40px 0 4px}
+h1{font-family:var(--f-head);font-weight:900;font-size:clamp(30px,5vw,44px);line-height:1.2;margin:0 0 12px;text-wrap:balance}
+h2{font-family:var(--f-head);font-weight:600;font-size:22px;margin:48px 0 8px;text-wrap:balance}
+h3{font-size:12px;font-weight:500;letter-spacing:.1em;color:var(--muted);margin:0 0 8px}
+p{margin:10px 0}
+.lede{font-size:18px;color:var(--muted)}
+code,.mono{font-family:var(--f-mono);font-size:.9em}
+.tex.display{display:block;overflow-x:auto;padding:6px 0;margin:6px 0;font-size:1.12em}
+math{font-family:"STIX Two Math","Cambria Math","Latin Modern Math",math}
+.k-blue{color:var(--blue)} .k-yellow{color:var(--yellow)} .k-teal{color:var(--teal)} .k-red{color:var(--red)}
+.takeaway{border-top:2px solid var(--ink);border-bottom:1px solid var(--line);padding:10px 0;margin:24px 0;font-weight:500}
+pre.code{font-family:var(--f-mono);font-size:13px;line-height:1.6;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 12px;overflow-x:auto}
+ul.plain{padding-left:1.2em;margin:8px 0} ul.plain li{margin:4px 0}
+.loadrow{margin:12px 0 4px}
+
+/* content tree: expandable nodes sit right under the paragraph they deepen; nesting draws the tree */
+details.more{margin:10px 0;border-left:1px solid var(--line);padding-left:14px}
+details.more>summary{cursor:pointer;list-style:none;color:var(--blue);font-weight:500;font-size:15px;padding:2px 0;display:flex;gap:8px;align-items:baseline}
+details.more>summary::-webkit-details-marker{display:none}
+details.more>summary::before{content:"+";font-family:var(--f-mono);color:var(--muted);width:1ch;flex:none}
+details.more[open]>summary::before{content:"−"}
+details.more>summary:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+details.more>.body{padding:2px 0 6px}
+details.more>.body>p:first-child{margin-top:4px}
+details.more details.more>summary{font-size:14.5px}
+.treebtns{display:flex;gap:6px}
+
+/* stage widget (stepper) */
+.stage{background:var(--stage);border:1px solid var(--line);border-radius:14px;padding:18px;margin:24px 0;position:relative}
+.stage-head{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:14px}
+.chip{font:inherit;font-size:13px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:4px 10px;cursor:pointer}
+.chip[aria-pressed="true"]{border-color:var(--blue);color:var(--blue)}
+.chip:focus-visible,.btn:focus-visible,.choice:focus-visible,input:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+#custom{display:flex;gap:6px;flex:1 1 260px;min-width:0}
+#custom input{flex:1;min-width:0;font-family:var(--f-mono);font-size:13px;padding:4px 8px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--ink)}
+.err{color:var(--red);font-size:13px;margin:0 0 10px}
+.pane{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px;min-width:0}
+.lab{display:grid;grid-template-columns:minmax(0,1fr) 260px;gap:14px;align-items:start}
+@media (max-width:760px){.lab{grid-template-columns:minmax(0,1fr)}}
+.choices{display:grid;gap:6px}
+.choice{font:inherit;text-align:left;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:6px 10px;cursor:default}
+.predicting .choice{cursor:pointer}
+.predicting .choice:hover{border-color:var(--yellow)}
+.choice.fired{border-color:var(--ink);box-shadow:0 0 0 1px var(--ink)}
+.choice.good{border-color:var(--green);box-shadow:0 0 0 2px var(--green)}
+.choice.bad{border-color:var(--red);box-shadow:0 0 0 2px var(--red)}
+.controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:16px}
+.btn{font:inherit;font-size:14px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:5px 12px;cursor:pointer}
+.btn.primary{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.btn:disabled{opacity:.4;cursor:default}
+.toggle{display:flex;gap:6px;align-items:center;font-size:14px;margin-left:4px}
+.status{flex:1 1 220px;font-size:14px;color:var(--muted);min-width:0}
+.status .good{color:var(--green)} .status .bad{color:var(--red)}
+.score{font-family:var(--f-mono);font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
+.prereq{font-size:13px;color:var(--muted);margin:-2px 0 0}
+.prereq:empty{display:none}
+.prereq a,.dag a{color:var(--blue)}
+.dag{margin-top:56px;border-top:1px solid var(--line);padding-top:14px;display:grid;gap:6px;font-size:13px;color:var(--muted)}
+.dag .row{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline}
+.dag .lbl{min-width:3.5em}
+.dag .none{opacity:.7}
+@media (prefers-reduced-motion: reduce){*{animation:none!important;transition:none!important}}
+/* ---- nvlink-nvswitch: topology graph, resource bars, flow list ----
+   lesson colors: blue = capacity C (per direction), yellow = water level t / flows still rising,
+   teal = frozen flow rates x_f, red = saturated (bottleneck) link or port; ink = current focus (asked flow) */
+.syntax{font-size:12px;color:var(--muted);margin:-4px 0 10px;font-family:var(--f-mono)}
+.nextop{font-family:var(--f-mono);font-size:13px;margin:0 0 10px;padding:6px 8px;border:1px dashed var(--muted);border-radius:8px;overflow-wrap:anywhere}
+.predicting .choice:hover{border-color:var(--ink)}
+.choice{font-size:14px;line-height:1.5}
+.why{font-size:13px;color:var(--muted);margin:8px 0 0}
+.why b{color:var(--ink);font-weight:500}
+.casebar{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:baseline;margin:0 0 8px;font-size:13px;color:var(--muted)}
+.casebar b{color:var(--ink);font-weight:600}
+.lvl{font-family:var(--f-mono);color:var(--yellow);font-weight:600}
+.topo svg{width:100%;max-width:440px;display:block;margin:0 auto;height:auto}
+.topo text{font-family:var(--f-mono);fill:var(--ink)}
+.topo .gpu rect{fill:var(--panel);stroke:var(--muted);stroke-width:1.5}
+.topo .gpu.ask rect{stroke:var(--ink);stroke-width:3}
+.topo .gpu text{font-size:13px;font-weight:600}
+.topo .edge{stroke:var(--line);fill:none}
+.topo .pcie{stroke:var(--line);fill:none;stroke-dasharray:4 3}
+.topo .host rect,.topo .sw rect{fill:var(--stage);stroke:var(--muted);stroke-width:1.2}
+.topo .host text,.topo .sw text{font-size:11px;fill:var(--muted)}
+.topo .use{fill:none;stroke-width:2.6;stroke-linecap:round}
+.topo .use.run{stroke:var(--yellow)} .topo .use.fz{stroke:var(--teal)} .topo .use.sat{stroke:var(--red);stroke-width:3.4}
+.topo .ah.run{fill:var(--yellow)} .topo .ah.fz{fill:var(--teal)} .topo .ah.sat{fill:var(--red)}
+.sub{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:14px;margin-top:14px}
+@media (max-width:760px){.sub{grid-template-columns:minmax(0,1fr)}}
+.rlist{max-height:320px;overflow:auto}
+.rrow{display:grid;grid-template-columns:7.2em minmax(0,1fr);gap:2px 8px;align-items:center;padding:3px 0;border-bottom:1px dotted var(--line);font-size:12px}
+.rrow .nm{font-family:var(--f-mono);font-size:12px}
+.rrow.sat .nm{color:var(--red);font-weight:600}
+.rrow .meta{grid-column:2;font-family:var(--f-mono);font-size:11px;color:var(--muted);font-variant-numeric:tabular-nums}
+.bar{position:relative;height:12px;border:1.5px solid var(--blue);border-radius:3px;background:var(--panel);overflow:hidden}
+.rrow.sat .bar{border-color:var(--red)}
+.bar i{position:absolute;top:0;bottom:0}
+.bar .bf{background:color-mix(in oklab,var(--teal) 55%,var(--panel))}
+.bar .br{background:color-mix(in oklab,var(--yellow) 50%,var(--panel))}
+.flist{list-style:none;margin:0;padding:0;font-family:var(--f-mono);font-size:12px;line-height:1.7;max-height:320px;overflow:auto}
+.flist li{display:grid;grid-template-columns:3.2em minmax(0,1fr) auto;gap:6px;border-bottom:1px dotted var(--line)}
+.flist li.ask{font-weight:600}
+.flist .rt.fz{color:var(--teal)} .flist .rt.run{color:var(--yellow)}
+.flist .new .rt{text-decoration:underline}
+.legend{display:flex;flex-wrap:wrap;gap:4px 12px;font-size:12px;color:var(--muted);margin-top:6px}
+.legend i{display:inline-block;width:14px;height:4px;border-radius:2px;margin-right:4px;vertical-align:3px}
+.lg-run{background:var(--yellow)} .lg-fz{background:var(--teal)} .lg-sat{background:var(--red)} .lg-cap{background:none;border:1.5px solid var(--blue);height:8px!important;vertical-align:0!important}
+table.cmp{border-collapse:collapse;font-size:14px;margin:8px 0;min-width:420px}
+table.cmp th,table.cmp td{border-bottom:1px solid var(--line);padding:4px 10px;text-align:left}
+table.cmp td.n{font-family:var(--f-mono);font-variant-numeric:tabular-nums;text-align:right}
+.tscroll{overflow-x:auto}
+</style>
+
+<div class="top">
+  <div class="crumb">高性能网络与互联课程 · <b>NVLink 与 NVSwitch</b></div>
+  <div class="treebtns"><button class="chip" id="openAll">全部展开</button><button class="chip" id="closeAll">全部收起</button></div>
+</div>
+
+<main>
+<div class="col">
+  <p class="kicker">NVLink · NVSwitch</p>
+  <h1>拓扑决定带宽：直连网格与交换机</h1>
+  <p class="lede">一对 GPU 之间能跑多快，不取决于“NVLink（GPU 之间的点对点高速链路）有多快”这一个数，而取决于这对 GPU 之间有几条链路、数据要经过哪几段、同一时刻还有谁在用这几段。把每段链路当成一根有固定容量的管子，所有流一起往里灌水，最先灌满的那根管子决定了经过它的流各自能拿到多少。</p>
+  <p class="prereq"><!--PREREQ-->前置：<a href="https://claude.ai/artifact/5QAZ7hhMUt9gDj8KQQzsXg">PCIe 事务：TLP、Posted 与 Non-Posted</a><!--/PREREQ--></p>
+
+  <h2>问题：同一个拷贝，换一对 GPU 就差几倍</h2>
+  <p>一台 8 卡 V100 服务器（DGX-1）上，让 GPU0 依次给其它 7 块 GPU 各拷 1 GB：</p>
+<pre class="code">for (int dst = 1; dst &lt; 8; ++dst)
+  cudaMemcpyPeerAsync(buf[dst], dst, buf[0], 0, 1 &lt;&lt; 30, stream[dst]);
+// dst = 3, 4       两条 NVLink 直连
+// dst = 1, 2       一条 NVLink 直连
+// dst = 5, 6, 7    没有直连：经中间 GPU 中转，或走 PCIe</pre>
+  <p>代码完全一样，带宽却可以差好几倍；而这七个拷贝如果<b>同时</b>发出，答案又会变：它们会在 GPU0 的出口链路上互相抢。要预测一组并发传输各自的速度，需要知道三件事：<b>拓扑</b>（谁和谁之间有几条链路）、<b>路径</b>（每条流经过哪几段），以及共享时的<b>分配规则</b>。</p>
+  <details class="more"><summary>没有 NVLink 的那一对，数据到底怎么走</summary><div class="body">
+    <p>CUDA Programming Guide 的说法是：两块 GPU 之间能否互相访问显存，取决于系统的 PCIe 和/或 NVLink 拓扑，用 <code>cudaDeviceCanAccessPeer()</code> 查询；如果启用了 peer access，peer 拷贝“不再需要经过主机中转”，所以更快。反过来说，不能 peer access 的一对，<code>cudaMemcpyPeer</code> 会经主机内存中转。</p>
+    <p>在 DGX-1 上，没有 NVLink 的 GPU 对恰好都分在两颗 CPU 之下（白皮书的图 4：GPU0–3 经 PCIe 交换机挂在 CPU0，GPU4–7 挂在 CPU1，两颗 CPU 之间是 QPI）。这条路是否支持 PCIe P2P 取决于平台，本课不深究；实验台把它统一建模成“经主机内存走 PCIe”：一段从源 GPU 上行的 PCIe Gen3 ×16，一段到目的 GPU 下行的 PCIe Gen3 ×16。</p>
+  </div></details>
+
+  <h2>出处：从 PCIe 到 NVLink，再到 NVSwitch</h2>
+  <p>在“PCIe 事务：TLP、Posted 与 Non-Posted”里算过 PCIe 的线速：Gen3 ×16 每个方向 <span class="tex">8\,\text{GT/s}\times 16\times\tfrac{128}{130}\div 8\approx 15.75\ \text{GB/s}</span>。多卡训练要在 GPU 之间反复交换梯度和激活，这个数很快成为瓶颈，而且所有 GPU 还要挤在同一棵 PCIe 树上。NVIDIA 的回答是 <b>NVLink</b>：GPU 与 GPU（或 GPU 与支持 NVLink 的 CPU）之间的点对点高速链路。NVIDIA 在 2014 年的 GTC 上宣布了 NVLink，2016 年随 Pascal P100 首次出货（第一代）；之后每一代 GPU 配一代 NVLink（V100 第二代、A100 第三代、H100 第四代、Blackwell 第五代）。</p>
+  <p>NVIDIA 的《DGX-1 With Tesla V100 System Architecture》白皮书把它说得很具体：每块 V100 有 6 个 NVLink 端口，每条链路<b>每个方向</b> 25 GB/s；多条链路可以并联在同一对 GPU 之间，带宽相加。6 条合计双向 300 GB/s，白皮书称之为 PCIe Gen3 ×16 的九倍以上。A100 有 12 条、H100 有 18 条，每条每方向同样是 25 GB/s。</p>
+  <p>NVLink 也不只是“更快的 DMA 通道”。白皮书强调它支持 GPU 的指令集：一块 GPU 上的程序可以直接对另一块 GPU 的显存做 load、store 和原子操作。所以“一条流”既可以是 <code>cudaMemcpyPeer</code> 搬的一块数据，也可以是 GPU 上运行的程序（kernel）里对远端指针的一串访存。</p>
+  <details class="more"><summary>带宽单位的陷阱：每方向还是双向合计</summary><div class="body">
+    <p>白皮书对 V100 链路的描述是：8 对差分线组成一个只朝一个方向发数据的 sub-link，两个方向各一个 sub-link 组成一条 link。所以一条链路是全双工的，“50 GB/s 双向”就是“每个方向 25 GB/s”，两个方向互不占用。</p>
+    <p>产品表上的数通常是双向合计。按“每 GPU 双向合计 ÷ 链路数 ÷ 2”换成每条链路每个方向：</p>
+    <div class="tscroll"><table class="cmp">
+      <tr><th>GPU</th><th>链路数</th><th>每 GPU 双向合计</th><th>每链路每方向</th><th>每 GPU 每方向</th></tr>
+      <tr><td>V100（NVLink 2）</td><td class="n">6</td><td class="n">300 GB/s</td><td class="n">25 GB/s</td><td class="n">150 GB/s</td></tr>
+      <tr><td>A100（NVLink 3）</td><td class="n">12</td><td class="n">600 GB/s</td><td class="n">25 GB/s</td><td class="n">300 GB/s</td></tr>
+      <tr><td>H100（NVLink 4）</td><td class="n">18</td><td class="n">900 GB/s</td><td class="n">25 GB/s</td><td class="n">450 GB/s</td></tr>
+      <tr><td>B200（NVLink 5）</td><td class="n">18</td><td class="n">1800 GB/s</td><td class="n">50 GB/s</td><td class="n">900 GB/s</td></tr>
+    </table></div>
+    <p>下文所有的数都是<b>每个方向</b>的。把 H100 的 900 GB/s 当成单向，就会把任何一条流的带宽高估一倍。</p>
+  </div></details>
+  <details class="more"><summary>load/store 语义与 peer access</summary><div class="body">
+    <p>要让 kernel 直接解引用另一块 GPU 的指针，先在一侧调用 <code>cudaDeviceEnablePeerAccess(peer, 0)</code>。统一虚拟地址空间（UVA）保证两块 GPU 看到的是同一套指针值，所以同一个指针可以在两边使用。</p>
+<pre class="code">cudaSetDevice(1);
+cudaDeviceEnablePeerAccess(0, 0);  // GPU1 可以访问 GPU0 的显存
+kernel&lt;&lt;&lt;g, b&gt;&gt;&gt;(p0);              // p0 是在 GPU0 上 cudaMalloc 的指针</pre>
+    <p>Programming Guide 还写明：在没有 NVSwitch 的系统上，每个设备在全系统范围内最多支持 8 个 peer 连接。这条限制是对没有 NVSwitch 的系统说的；直连网格里一块 GPU 本来也只和 4 个邻居有 NVLink。</p>
+  </div></details>
+
+  <h2>定义：链路、路径、流，以及“不转发”</h2>
+  <p>把机器画成一张有向图。每块 GPU 是一个点；每对直连的 GPU 之间，<b>每个方向</b>各有一个容量 <span class="tex">\color{#000001}{C}</span>：DGX-1 上单链路 <span class="tex">\color{#000001}{C}=25</span>，双链路 <span class="tex">\color{#000001}{C}=50</span>（GB/s）。</p>
+  <p>DGX-1 的连法（NVIDIA 称之为 hybrid cube-mesh）来自白皮书的图 4：两组 4 卡（GPU0–3、GPU4–7）各自全连，再用 4 对跨组的 GPU 0–4、1–5、2–6、3–7 连成立方体，下文把这 4 对叫<b>桥</b>（0–4、1–5 是双链路，2–6、3–7 是单链路）。全机共 8 对双链路，它们串成一个经过全部 8 块 GPU 的环。</p>
+  <p>一条<b>流</b>是一串连续的数据传输，带着一条<b>路径</b>：它依次经过的有向链路。直连网格里的 NVLink 只是点对点链路，不做转发：GPU0 没有通向 GPU5 的链路，硬件不会替它绕路。Li 等人 2019 年的论文《Evaluating Modern GPU Interconnect》（实测了 P100、V100 两版 DGX-1 和 DGX-2）的说法是，NVLink 不自己选路，非相邻的两块 GPU 要靠用户指定的中间节点显式转发。想走 NVLink，软件只能显式指定一个中间 GPU，先把数据写进中间 GPU 的显存，再由它发出去（存储转发）。这样一条中转流的路径有两段，<b>两段都要占容量</b>。</p>
+  <p>没有直连的一对也可以退回 PCIe：本课把这条路径记作 0→主机→5，它占两段资源，源 GPU 的上行 PCIe（PCIe↑）和目的 GPU 的下行 PCIe（PCIe↓），每段每方向容量取 <span class="tex">\color{#000001}{C}=16</span>（Gen3 ×16 的 15.75 取整，模型）。</p>
+  <div class="tex display">\text{可行：}\quad \sum_{f\,\ni\, r} \color{#000003}{x_f} \;\le\; \color{#000001}{C_r}\qquad\text{对每条链路 } r</div>
+  <p>其中 <span class="tex">\color{#000003}{x_f}</span> 是流 <span class="tex">f</span> 分到的带宽，求和遍历所有经过 <span class="tex">r</span> 的流。可行的分配有无数种，还需要一条规则来挑出“会发生的那一种”。本课用 <b>max-min 公平</b>：在可行的前提下，不能再提高任何一条流，除非降低另一条本来就不比它多的流。</p>
+  <details class="more"><summary>这是一个带宽模型，不是硬件规范</summary><div class="body">
+    <p>真实的链路仲裁、拷贝引擎的调度、流各自的需求上限，都会让实测偏离 max-min 的结果。max-min 公平是数据网络里估算“几条流共享瓶颈时各得多少”的经典模型（Bertsekas 与 Gallager 的教材《Data Networks》里叫 progressive filling）：每条流都尽量贪婪、链路对竞争者一视同仁时，它是合理的第一近似。本课所有带宽数都是这个模型的输出，单位是 GB/s、每方向。</p>
+  </div></details>
+  <details class="more"><summary>NCCL 怎样利用中间 GPU</summary><div class="body">
+    <p>NCCL（NVIDIA Collective Communications Library，NVIDIA 的集合通信库）的文档里有一个环境变量 <code>NCCL_NVB_DISABLE</code>（2.11 起）：“禁用经中间 GPU、走 NVLink 的节点内通信”。默认是开启的，也就是说，两块没有直连的 GPU 之间，NCCL 可以选择让数据经第三块 GPU 绕行，而不是退回 PCIe。</p>
+    <p>集合通信本身多用 ring：DGX-1 白皮书说 NCCL 会在内部把 GPU 排成最优的环序，并且这张网格可以看成三个由单条 NVLink 组成、交织在一起的双向环。既然环由 NVLink 连接组成，沿这些环走的 ring 算法就不需要中转（这是由白皮书的描述推出来的）。</p>
+  </div></details>
+
+  <h2>机制：所有流一起涨水</h2>
+  <p>max-min 公平分配可以一步步“灌”出来（progressive filling）。所有流从 0 开始以相同速度涨，涨到的高度叫<b>水位</b> <span class="tex">\color{#000002}{t}</span>；一条流一旦停止上涨就叫<b>冻结</b>，它的带宽从此固定。对每条还有流在涨的链路 <span class="tex">r</span>，扣掉已经冻结的流，剩下的容量由 <span class="tex">\color{#000002}{n_r}</span> 条还在涨的流平分：</p>
+  <div class="tex display">\color{#000002}{t_r} \;=\; \frac{\color{#000001}{C_r} \;-\; \sum_{f \ni r,\ \text{已冻结}} \color{#000003}{x_f}}{\color{#000002}{n_r}},\qquad \color{#000002}{t} \;=\; \min_r \color{#000002}{t_r}</div>
+  <p>取到最小值的那条（或那几条）链路先被灌满，成为<b>瓶颈</b>（<span class="tex">\color{#000004}{\text{饱和}}</span>）。经过它的所有还在涨的流就停在 <span class="tex">\color{#000003}{x_f}=\color{#000002}{t}</span>；它们空出来的、在别的链路上用不完的份额，留给剩下的流继续涨。重复，直到所有流都冻结。</p>
+  <p>两个常见的错觉都在这个式子里。“容量最小的链路先满”错在没除以 <span class="tex">\color{#000002}{n_r}</span>：一条挤了 7 条流的双链路，水位 <span class="tex">\color{#000001}{50}/\color{#000002}{7}\approx 7.14</span>，比只挤了 2 条流的 PCIe（<span class="tex">\color{#000001}{16}/\color{#000002}{2}=8</span>）更早满。“每条链路按流数均分”错在没扣掉已冻结的流：一条流如果在别处被卡住，它在这条链路上用不完的份额会被其它流拿走。</p>
+  <details class="more"><summary>为什么灌出来的就是 max-min 公平</summary><div class="body">
+    <p>灌水结束时，每条流 <span class="tex">f</span> 都有一条链路 <span class="tex">r</span> 满足两条性质：<span class="tex">r</span> 饱和，并且 <span class="tex">f</span> 在 <span class="tex">r</span> 上的带宽不比任何同路的流小（因为 <span class="tex">f</span> 恰好是在 <span class="tex">r</span> 灌满时冻结的，之前冻结的流都比它小，之后的流都过不了 <span class="tex">r</span>）。这样的 <span class="tex">r</span> 叫 <span class="tex">f</span> 的瓶颈。</p>
+    <p>反过来，若每条流都有瓶颈，想提高 <span class="tex">\color{#000003}{x_f}</span> 就必须在已经饱和的 <span class="tex">r</span> 上挤掉别的流，而那些流都不比 <span class="tex">f</span> 多，这正是 max-min 公平的定义。所以“每条流都有瓶颈”是 max-min 公平的充要条件，它不依赖灌水的过程，可以独立用来检验一个分配。</p>
+    <details class="more"><summary>水位只会上升</summary><div class="body">
+      <p>冻结一批流之后，任一链路的剩余容量减少了 <span class="tex">k\,\color{#000002}{t}</span>，还在涨的流也少了 <span class="tex">k</span> 条。原来 <span class="tex">\color{#000002}{t_r}\ge \color{#000002}{t}</span>，即剩余容量 <span class="tex">\ge n_r \color{#000002}{t}</span>，所以新的 <span class="tex">\color{#000002}{t_r'} = (\text{剩余} - k\color{#000002}{t})/(n_r-k) \ge \color{#000002}{t}</span>。冻结的顺序就是带宽从小到大的顺序。</p>
+    </div></details>
+  </div></details>
+
+  <h2>NVSwitch：把“链路”换成“端口”</h2>
+  <p>直连网格的问题是：每块 GPU 的链路只能分给少数几个邻居。<b>NVSwitch</b> 是一颗 NVLink 交换芯片，GPU 的全部链路都接到交换层。DGX-2 的一块基板上有 8 块 V100 和 6 颗 NVSwitch，每块 GPU 向每颗交换机各接 1 条链路；DGX H100 有 4 颗第三代 NVSwitch，每块 H100 的 NVLink 都接到这一层交换芯片上。</p>
+  <p>本课把交换层建模成无阻塞的（模型）：任意一对 GPU 之间的流只受两端约束，即源 GPU 的出口和目的 GPU 的入口。记 <span class="tex">\mathrm{src}(f)</span>、<span class="tex">\mathrm{dst}(f)</span> 为流 <span class="tex">f</span> 的源 GPU 和目的 GPU，对每块 GPU <span class="tex">g</span>：</p>
+  <div class="tex display">\sum_{f:\ \mathrm{src}(f)=g} \color{#000003}{x_f} \le \color{#000001}{C_{\text{出}}},\qquad \sum_{f:\ \mathrm{dst}(f)=g} \color{#000003}{x_f} \le \color{#000001}{C_{\text{入}}}</div>
+  <p>V100 经 NVSwitch：<span class="tex">\color{#000001}{C}=6\times 25=150</span>；H100：<span class="tex">\color{#000001}{C}=18\times 25=450</span>（每方向）。“哪对 GPU 之间有几条链路”这个问题消失了，灌水的规则一个字不变，只是资源从“有向链路”换成了“GPU 端口”。</p>
+  <details class="more"><summary>NVLink SHARP：让交换机自己做归约</summary><div class="body">
+    <p>第三代 NVSwitch（配 Hopper）在交换芯片里加了 ALU。PTX 里对应的是 <code>multimem</code> 指令（sm_90 起）：<code>multimem.ld_reduce</code> 从一个 multimem 地址指向的所有显存位置读数据并做归约，<code>multimem.st</code> 把一个值写到所有这些位置。NCCL 从 2.17 起提供 NVLS（NVLink SHARP）：文档说它在第三代 NVSwitch（NVLink 4）配 Hopper 及以后的系统上可用，能把 <code>ncclAllReduce</code> 这类集合操作卸载到 NVSwitch 域里。</p>
+    <p>数据量的差别可以算出来（模型）。<span class="tex">n</span> 块 GPU 对 <span class="tex">S</span> 字节做 ring all-reduce，reduce-scatter 和 all-gather 各要每块 GPU 发出 <span class="tex">(n-1)/n\cdot S</span>：</p>
+    <div class="tex display">\text{ring：每 GPU 发送 } \tfrac{2(n-1)}{n} S \qquad\text{交换机归约 + 多播：每 GPU 发送 } S + \tfrac{S}{n} = \tfrac{n+1}{n} S</div>
+    <p>后者的推法：每块 GPU 负责 <span class="tex">1/n</span> 的结果，用 <code>ld_reduce</code> 让交换机从所有 GPU 读出这一份并归约，于是每块 GPU 的每一份数据只被读出一次（共 <span class="tex">S</span>）；再用 <code>multimem.st</code> 把自己那份结果（<span class="tex">S/n</span>）写一次，由交换机多播给所有人。<span class="tex">n=8</span> 时是 <span class="tex">1.75S</span> 对 <span class="tex">1.125S</span>。NVIDIA 介绍第三代 NVSwitch 的博客把这件事概括为 all-reduce 需要的读写次数“大约减半”。它数的是每个 GPU 接口上的读、写操作次数；按本课只数每 GPU 发出的字节，是 1.75S 降到 1.125S，约少 36%。</p>
+  </div></details>
+  <details class="more"><summary>GB200 NVL72：72 块 GPU 一个 NVLink 域</summary><div class="body">
+    <p>第五代 NVLink 每块 Blackwell GPU 双向 1.8 TB/s（18 条链路）。NVL72 用 NVLink Switch 把 72 块 GPU 连成一个 NVLink 域，NVIDIA 给出的总带宽是 130 TB/s，也就是 <span class="tex">72\times 1.8\approx 129.6</span> TB/s。在本课的端口模型里，这只是把 8 个端口换成 72 个端口。</p>
+  </div></details>
+
+  <h2>实验台</h2>
+  <p>默认脚本是四个情形。前三个在 DGX-1 上：先是 GPU0 同时往 GPU3 发三条、往 GPU1 发两条，再经主机往 GPU5 发一条，另有一条反方向的 3→0；然后是没有直连的 GPU0→GPU5，先退回 PCIe，再改成经 GPU4 中转，和几条直连流抢链路；第四个把第三个情形的 GPU 对原样搬到 DGX H100 上，中转流换成直达。流按输入顺序编号 f0、f1、…。每个情形关心两件事：标 ★ 的那条流最终分到多少带宽，以及灌水时哪条链路（或哪一段 PCIe、哪个端口）先满、按什么顺序满。</p>
+</div>
+
+<section class="stage" id="lab" aria-label="max-min 灌水实验台">
+  <div class="stage-head">
+    <div role="group" aria-label="预设" id="presets"></div>
+    <form id="custom"><input id="customInput" aria-label="自定义情形" placeholder="dgx1: *0>4, 0>4>5, 4>5 | h100: *0>4, 0>5" spellcheck="false"><button class="chip" type="submit">载入</button></form>
+  </div>
+  <p class="syntax">拓扑: 流, 流 | 拓扑: … · 拓扑 dgx1 / dgx2 / h100 · 流 0>4 · 中转 0>4>5 · 走 PCIe 0>H>5 · * 标出要预测的流 · a2a = 全部 56 对</p>
+  <p class="err" id="err" hidden></p>
+  <div class="casebar" id="casebar"></div>
+  <div class="lab">
+    <div class="pane topo"><h3 id="topoTitle">拓扑 · 箭头 = 有流的方向</h3><div id="view"></div>
+      <div class="legend"><span><i class="lg-run"></i>还有流在涨</span><span><i class="lg-fz"></i>流都已冻结</span><span><i class="lg-sat"></i>饱和（瓶颈）</span></div>
+    </div>
+    <div class="pane"><h3 id="choicesTitle">下一步</h3><p class="nextop" id="nextop"></p><div class="choices" id="choices"></div><p class="why" id="why" hidden></p></div>
+  </div>
+  <div class="sub">
+    <div class="pane"><h3 id="resTitle">链路 · 蓝框 = 容量 C · 青 = 已冻结的流 · 黄 = 还在涨的流</h3><div class="rlist" id="res"></div></div>
+    <div class="pane"><h3>流 · fi = 输入里第 i 条（从 0 数）· ★ = 要预测的流 · 青 = 已定 · 黄 = 还在涨</h3><ul class="flist" id="flows"></ul></div>
+  </div>
+  <div class="controls">
+    <button class="btn" id="bReset" title="重置">⟲</button>
+    <button class="btn" id="bBack" title="上一步 (←)">← 上一步</button>
+    <button class="btn primary" id="bNext" title="下一步 (→)">下一步 →</button>
+    <button class="btn" id="bEnd">跳到结尾</button>
+    <label class="toggle"><input type="checkbox" id="predict" checked> 先预测</label>
+    <span class="status" id="status" aria-live="polite"></span>
+    <span class="score" id="score"></span>
+  </div>
+</section>
+
+<div class="col">
+  <h2>默认脚本走一遍</h2>
+  <p><b>情形 1</b>：GPU0 往 GPU3 同时开三个拷贝（f2、f3、f4，同走双链路 0→3），往 GPU1 开两个（f0、f1，单链路 0→1），再经主机往 GPU5 发一条（f5），另有一条反方向的 3→0（f6）。第 1 步问 f2：0→3 上三条流平分 <span class="tex">\color{#000001}{50}</span>，得 <span class="tex">\color{#000003}{50/3\approx 16.67}</span>。干扰项各对应一个错觉：25 是漏算了同路的另一条（f3 或 f4），两条平分 50；12.5 是以为所有流分到的一样多、都取最小的那一份（它是 f0 的带宽，瓶颈在 0→1）；16 是 PCIe 流 f5 的带宽，瓶颈不同。</p>
+  <p>第 2 步问谁先满。流最多的是 0→3（3 条），容量最小、剩余容量也最小的是两段 PCIe（16），先满的却是单链路 <span class="tex">\color{#000004}{0\to 1}</span>：它的水位 <span class="tex">\color{#000001}{25}/\color{#000002}{2}=12.5</span>，低于 0→3 的 <span class="tex">\color{#000001}{50}/\color{#000002}{3}\approx 16.67</span> 和 PCIe 的 <span class="tex">\color{#000001}{16}/\color{#000002}{1}=16</span>（干扰项“GPU0 PCIe↑ 与 GPU5 PCIe↓ 同时”挑的就是剩余容量最小的那两段）。第 3 步自动播放：两段 PCIe 在 16 同时饱和；第 4 步 0→3 在 16.67 饱和，最后剩下的 3→0 独占一个方向涨到 <span class="tex">\color{#000003}{50}</span>，和同一对 GPU 反方向已经饱和的 0→3 互不相干。</p>
+  <p><b>情形 2</b>：GPU0→GPU5 没有 NVLink，退回 PCIe（0→主机→5），同时 GPU0 在 0→4 上、GPU4 在 4→5 上各有一条直连流。这条 PCIe 流不和任何流共用一段，第 6 步自动播放：两段 PCIe 都只有它一条，得 <span class="tex">\color{#000003}{x_{f_0}}=\color{#000001}{16}/\color{#000002}{1}=16</span>。要是以为 NVLink 会替没有直连的一对转发，就会以为它能拿到一条链路的 25。第 7、8 步也自动播放：两段 PCIe 同时在 16 饱和；然后 4→5 在 25 饱和，0→4 独占双链路涨到 50。</p>
+  <p><b>情形 3</b>：同一对 GPU 改由软件经 GPU4 中转（f1，路径 0→4→5），和直连流 f0（0→4）、f2（4→5）各共用一段；另有 6→5、7→5 两条流进 GPU5。第 10 步问 f0。只看 0→4 这一段，两条流平分 50，得 25；但 f1 的另一段 4→5 是单链路，要和 f2 平分 25，f1 在那里就被卡在 12.5，它在 0→4 上用不完的份额归 f0：</p>
+  <div class="tex display">\color{#000003}{x_{f_0}} \;=\; \frac{\color{#000001}{50} - \color{#000003}{12.5}}{\color{#000002}{1}} \;=\; 37.5 \;&gt;\; \frac{\color{#000001}{50}}{\color{#000002}{2}} = 25</div>
+  <p>干扰项 25 是只按流数均分、不把 f1 用不完的份额分回来；12.5 是以为所有流分到的一样多、都取最小的那一份；10 是把 5 条流都算到 0→4 上。第 11 步的答案就是 <span class="tex">\color{#000004}{4\to 5}</span>，水位 <span class="tex">\color{#000001}{25}/\color{#000002}{2}=12.5</span>（干扰项“4→5 与 7→5 同时”挑的是剩余容量最小的链路，7→5 自己的水位是 25）。第 12、13 步自动播放：7→5 在 25 饱和；然后 0→4 在 37.5 饱和，6→5 独自涨到 50。</p>
+  <p>和情形 2 对照：同一对 GPU，走 PCIe 拿到 16，经 GPU4 中转只拿到 12.5，还把 0→4 从 50 拉到 37.5、把 4→5 从 25 拉到 12.5。中转流同时在两条链路上占位置，它在 0→4 上用不完的份额被 f0 拿走了。</p>
+  <p><b>情形 4</b>：同样的 GPU 对放到 DGX H100，0→5 直达。第 15–17 步都自动播放。第 16 步：先满的是 <span class="tex">\color{#000004}{\text{GPU5 入口}}</span>，四条流都进 GPU5，<span class="tex">\color{#000001}{450}/\color{#000002}{4}=112.5</span>；在 DGX-1 上它们各走各的链路，在交换机上却共用 GPU5 的一个入口。第 17 步 GPU0 出口饱和，★ f0 拿到 <span class="tex">\color{#000001}{450}-\color{#000003}{112.5}=337.5</span>，和第 13 步是同一个“把别人用不完的份额分回来”的算法。</p>
+
+  <h2>实验一：中转点选谁</h2>
+  <p>GPU1 和 GPU6 之间没有 NVLink。GPU1 往 GPU6 发一条中转流（★），背景里有两条直连 1→2、两条直连 2→6 和一条经主机的 1→主机→6。先经 GPU2 中转（1→2→6）；再把中转点换成 GPU5（1→5→6），同时背景里的一条 2→6 换成一条 5→6。两种情形下 ★ 流各分到多少？哪条链路先满？</p>
+  <div class="loadrow"><button class="chip" data-load="1">在实验台载入实验一</button></div>
+  <p>经 GPU2 中转时，★ 流的第二段 2→6 是单链路，挤着它和两条直连流，水位 <span class="tex">\color{#000001}{25}/\color{#000002}{3}\approx 8.33</span>，比第一段 1→2（双链路上 3 条流，<span class="tex">\color{#000001}{50}/\color{#000002}{3}\approx 16.67</span>）和 PCIe（16）都低：第 2 步 2→6 先满，★ 流只拿到 8.33（第 1 步）。1→2 上的两条直连流把它用不完的份额分走，各 <span class="tex">(\color{#000001}{50}-\color{#000003}{8.33})/\color{#000002}{2}\approx 20.83</span>（第 3 步自动播放）。</p>
+  <p>换成经 GPU5：1→5、5→6 都是双链路，★ 流在 5→6 上和一条直连流平分 50，拿到 25（第 5 步），是经 GPU2 时的 3 倍；第 7 步 1→2、2→6、5→6 三条链路在同一水位 25 同时饱和，1→5 只用了一半。同一对 GPU 的中转可以有不同的中间点，选哪一个决定了它会和谁抢、卡在哪一段。</p>
+  <details class="more"><summary>中转还有模型没算进去的代价</summary><div class="body">
+    <p>存储转发要在中间 GPU 的显存里落一次地：数据先写入、再读出，占用中间 GPU 的显存带宽，也要有人（拷贝引擎或 kernel）去搬。模型只统计 NVLink 链路的占用，所以中转流的真实代价比实验台显示的更高。</p>
+  </div></details>
+
+  <h2>实验二：多流共享，瓶颈链路决定一切</h2>
+  <p>其余 7 块 GPU 同时往 GPU7 写（incast）。DGX-1 上 GPU7 只和 3、4、5、6 直连，0、1、2 要分别经 4、5、6 中转。经 GPU5 中转的 1→5→7 分到多少？哪条链路先满？换成 V100 经 NVSwitch，同一条 1→7 又分到多少？</p>
+  <div class="loadrow"><button class="chip" data-load="2">在实验台载入实验二</button></div>
+  <p>DGX-1 上的结果是 25、25、12.5、25、25、12.5、25（按源 GPU 3、4、5、6、0、1、2 排列）：第 2 步先满的是单链路 5→7，它同时承载 5→7 和中转来的 1→5→7，两条流各 12.5，★ 流就停在 12.5。其它入口要么是双链路两条流各 25，要么是单链路独占 25（第 3 步 4 条链路在 25 同时饱和）。</p>
+  <div class="tex display">\sum \color{#000003}{x_f} = 150 = 6 \times \color{#000001}{25}\quad(\text{GPU7 的 6 条入链路全部饱和})</div>
+  <p>换成 V100 经 NVSwitch：7 条流共用 GPU7 的入口，每条 <span class="tex">\color{#000001}{150}/\color{#000002}{7}\approx 21.43</span>（第 5 步），总和同样是 150。总量一样，差别在分法：直连网格里谁快谁慢由拓扑决定，交换机里大家一样。</p>
+
+  <h2>实验三：NVSwitch 上的 all-to-all</h2>
+  <p>all-to-all 是 8 块 GPU 两两互发，共 56 条流。DGX-1 上有 24 条流没有直连，这里统一让它们先过“桥”（GPU g 经 g±4 中转）。所有流完成的时间取决于最慢的那条。经桥中转的 2→6→5 分到多少？换成 DGX H100 经 NVSwitch，2→5 呢？</p>
+  <div class="loadrow"><button class="chip" data-load="3">在实验台载入实验三</button></div>
+  <ul class="plain">
+    <li>DGX-1：最慢 6.25，最快 43.75。最慢的 16 条流都挤在两座单链路桥（2–6、3–7）的 4 个方向 2→6、6→2、3→7、7→3 上，每个方向 1 条直连加 3 条中转，<span class="tex">\color{#000001}{25}/\color{#000002}{4}=6.25</span>；2→6→5 就是其中之一（第 1 步）。</li>
+    <li>DGX H100 经 NVSwitch：56 条流全是 <span class="tex">\color{#000001}{450}/\color{#000002}{7}\approx 64.29</span>（第 8 步），16 个端口同时饱和（第 9 步）。同样的 all-to-all 放在 V100 经 NVSwitch 上是 <span class="tex">\color{#000001}{150}/\color{#000002}{7}\approx 21.43</span>（和实验二同一个算式），约是 DGX-1 最慢流的 3.4 倍。</li>
+  </ul>
+  <p>直连网格里，GPU0 总共只发出了 112.5、GPU2 发出 131.25，都没用满自己的 150：它们的部分链路在等别处的瓶颈。交换机拓扑里没有“哪对 GPU 之间链路多”的区别，all-to-all 不再受拓扑影响，每块 GPU 的端口都能用满。</p>
+  <details class="more"><summary>换一种中转规则会怎样</summary><div class="body">
+    <p>“先过桥”只是一种选择。把中间点换成目的 GPU 的桥另一端，经过哪些流会变，但最慢流仍是 6.25：单链路桥 2–6、3–7 的每个方向仍是 1 条直连加 3 条中转。只有按负载给每条流挑桥，最慢流才会变快：例如只要源或目的 GPU 在双链路桥 0–4、1–5 上，就走那座双链路桥（2→4 经 GPU0 而不是 GPU6），模型给出最慢 <span class="tex">\color{#000001}{50}/\color{#000002}{6}\approx 8.33</span>，瓶颈移到双链路桥上，每个方向 1 条直连加 5 条中转。</p>
+    <p>但无论怎么选，两组之间的容量是固定的：4 座桥里 0–4、1–5 是双链路，2–6、3–7 是单链路，每个方向合计 <span class="tex">\color{#000001}{50+50+25+25=150}</span>，要承载从一组到另一组的 16 条流。</p>
+  </div></details>
+
+  <h2>实验四：和 PCIe 比</h2>
+  <p>还是 GPU0 和没有直连的 GPU5、6、7。先让 GPU0 同时经主机往 GPU5、GPU6、GPU7 各发一条，GPU1 也经主机往 GPU5 发一条；再让 GPU0 经 GPU4 中转往 GPU7 发一条（4→7 上另有两条直连流，3→7 上一条），另一条经主机去 GPU7；最后把 GPU0→5、6、7 和 GPU1→5 原样放到 DGX H100 上，全部直达。三种情形下 ★ 流各分到多少？哪一段先满？</p>
+  <div class="loadrow"><button class="chip" data-load="4">在实验台载入实验四</button></div>
+  <p>三条 PCIe 流共享 GPU0 的上行 PCIe，各 <span class="tex">\color{#000001}{16}/\color{#000002}{3}\approx 5.33</span>（第 1 步），PCIe↑ 先满；GPU1 那条在 GPU5 的 PCIe↓ 上分到剩下的 <span class="tex">\color{#000001}{16}-\color{#000003}{5.33}\approx 10.67</span>。经 GPU4 中转到 GPU7 的那条走两段双链路，但在 4→7 上要和两条直连流平分 50，只拿到 <span class="tex">\color{#000001}{50}/\color{#000002}{3}\approx 16.67</span>，比走 PCIe 的那条（16）略快（第 7 步自动播放：4→7 先于 3→7 饱和）；要是 4→7 上没有别的流，它能拿到 50。中转是快是慢取决于中间点两侧链路的条数和负载：默认脚本里经 GPU4 去 GPU5 只拿到 12.5，比 PCIe 慢。H100 上 GPU0 的三条流共用 GPU0 的出口，各 <span class="tex">\color{#000001}{450}/\color{#000002}{3}=150</span>（第 9 步），GPU1→5 拿到 GPU5 入口剩下的 300。</p>
+  <p>作为基准，开头那段代码里 GPU0 单独给每块 GPU 拷时：dst = 3、4 是 50，dst = 1、2 是 25；dst = 5、6 经中间 GPU 中转是 25，走 PCIe 是 16（模型取整；精确值约 15.75）；dst = 7 经 GPU3 中转 25、经 GPU4 中转 50（0–4、4–7 都是双链路）。代码完全一样，带宽差了三倍以上（50 对 16）。</p>
+  <div class="tex display">\frac{6 \times \color{#000001}{25}}{\color{#000001}{15.75}} \approx 9.5\ (\text{V100 vs Gen3}),\qquad \frac{18 \times \color{#000001}{25}}{\color{#000001}{63}} \approx 7.1\ (\text{H100 vs Gen5})</div>
+  <p>分母是“PCIe 事务：TLP、Posted 与 Non-Posted”里的每方向线速（Gen5 ×16 约 63 GB/s），还没扣 TLP 开销。比值本身就是 V100 白皮书里“九倍以上”的来历；NVIDIA 介绍第五代 NVLink 时也给出 1.8 TB/s 是 PCIe Gen5 的 14 倍以上（<span class="tex">1800/128\approx 14.1</span>，两边都按双向算；128 是 <span class="tex">32\,\text{GT/s}\times 16\times 2\div 8</span> 的原始速率，扣掉 128b/130b 编码是 126，比值约 14.3）。</p>
+
+  <h2>小结</h2>
+  <p class="takeaway">带宽是逐条链路分配的：每条流占用路径上的每一段，所有流一起涨水，水位 <span class="tex">\color{#000002}{t_r}=(\color{#000001}{C_r}-\sum \color{#000003}{x_f})/\color{#000002}{n_r}</span> 最低的链路先饱和、冻结经过它的流，空出来的份额留给其它流。</p>
+  <ul class="plain">
+    <li>NVLink 的数字要先换成“每条链路每方向”：V100、A100、H100 都是 25 GB/s，一对 GPU 之间的带宽 = 链路数 × 25。</li>
+    <li>直连网格不转发：没有直连的一对要么退回 PCIe，要么由软件经中间 GPU 中转，中转流同时占两段链路。</li>
+    <li>NVSwitch 把约束从“这对 GPU 之间的链路”换成“两端 GPU 的端口”，所以任意一对都能拿到端口带宽，all-to-all 不再被拓扑拖慢。</li>
+  </ul>
+
+  <h2>接下来</h2>
+  <p>到这里为止，所有流都在一台机器内部，也就是一个 <b>NVLink 域</b>里：用 NVLink/NVSwitch 互连、彼此能直接 load/store 对方显存的一组 GPU。NVLink 域之外，机器之间靠 InfiniBand 或 RoCE（把 InfiniBand 的传输协议搬到以太网上）网卡互连（DGX-1 是每两块 GPU 一个 100 Gb/s 的 InfiniBand 端口），数据经 PCIe 进出网卡。节点内的流量走 NVLink，节点间的流量走网络，这是 scale-up 与 scale-out 的分工。</p>
+  <p>网络里的交换机拓扑和路由同样决定带宽：fat-tree 用多级交换机提供满对分带宽（full bisection bandwidth：把机器任意切成两半，两半之间的总带宽等于一半机器的端口带宽之和），路由表决定每条流走哪根上行链路，一组流最慢的那条仍然由负载最重的链路决定。“Fat-tree 与确定性路由：LFT 与 D-mod-k”里的链路负载，算的正是本课灌水模型里的 <span class="tex">\color{#000002}{n_r}</span>。网卡怎样直接读写显存，见“GPUDirect RDMA：让网卡直接 DMA 到显存”；all-reduce（每块 GPU 最后都得到所有 GPU 数据的和）、all-to-all 这些集合通信本身怎样在 NVLink 和网络之间编排，是分布式通信课程的内容。</p>
+
+  <!-- generated by courses/build_nav.py from the course manifest; do not hand-edit -->
+  <nav class="dag" aria-label="课程图"><!--DAGNAV--><div class="row"><span class="lbl">前置</span><a href="https://claude.ai/artifact/5QAZ7hhMUt9gDj8KQQzsXg">PCIe 事务：TLP、Posted 与 Non-Posted</a></div><div class="row"><span class="lbl">后续</span><span class="none">暂无</span></div><div class="row"><span class="lbl">课程图</span><a href="https://claude.ai/artifact/189ok5G174EYoZ7TNtBHQY">高性能网络与互联课程</a></div><!--/DAGNAV--></nav>
+</div>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
+<script id="logic">
+// ---- pure logic: no DOM. Max-min fair (progressive filling / water-filling) bandwidth model. ----
+// Units: GB/s per direction. All arithmetic uses exact fractions [num, den].
+const gcd=(a,b)=>{a=Math.abs(a);b=Math.abs(b);while(b){[a,b]=[b,a%b];}return a||1;};
+const Q=(n,d=1)=>{ if(d<0){n=-n;d=-d;} const g=gcd(n,d); return [n/g,d/g]; };
+const qadd=(a,b)=>Q(a[0]*b[1]+b[0]*a[1],a[1]*b[1]);
+const qsub=(a,b)=>Q(a[0]*b[1]-b[0]*a[1],a[1]*b[1]);
+const qmul=(a,b)=>Q(a[0]*b[0],a[1]*b[1]);
+const qdiv=(a,b)=>Q(a[0]*b[1],a[1]*b[0]);
+const qcmp=(a,b)=>a[0]*b[1]-b[0]*a[1];
+const qeq=(a,b)=>qcmp(a,b)===0;
+const qmin=xs=>xs.reduce((m,x)=>qcmp(x,m)<0?x:m);
+const qnum=a=>a[0]/a[1];
+function fmt(a){ const v=qnum(a); if(Number.isInteger(v)) return String(v);
+  const r2=Math.round(v*100)/100; return Math.abs(r2-v)<1e-12?String(r2):'≈'+r2.toFixed(2); }
+
+// DGX-1 (V100) hybrid cube-mesh, per NVIDIA whitepaper WP-08437-002 Figure 4: [a,b,links]
+const DGX1_EDGES=[[0,1,1],[0,2,1],[0,3,2],[0,4,2],[1,2,2],[1,3,1],[1,5,2],[2,3,2],[2,6,1],[3,7,1],[4,5,1],[4,6,1],[4,7,2],[5,6,2],[5,7,1],[6,7,2]];
+const NVL2=25, PCIE3=16, H100_PORT=450; // per direction: NVLink2 link, PCIe Gen3 x16 (model, exact ~15.75), H100 18 links x 25
+const TOPO={
+  dgx1:{name:'DGX-1 V100 直连网格', sw:false, port:0},
+  dgx2:{name:'V100 经 NVSwitch（DGX-2 一块基板）', sw:true, port:6*NVL2},
+  h100:{name:'DGX H100 经 NVSwitch', sw:true, port:H100_PORT}
+};
+function nvlinks(a,b){ for(const [x,y,m] of DGX1_EDGES) if((x===a&&y===b)||(x===b&&y===a)) return m; return 0; }
+// resources a flow path uses
+function resOf(topo,path){
+  const rs=[];
+  if(TOPO[topo].sw){ rs.push('o'+path[0]); rs.push('i'+path[path.length-1]); return rs; }
+  for(let i=0;i+1<path.length;i++){ const a=path[i],b=path[i+1];
+    if(b==='H') rs.push('u'+a); else if(a==='H') rs.push('d'+b); else rs.push('l'+a+'>'+b); }
+  return rs;
+}
+function resCap(topo,r){
+  if(r[0]==='o'||r[0]==='i') return Q(TOPO[topo].port);
+  if(r[0]==='u'||r[0]==='d') return Q(PCIE3);
+  const [a,b]=r.slice(1).split('>').map(Number); return Q(NVL2*nvlinks(a,b));
+}
+function resLabel(r){
+  if(r[0]==='o') return `GPU${r.slice(1)} 出口`; if(r[0]==='i') return `GPU${r.slice(1)} 入口`;
+  if(r[0]==='u') return `GPU${r.slice(1)} PCIe↑`; if(r[0]==='d') return `GPU${r.slice(1)} PCIe↓`;
+  return r.slice(1).replace('>','→');
+}
+function resRank(r){ const t='lioud'.indexOf(r[0]); const nums=r.slice(1).split('>').map(Number); return t*100+nums[0]*10+(nums[1]||0); }
+const pathLabel=p=>p.map(x=>x==='H'?'主机':x).join('→');
+
+// ---- parser: "topo: flow, flow | topo: ..." ; flow = [*]a>b[>c...] ; a,b in 0-7 or H (dgx1 only) ; token a2a
+function parseInput(src){
+  const parts=src.split('|').map(s=>s.trim()).filter(Boolean);
+  if(!parts.length) throw new Error('输入是空的。格式：拓扑: 流, 流 | 拓扑: …，例如 dgx1: *0>4, 0>4>5');
+  if(parts.length>6) throw new Error('最多 6 个情形（用 | 分隔），现在有 '+parts.length+' 个');
+  return parts.map((part,ci)=>{
+    const m=/^([a-z0-9]+)\s*[:：]\s*(.*)$/i.exec(part);
+    const where=`情形 ${ci+1}：`;
+    if(!m) throw new Error(where+'缺少拓扑名。写成 “dgx1: 0>4, 4>5” 或 “h100: 0>5”');
+    const topo=m[1].toLowerCase();
+    if(!TOPO[topo]) throw new Error(where+`不认识的拓扑 “${m[1]}”：只能是 dgx1（V100 直连网格）、dgx2（V100 经 NVSwitch）或 h100（H100 经 NVSwitch）`);
+    const toks=m[2].split(/[,，]/).map(s=>s.replace(/\s+/g,'')).filter(Boolean);
+    if(!toks.length) throw new Error(where+'没有流。例如 '+topo+': *0>4, 0>5');
+    let flows=[], a2a=false;
+    const byPair=new Map();
+    for(const t of toks){
+      if(t.toLowerCase()==='a2a'){ a2a=true; continue; }
+      const mm=/^(\*?)(.+)$/.exec(t); const ask=mm[1]==='*';
+      const nodes=mm[2].split('>');
+      if(nodes.length<2) throw new Error(where+`“${t}” 不是一条流：写成 源>目的，例如 0>4，中转写成 0>4>5`);
+      if(nodes.length>4) throw new Error(where+`“${t}” 太长：一条路径最多经过 2 个中转点`);
+      const path=nodes.map(x=>{ if(/^[0-7]$/.test(x)) return +x; if(/^h$/i.test(x)) return 'H';
+        throw new Error(where+`“${t}” 里的 “${x}” 不是 GPU 编号：只能用 0–7，或用 H 表示经主机内存走 PCIe`); });
+      if(path[0]==='H'||path[path.length-1]==='H') throw new Error(where+`“${t}”：H（主机）只能出现在路径中间，例如 0>H>5`);
+      if(new Set(path).size!==path.length) throw new Error(where+`“${t}” 经过了同一个点两次`);
+      if(TOPO[topo].sw&&path.length!==2) throw new Error(where+`“${t}”：NVSwitch 拓扑里任意两块 GPU 一跳可达，路径只写 源>目的，例如 0>5`);
+      if(topo==='dgx1') for(let i=0;i+1<path.length;i++){ const a=path[i],b=path[i+1];
+        if(a!=='H'&&b!=='H'&&!nvlinks(a,b)) throw new Error(where+`GPU${a} 和 GPU${b} 之间没有 NVLink，直连拓扑不会替你转发：写成 ${a}>${[0,1,2,3,4,5,6,7].find(m=>nvlinks(a,m)&&nvlinks(m,b))}>${b} 经中转，或 ${a}>H>${b} 走 PCIe`); }
+      flows.push({path,ask});
+    }
+    if(a2a){
+      const explicit=flows; flows=[];
+      for(let a=0;a<8;a++) for(let b=0;b<8;b++) if(a!==b){
+        const ex=explicit.find(f=>f.path[0]===a&&f.path[f.path.length-1]===b);
+        if(ex){ flows.push(ex); continue; }
+        const path=(TOPO[topo].sw||nvlinks(a,b))?[a,b]:[a,a^4,b]; flows.push({path,ask:false}); }
+      const extra=explicit.filter(f=>!flows.includes(f)); flows.push(...extra);
+    }
+    if(flows.length>64) throw new Error(where+`最多 64 条流，现在有 ${flows.length} 条`);
+    const asks=flows.filter(f=>f.ask).length;
+    if(asks>1) throw new Error(where+'只能用 * 标一条要预测的流，现在标了 '+asks+' 条');
+    if(!asks) flows[0].ask=true;
+    flows.forEach((f,i)=>{ f.id=i; f.res=resOf(topo,f.path); });
+    return {topo,flows,a2a};
+  });
+}
+
+// ---- max-min fair allocation by progressive filling; returns rounds [{t, sat:[res], frozen:[flow ids]}]
+// variant options encode misconceptions: every NVLink connection counted as one link, merged directions, relay counted on first hop only
+function resourcesFor(c,opt={}){
+  const map=new Map(); // res key -> {cap, flows}
+  const key=r=>{ if(!opt.undirected) return r;
+    if(r[0]==='l'){ const [a,b]=r.slice(1).split('>').map(Number); return 'l'+Math.min(a,b)+'>'+Math.max(a,b); }
+    if(r[0]==='o'||r[0]==='i') return 'p'+r.slice(1);
+    if(r[0]==='u'||r[0]==='d') return 'x'+r.slice(1);
+    return r; };
+  c.flows.forEach(f=>{ let rs=f.res;
+    if(opt.firstHop&&f.path.length>2) rs=[rs[0]];
+    rs.forEach(r=>{ const k=key(r); if(!map.has(k)) map.set(k,{cap:r[0]==='l'&&(opt.singleLink||opt.doubleLink)?Q(opt.singleLink?NVL2:2*NVL2):resCap(c.topo,r),flows:[]});
+      const e=map.get(k); if(!e.flows.includes(f.id)) e.flows.push(f.id); }); });
+  return map;
+}
+function fill(c,opt={}){
+  const R=resourcesFor(c,opt); const rate=new Array(c.flows.length).fill(null); const rounds=[];
+  for(let guard=0;guard<200;guard++){
+    let best=null, sat=[];
+    for(const [k,e] of R){ const un=e.flows.filter(f=>rate[f]===null); if(!un.length) continue;
+      const frozen=e.flows.filter(f=>rate[f]!==null).reduce((s,f)=>qadd(s,rate[f]),Q(0));
+      const lvl=qdiv(qsub(e.cap,frozen),Q(un.length));
+      const cmp=best===null?-1:qcmp(lvl,best);
+      if(cmp<0){ best=lvl; sat=[k]; } else if(cmp===0) sat.push(k); }
+    if(best===null) break;
+    const fr=[]; sat.forEach(k=>R.get(k).flows.forEach(f=>{ if(rate[f]===null){ rate[f]=best; fr.push(f);} }));
+    rounds.push({t:best,sat:sat.slice().sort((a,b)=>resRank(a)-resRank(b)),frozen:fr});
+  }
+  return {rate,rounds,R};
+}
+
+// ---- choices ----
+// seeded xorshift; the seed mixes in a string (the case and the labels), so positions and picks carry no information
+const CHOICE_SALT='n2657'; // any value works for random inputs; this one gives every preset scored steps on the cases its prose discusses
+const ORDER_SALT='o22'; // salt of the option order alone (seeded Fisher-Yates); this one spreads the presets' answer slots
+function rng(str,salt=CHOICE_SALT){ let h=2166136261>>>0; for(const ch of salt+String(str)) h=Math.imul(h^ch.codePointAt(0),16777619)>>>0;
+  let x=h||1; const r=()=>{ x^=x<<13; x>>>=0; x^=x>>>17; x^=x<<5; x>>>=0; return x/4294967296; }; for(let i=0;i<6;i++) r(); return r; }
+function shuffle(a,rnd){ a=a.slice(); for(let i=a.length-1;i>0;i--){ const j=Math.floor(rnd()*(i+1)); [a[i],a[j]]=[a[j],a[i]]; } return a; }
+function order(labels,seed){ return shuffle(labels,rng(seed+'#'+labels.slice().sort().join('|'),ORDER_SALT)); }
+const setLabel=rs=>rs.map(resLabel).join(' 与 ')+(rs.length>1?' 同时':'');
+const setKey=rs=>rs.slice().sort().join(',');
+const caseSig=c=>c.topo+':'+c.flows.map(f=>(f.ask?'*':'')+f.path.join('>')).join(',');
+
+function bwQuestion(c,ci,res){
+  const f=c.flows.find(x=>x.ask), A=res.rate[f.id];
+  // a flow that shares no link or port with any other flow just gets its path's smallest capacity: a lookup, auto-played
+  if(!c.flows.some(g=>g.id!==f.id&&g.res.some(r=>f.res.includes(r)))) return {rule:null, choices:null, why:{}, ask:f.id, value:A, alone:true};
+  const sw=TOPO[c.topo].sw;
+  const naive=qmin(f.res.map(r=>{ const e=res.R.get(r); return qdiv(e.cap,Q(e.flows.length)); }));
+  const alone=qmin(f.res.map(r=>resCap(c.topo,r)));
+  const rivals=new Set(f.res.flatMap(r=>res.R.get(r).flows)).size; // f plus every flow that shares any segment with it
+  const srcOut=()=>{ // pool: the source GPU's total egress shared by all flows leaving it on the same first-hop kind
+    const s=f.path[0], kind=f.res[0][0];
+    let cap;
+    if(sw) cap=Q(TOPO[c.topo].port);
+    else if(kind==='u') cap=Q(PCIE3);
+    else cap=Q(NVL2*DGX1_EDGES.filter(e=>e[0]===s||e[1]===s).reduce((x,e)=>x+e[2],0));
+    const n=c.flows.filter(g=>g.res[0]===f.res[0]||(g.path[0]===s&&g.res[0][0]===kind)).length;
+    return qdiv(cap,Q(n)); };
+  const cand=[
+    [naive,`把每${sw?'个端口':'条链路'}按流数均分、不再把别人用不完的份额分回来`],
+    [fill(c,{firstHop:true}).rate[f.id],'以为中转流只占第一跳链路'],
+    [fill(c,{undirected:true}).rate[f.id],`以为两个方向共用同一份带宽（${sw?'端口':'NVLink '}每个方向各有一份容量 C）`],
+    [srcOut(),sw?'把源 GPU 出口按从它出发的流数均分，忽略了目的 GPU 入口':'把源 GPU 的全部 NVLink 当成一个共享池，按从它出发的流数均分'],
+    [alone,'忽略了同时在跑的其它流'],
+    [qdiv(A,Q(2)),`把每方向的容量当成了两个方向的合计（每个方向只算 C/2），所有份额都少了一半`],
+    [qmul(A,Q(2)),`把双向合计的带宽当成了每个方向的容量（C 多算了一倍），所有份额都多了一倍`],
+    ...(!sw?[[Q(6*NVL2),'以为一对 GPU 之间能用上一块 GPU 的全部 6 条 NVLink']]:[]),
+    [qmin(res.rate.concat([A]).filter(x=>x)),'以为所有流分到的一样多，都取最小的那一份'],
+    [res.rate.reduce((m,x)=>qcmp(x,m)>0?x:m),'以为所有流分到的一样多，都取最大的那一份'],
+    [f.res.map(r=>{ const e=res.R.get(r); return qdiv(e.cap,Q(e.flows.length)); }).reduce((m,x)=>qcmp(x,m)>0?x:m),'看错了瓶颈：用了路径上最宽松的那一段'],
+    ...(c.flows.length<=8?[[qdiv(alone,Q(c.flows.length)),'把这个情形里的全部流都算成在抢同一段容量']]:[]),
+    ...(f.path.includes('H')?[[Q(NVL2),'以为没有直连的一对也能拿到一条 NVLink 的带宽（直连网格里 NVLink 不转发）']]:[]),
+    ...(!sw?[[fill(c,{singleLink:true}).rate[f.id],'以为一对 GPU 之间只走一条 NVLink（双链路也只算 25）'],
+             [fill(c,{doubleLink:true}).rate[f.id],'以为直连的一对之间都是双链路（50）']]:[]),
+    ...(f.res.length>1?[[qdiv(naive,Q(f.res.length)),sw?'以为出口、入口各算一次，带宽要再按 2 分一次':'以为每多经过一段链路，带宽就按段数再分一次']]:[]),
+    ...(rivals>2?[[qdiv(alone,Q(rivals)),`把路径上任何一段的流都算成在抢同一段容量（${sw?'出口和入口的流加在一起':'各段的流加在一起'}）`]]:[]),
+    ...(sw?[[Q(NVL2),'以为经交换机的一对 GPU 之间也只走一条 NVLink'],[Q(TOPO[c.topo].port,7),'以为交换机给每个对端预留固定的 1/7 端口带宽'],
+            [qdiv(Q(TOPO[c.topo].port),Q(c.flows.filter(g=>g.path[g.path.length-1]===f.path[f.path.length-1]).length)),'只看了目的 GPU 入口，忽略了源 GPU 出口']]:[]),
+  ];
+  // forgetting competitors: rerun the model without one flow that shares a segment with f, or without every other flow on one segment
+  const without=drop=>{ const keep=c.flows.filter(g=>!drop.includes(g.id)), cc={topo:c.topo,flows:keep.map((g,i)=>Object.assign({},g,{id:i}))};
+    return fill(cc).rate[keep.indexOf(f)]; };
+  const sharers=c.flows.filter(g=>g.id!==f.id&&g.res.some(r=>f.res.includes(r)));
+  if(sharers.length<=8){
+    const byV=new Map(); sharers.forEach(g=>{ const v=without([g.id]), kk=fmt(v); if(!byV.has(kk)) byV.set(kk,{v,ids:[]}); byV.get(kk).ids.push(g); });
+    for(const {v,ids} of byV.values()) cand.push([v,`漏算了${ids.length>1?'其中一条：':' '}${ids.map(g=>'f'+g.id).join('、')}${ids.length>1?' 都':'：它也'}经过 ${[...new Set(ids.flatMap(g=>g.res.filter(r=>f.res.includes(r))))].map(resLabel).join('、')}`]);
+    f.res.forEach(r=>{ const on=res.R.get(r).flows.filter(x=>x!==f.id); if(on.length>1) cand.push([without(on),`没算 ${resLabel(r)} 上和它同路的其它流`]); }); }
+  // other flows' final rates: same mechanism, different flow (a mix-up of which flow is asked or where it is bottlenecked)
+  c.flows.forEach(g=>{ if(g.id!==f.id&&c.flows.length<=12) cand.push([res.rate[g.id],`这是情形里另一条流的带宽，不是 f${f.id} 的：两条流的瓶颈不同`]); });
+  const lab=v=>`${qnum(v).toFixed(2)} GB/s`; // one format for every option (two decimals, no ≈): the format says nothing about which value is exact
+  const ans=lab(A), pool=new Map();
+  // a value above the path's smallest capacity breaks the constraint sum x_f <= C_r on its own: not a credible option
+  // the path's smallest capacity and the halved / doubled answer are always available, so they are offered only some of the time:
+  // otherwise "strike the smallest C" or "take the option whose half (double) is listed" would beat chance
+  const rnd=rng('bw|'+ci+'|'+caseSig(c)), useAlone=rnd()<0.3, useHalf=rnd()<0.4, useDouble=rnd()<0.4;
+  for(const [v,w] of cand){ if(qcmp(v,Q(0))<=0||qcmp(v,alone)>0||(!useAlone&&qeq(v,alone))||(!useHalf&&qeq(v,qdiv(A,Q(2))))||(!useDouble&&qeq(v,qmul(A,Q(2))))) continue; const l=lab(v); if(qeq(v,A)||l===ans) continue;
+    if(pool.has(l)){ const p=pool.get(l); if(!p.w.includes(w)) p.w+='；或者'+w; } else pool.set(l,{v,w}); }
+  // pick 3 distractors: the answer's rank among the choices follows a target drawn at random, and the answer
+  // should not be the choice whose double or half is also listed (max-min shares are often C/2, C/4, ...)
+  const keys=shuffle([...pool.keys()],rnd), n=Math.min(3,keys.length);
+  if(n<3) return {rule:null, choices:null, why:{}, ask:f.id, value:A}; // too few distinct misconceptions for 4 options: auto-play
+  const a=qnum(A), close=(x,y)=>Math.abs(x-y)<1e-9*Math.max(1,y);
+  const combos=[]; const rec=(i,cur)=>{ if(cur.length===n){ combos.push(cur.slice()); return; } for(let j=i;j<keys.length;j++){ cur.push(keys[j]); rec(j+1,cur); cur.pop(); } }; rec(0,[]);
+  const rankOf=cb=>cb.filter(l=>qnum(pool.get(l).v)<a).length;
+  // target rank: drawn from fixed weights over all four ranks (the rarer a rank is feasible, the more weight it gets);
+  // when the drawn rank cannot be built from this question's misconceptions, the step is auto-played instead of bending the rank
+  const ranks=new Set(combos.map(rankOf)), RW=[15.4,4.2,2,1.0];
+  let u=rnd()*RW.reduce((s,x)=>s+x,0), tgt=3; for(let r=0;r<4;r++){ if(u<RW[r]){ tgt=r; break; } u-=RW[r]; }
+  if(qeq(A,alone)) tgt=3; // nothing credible lies above the answer; these questions keep the listed smallest capacity honest
+  if(!ranks.has(tgt)) return {rule:null, choices:null, why:{}, ask:f.id, value:A};
+  const tD=rnd()<0.25?1:0, tH=rnd()<0.25?1:0; // per question: should those guessers hit? (1 time in 4 on average)
+  // the path's smallest capacity ("ignore the other flows") is readable off the pane; list it as a distractor only about 1 time in 4,
+  // so that striking it out gains little
+  const tA=rnd()<0.25?1:0, isAlone=l=>qeq(pool.get(l).v,alone);
+  // number format (integer / exact decimal / ≈): the odd one out by format should be the answer about 1 time in 4
+  const tL=rnd()<0.25?1:0, tU=rnd()<0.25?1:0, fmtCls=l=>l.startsWith('≈')?2:(/\./.test(l)?1:0);
+  const oddFmt=ls=>{ const m={}; ls.forEach(l=>m[fmtCls(l)]=(m[fmtCls(l)]||0)+1); const odd=ls.filter(l=>m[fmtCls(l)]===1); return odd.length===1?odd[0]:null; };
+  let picked=null, bestScore=-1e9;
+  for(const cb of combos){ const vs=cb.map(l=>qnum(pool.get(l).v));
+    // a guesser "pick the choice whose double (half) is also listed" should hit the answer about 1 time in 4
+    const all=[a,...vs], hit=rel=>{ const D=all.filter(x=>all.some(y=>close(y,rel(x)))); return D.length?(D.includes(a)?1/D.length:0):1/all.length; };
+    const score=-20*Math.abs(rankOf(cb)-tgt)-6*Math.abs(hit(x=>2*x)-tD)-6*Math.abs(hit(x=>x/2)-tH)-3*Math.abs((cb.some(isAlone)?1:0)-tA)-2*Math.abs((o=>o===null?0.25:(o===ans?1:0))(oddFmt([ans,...cb]))-tU)-2*Math.abs((ls=>{ const L=Math.max(...ls.map(l=>l.length)), top=ls.filter(l=>l.length===L); return top.includes(ans)?1/top.length:0; })([ans,...cb])-tL)+0.01*rnd();
+    if(score>bestScore){ bestScore=score; picked=cb; } }
+  const why={};
+  picked.forEach(l=>why[l]=pool.get(l).w);
+  return {rule:ans, choices:order([ans,...picked],'bw'+ci+caseSig(c)), why, ask:f.id, value:A};
+}
+// a freeze round is worth asking only if a shortcut that skips the mechanism gets it wrong:
+// "smallest remaining capacity" (no division by n_r) or "capacity ÷ all flows" (no reclaimed shares)
+function freezeHeuristics(c,R0,rate){
+  const live=[]; for(const [k,e] of R0){ if(e.flows.some(f=>rate[f]===null)) live.push(k); }
+  const info=k=>{ const e=R0.get(k), un=e.flows.filter(f=>rate[f]===null);
+    const fz=e.flows.filter(f=>rate[f]!==null).reduce((s,f)=>qadd(s,rate[f]),Q(0)); return {e,un,fz}; };
+  const argBy=(score,better)=>{ let best=null,out=[]; for(const k of live){ const s=score(k); const cc=best===null?1:better(s,best);
+    if(cc>0){best=s;out=[k];} else if(cc===0) out.push(k);} return out.sort((a,b)=>resRank(a)-resRank(b)); };
+  const u=TOPO[c.topo].sw?'端口':(live.some(k=>k[0]==='u'||k[0]==='d')?'一段':'链路');
+  return {live,info,
+    remaining:[argBy(k=>qsub(info(k).e.cap,info(k).fz),(a,b)=>-qcmp(a,b)),`挑剩余容量最小的${u}，没除以上面还在涨的流数`],
+    most:[argBy(k=>info(k).un.length,(a,b)=>a-b),`挑流最多的${u}，没看它的容量`],
+    capTotal:[argBy(k=>qdiv(info(k).e.cap,Q(info(k).e.flows.length)),(a,b)=>-qcmp(a,b)),'用 容量 ÷ 全部流数，没扣掉已经冻结的流']};
+}
+const FZ_KEEP=[0.02,0.5,0.6]; // see freezeQuestion: keep rates for rounds answered by most-rising / smallest-remaining / smallest-C
+function freezeQuestion(c,res,R0,rate,round,seed){
+  const {live,info,remaining,most,capTotal}=freezeHeuristics(c,R0,rate);
+  const S=round.sat.slice().sort((a,b)=>resRank(a)-resRank(b)), ak=setKey(S), t=round.t;
+  if(setKey(remaining[0])===ak&&setKey(capTotal[0])===ak) return null; // every shortcut already gives the answer: auto-play
+  const unit=TOPO[c.topo].sw?'端口':'链路', ge=TOPO[c.topo].sw?'个':'条';
+  const lvl=k=>qdiv(qsub(info(k).e.cap,info(k).fz),Q(info(k).un.length));
+  const byLv=live.slice().sort((a,b)=>qcmp(lvl(a),lvl(b))||resRank(a)-resRank(b));
+  const near=[...new Set([...S,...byLv])].slice(0,Math.max(6,S.length+3));
+  const sortR=rs=>rs.slice().sort((a,b)=>resRank(a)-resRank(b));
+  const pool=new Map();
+  const put=(rs,why,w)=>{ rs=sortR(rs); if(!rs.length||rs.length>3) return; const kk=setKey(rs);
+    if(kk===setKey(S)||(S.length>1&&S.every(k=>rs.includes(k)))) return; // the answer itself, or a superset of a tied answer
+    if(pool.has(kk)){ const p=pool.get(kk); if(!p.why.includes(why)) p.why+='；或者'+why; p.w=Math.max(p.w,w); return; }
+    pool.set(kk,{rs,why,w}); };
+  [remaining,most,capTotal].forEach(([rs,w])=>put(rs,w,2));
+  const whyOf=rs=>{ const hi=rs.filter(k=>!S.includes(k)), miss=S.filter(k=>!rs.includes(k));
+    if(!hi.length) return `漏了 ${miss.map(resLabel).join('、')}：它的水位也是 ${fmt(t)}，会同时饱和`;
+    return hi.map(k=>`${resLabel(k)} 的水位是 ${fmt(lvl(k))}`).join('，')+`，比 ${fmt(t)} 高`; };
+  near.forEach(k=>put([k],whyOf([k]),1));
+  for(let i=0;i<near.length;i++) for(let j=i+1;j<near.length;j++) put([near[i],near[j]],whyOf([near[i],near[j]]),0);
+  // three-link sets too, so that a tie of three is not the only option with three links
+  const n5=near.slice(0,5); for(let i=0;i<n5.length;i++) for(let j=i+1;j<n5.length;j++) for(let l=j+1;l<n5.length;l++) put([n5[i],n5[j],n5[l]],whyOf([n5[i],n5[j],n5[l]]),-1);
+  // pick 3 distractors. The shape (how many options are multi-link sets) is drawn independently of the answer;
+  // at most one option may be a strict part of a tied answer.
+  const rnd=rng('fz|'+seed+'|'+caseSig(c)+'|'+live.slice().sort().join(','));
+  const keys=shuffle([...pool.keys()],rnd), want=(u=>u<0.5?1:(u<0.95?2:3))(rnd());
+  // "the single option whose link appears in the most options" should be the answer about 1 time in 4
+  const tS=rnd()<0.25?1:0, tL=rnd()<0.25?1:0, tK=rnd()<0.25?1:0, tI=rnd()<0.25?1:0, tA=rnd()<0.25?1:0; // and so should "the longest option", "the odd kind", "the single inside a set"
+  const ansL=setLabel(S), hitL=cb=>{ const ls=[ansL,...cb.map(kk=>setLabel(pool.get(kk).rs))], L=Math.max(...ls.map(l=>l.length)), top=ls.filter(l=>l.length===L); return top.includes(ansL)?1/top.length:0; };
+  const hitS=cb=>{ const all=[S,...cb.map(kk=>pool.get(kk).rs)], cnt={}; all.forEach(rs=>rs.forEach(k=>cnt[k]=(cnt[k]||0)+1));
+    const one=all.filter(rs=>rs.length===1); if(!one.length) return 1/all.length;
+    const top=Math.max(...one.map(rs=>cnt[rs[0]])), tops=one.filter(rs=>cnt[rs[0]]===top);
+    return tops.some(rs=>setKey(rs)===ak)?1/tops.length:0; };
+  const sigOf=rs=>rs.length>1?'set':kindOf(rs);
+  const hitK=cb=>{ const all=[S,...cb.map(kk=>pool.get(kk).rs)], m={}; all.forEach(rs=>m[sigOf(rs)]=(m[sigOf(rs)]||0)+1);
+    const lo=Math.min(...Object.values(m)), odd=all.filter(rs=>m[sigOf(rs)]===lo); return odd.some(rs=>setKey(rs)===ak)?1/odd.length:0; };
+  const hitI=cb=>{ const all=[S,...cb.map(kk=>pool.get(kk).rs)], sets=all.filter(rs=>rs.length>1), ins=all.filter(rs=>rs.length===1&&sets.some(t=>t.includes(rs[0])));
+    return ins.length===1?(setKey(ins[0])===ak?1:0):0.25; };
+  const hitA=cb=>{ const all=[S,...cb.map(kk=>pool.get(kk).rs)], m=Math.max(...all.map(rs=>rs.length)), top=all.filter(rs=>rs.length===m); return top.some(rs=>setKey(rs)===ak)?1/top.length:0; };
+  const isSet=kk=>pool.get(kk).rs.length>1, sub=kk=>S.length>1&&pool.get(kk).rs.every(k=>S.includes(k));
+  let best=null, bestScore=-1e9;
+  if(keys.length<3) return null; // four options or none
+  const n=3;
+  const combos=[]; const rec=(i,cur)=>{ if(cur.length===n){ combos.push(cur.slice()); return; } for(let j=i;j<keys.length&&combos.length<4000;j++){ cur.push(keys[j]); rec(j+1,cur); cur.pop(); } }; rec(0,[]);
+  // resource kinds (link / PCIe / egress / ingress): the answer must not be the only option of its kind
+  const kindOf=rs=>[...new Set(rs.map(k=>k[0]==='d'?'u':k[0]))].sort().join('');
+  const aKind=kindOf(S);
+  for(const cb of combos){
+    if(!cb.some(kk=>kindOf(pool.get(kk).rs)===aKind)&&cb.every(kk=>kindOf(pool.get(kk).rs)===kindOf(pool.get(cb[0]).rs))) continue;
+    const sets=cb.filter(isSet).length+(S.length>1?1:0);
+    const score=-4*Math.abs(sets-want)-3*Math.max(0,cb.filter(sub).length-1)-8*Math.abs(hitS(cb)-tS)-4*Math.abs(hitL(cb)-tL)-4*Math.abs(hitK(cb)-tK)-4*Math.abs(hitI(cb)-tI)-4*Math.abs(hitA(cb)-tA)+cb.reduce((s,kk)=>s+pool.get(kk).w,0);
+    if(score>bestScore){ bestScore=score; best=cb; } }
+  if(!best) return null;
+  const ans=setLabel(S), why={}, picked=best.map(kk=>{ const p=pool.get(kk), l=setLabel(p.rs); why[l]=p.why; return l; });
+  const choices=order([ans,...picked],'fz'+seed+caseSig(c));
+  // pane shortcuts that skip the division by n_r: "most rising flows", "smallest remaining capacity", "smallest C".
+  // Most rounds are answered by one of them; a round one of them answers is kept only with probability FZ_KEEP[...]
+  // (multiplied when several hit), so that over all scored steps each one hits about 1 time in 4.
+  const atomsOf=l=>l.replace(/ 同时$/,'').split(' 与 ');
+  // hit chance of a shortcut: 1 if the option equal to its set is the answer, else 1/m if the answer is one of the m options
+  // that contain part of the set (independent of the option order, so the thinning cannot shift answer positions)
+  const paneHit=set=>{ const L=set.map(resLabel), ex=choices.find(ch=>{ const a=atomsOf(ch); return a.length===L.length&&a.every(x=>L.includes(x)); });
+    if(ex) return ex===ans?1:0; const part=choices.filter(ch=>atomsOf(ch).some(x=>L.includes(x))); return part.includes(ans)?1/part.length:0; };
+  const smallC=(()=>{ let m=null,out=[]; for(const k of live){ const v=info(k).e.cap, cc=m===null?-1:qcmp(v,m); if(cc<0){m=v;out=[k];} else if(cc===0) out.push(k);} return out; })();
+  let keep=1; [[most[0],0],[remaining[0],1],[smallC,2]].forEach(([set,i])=>{ keep*=1-paneHit(set)*(1-FZ_KEEP[i]); });
+  if(keep<1&&rnd()>=keep) return null;
+  return {rule:ans, choices, why, live:sortR(live)};
+}
+
+function snapCase(c,ci,R0,rate,lastT,sat,extra){
+  const res=[...R0.entries()].sort((a,b)=>resRank(a[0])-resRank(b[0])).map(([k,e])=>{
+    const un=e.flows.filter(f=>rate[f]===null), fz=e.flows.filter(f=>rate[f]!==null).reduce((s,f)=>qadd(s,rate[f]),Q(0));
+    return {k,label:resLabel(k),cap:e.cap,n:e.flows.length,un:un.length,frozen:fz,rising:qmul(lastT,Q(un.length)),sat:sat.includes(k),flows:e.flows.slice()}; });
+  return Object.assign({ci,topo:c.topo,rate:rate.slice(),level:lastT,res,sat:sat.slice()},extra||{});
+}
+const AUTO='（自动播放，不计分）';
+function trace(cases){
+  const states=[];
+  cases.forEach((c,ci)=>{
+    const res=fill(c), R0=res.R, rate=new Array(c.flows.length).fill(null);
+    if(ci>0){ // non-predicting transition into the next case
+      states[states.length-1].desc=`${AUTO}换到情形 ${ci+1}：${TOPO[c.topo].name}，${c.flows.length} 条流`; states[states.length-1].rule=null; }
+    const q=bwQuestion(c,ci,res); const f=c.flows[q.ask];
+    const s0=snapCase(c,ci,R0,rate,Q(0),[],{kind:'ask',
+      desc:q.rule?`情形 ${ci+1}：流 f${f.id}（${pathLabel(f.path)}）最终分到多少带宽？`:(q.alone?`${AUTO}情形 ${ci+1}：f${f.id}（${pathLabel(f.path)}）不和任何流共用一段，分到路径上最小的容量`:`${AUTO}情形 ${ci+1}：★ f${f.id}（${pathLabel(f.path)}）分到多少，由下面几步的灌水决定`),
+      rule:q.rule,choices:q.choices,why:q.why,result:{kind:'ask',flow:f.id,value:q.value}});
+    states.push(s0);
+    // group the rounds: a round with >=2 live resources starts a new transition (asked, or auto-played when every shortcut
+    // already gives the answer); a round with a single live resource is applied together with the previous transition
+    const live=()=>{ let n=0; for(const [k,e] of R0) if(e.flows.some(x=>rate[x]===null)) n++; return n; };
+    const groups=[]; let cur={rounds:[],question:null};
+    res.rounds.forEach((rd,ri)=>{
+      if(live()>=2){ groups.push(cur);
+        const qq=rd.sat.length<=3?freezeQuestion(c,res,R0,rate,rd,ci*31+ri):null;
+        cur={rounds:[rd],question:qq&&qq.choices.length>=3?qq:null}; }
+      else cur.rounds.push(rd);
+      rd.frozen.forEach(x=>rate[x]=rd.t);
+    });
+    groups.push(cur);
+    rate.fill(null); let lastT=Q(0);
+    const unit=TOPO[c.topo].sw?'端口':'链路';
+    groups.forEach((g,gi)=>{
+      g.rounds.forEach(rd=>{ rd.frozen.forEach(x=>rate[x]=rd.t); lastT=rd.t; });
+      const sat=g.rounds.flatMap(rd=>rd.sat);
+      const nextG=groups[gi+1];
+      const st=snapCase(c,ci,R0,rate,lastT,sat,{kind:gi===0?'answered':'frozen',answered:q.ask,askFinal:q.value,applied:g.rounds});
+      if(nextG){ const r0=nextG.rounds[0];
+        st.result={kind:'freeze',sat:r0.sat,t:r0.t,more:nextG.rounds.slice(1)};
+        if(nextG.question){ const pc=nextG.question.live.some(k=>k[0]==='u'||k[0]==='d');
+          st.desc=`加水：未冻结的流一起涨，下一个饱和的是哪${TOPO[c.topo].sw?'个'+unit:(pc?'一段':'条'+unit)}？`; st.rule=nextG.question.rule; st.choices=nextG.question.choices; st.why=nextG.question.why; }
+        else { const u2=r0.sat.some(k=>k[0]==='u'||k[0]==='d')?'段':unit, ge=TOPO[c.topo].sw?'个':(u2==='段'?'':'条');
+          st.desc=AUTO+(r0.sat.length>1?`加水：${r0.sat.length} ${ge}${u2}在同一水位 ${fmt(r0.t)} 饱和`:`加水：${resLabel(r0.sat[0])} 在水位 ${fmt(r0.t)} 饱和`)
+            +(nextG.rounds.length>1?'；随后 '+nextG.rounds.slice(1).map(r=>`${r.sat.length>3?r.sat.length+' '+ge+unit:setLabel(r.sat)} 在 ${fmt(r.t)} 饱和`).join('；'):'');
+          st.rule=null; st.choices=null; } }
+      states.push(st);
+    });
+  });
+  const fin=states[states.length-1]; fin.done=true; fin.rule=null; fin.choices=null;
+  return {states,cases};
+}
+
+// ---- independent checks ----
+// (1) a second solver written flow-first: each round, every unfrozen flow's bound = min over its resources of residual/unfrozen; freeze the minimum ones
+function oracle(c){
+  const caps={}, users={};
+  c.flows.forEach(f=>f.res.forEach(r=>{ caps[r]=resCap(c.topo,r); (users[r]=users[r]||[]).push(f.id); }));
+  const x=new Array(c.flows.length).fill(null);
+  while(x.some(v=>v===null)){
+    const bound=f=>qmin(c.flows[f].res.map(r=>{ const u=users[r].filter(g=>x[g]===null).length; const used=users[r].filter(g=>x[g]!==null).reduce((s,g)=>qadd(s,x[g]),Q(0)); return qdiv(qsub(caps[r],used),Q(u)); }));
+    const un=c.flows.map(f=>f.id).filter(f=>x[f]===null), b=un.map(bound), m=qmin(b);
+    un.forEach((f,i)=>{ if(qeq(b[i],m)) x[f]=m; });
+  }
+  return x;
+}
+// (2) max-min characterisation: feasible, and every flow has a saturated resource on which it has the largest rate
+function isMaxMin(c,x){
+  const caps={}, users={};
+  c.flows.forEach(f=>f.res.forEach(r=>{ caps[r]=resCap(c.topo,r); (users[r]=users[r]||[]).push(f.id); }));
+  const load=r=>users[r].reduce((s,g)=>qadd(s,x[g]),Q(0));
+  for(const r in caps) if(qcmp(load(r),caps[r])>0) return false;
+  return c.flows.every(f=>f.res.some(r=>qeq(load(r),caps[r])&&users[r].every(g=>qcmp(x[g],x[f.id])<=0)));
+}
+
+const PRESET_SRC=[
+  'dgx1: 0>1, 0>1, *0>3, 0>3, 0>3, 0>H>5, 3>0 | dgx1: *0>H>5, 0>4, 4>5 | dgx1: *0>4, 0>4>5, 4>5, 6>5, 7>5 | h100: *0>4, 0>5, 4>5, 6>5, 7>5',
+  'dgx1: *1>2>6, 1>2, 1>2, 2>6, 2>6, 1>H>6 | dgx1: *1>5>6, 1>2, 1>2, 2>6, 1>H>6, 5>6',
+  'dgx1: 3>7, 4>7, 5>7, 6>7, 0>4>7, *1>5>7, 2>6>7 | dgx2: 3>7, 4>7, 5>7, 6>7, 0>7, *1>7, 2>7',
+  'dgx1: a2a, *2>6>5 | h100: a2a, *2>5',
+  'dgx1: *0>H>5, 0>H>6, 0>H>7, 1>H>5 | dgx1: *0>4>7, 0>H>7, 4>7, 4>7, 3>7 | h100: *0>5, 0>6, 0>7, 1>5'
+];
+// ---- answer-leak guessers: none may beat chance by more than 10 points (run on presets + random inputs) ----
+const LEAK_GUESSERS=(()=>{
+  const num=ch=>parseFloat(ch.replace(/[≈ GB/s]/g,''));
+  const atoms=ch=>ch.replace(/ 同时$/,'').split(' 与 ');
+  const kindOf=a=>/PCIe/.test(a)?'pcie':/出口/.test(a)?'out':/入口/.test(a)?'in':'link';
+  const sig=ch=>atoms(ch).length>1?'set':kindOf(atoms(ch)[0]);
+  const by=(q,f)=>q.ch.slice().sort((a,b)=>f(a)-f(b));
+  const cnt=q=>{ const m={}; q.ch.forEach(c=>atoms(c).forEach(a=>m[a]=(m[a]||0)+1)); return m; };
+  const near=(x,y)=>Math.abs(x-y)<0.02*Math.max(1,Math.abs(y));
+  return {
+    both:{
+      longest:q=>by(q,c=>-c.length)[0], shortest:q=>by(q,c=>c.length)[0], notLongest:q=>q.ch.find(c=>c!==by(q,x=>-x.length)[0]),
+      first:q=>q.ch[0], last:q=>q.ch[q.ch.length-1],
+      majorityKind:q=>{ const m={}; q.ch.forEach(c=>m[sig(c)]=(m[sig(c)]||0)+1); const k=Object.keys(m).sort((a,b)=>m[b]-m[a])[0]; return q.ch.find(c=>sig(c)===k); },
+      minorityKind:q=>{ const m={}; q.ch.forEach(c=>m[sig(c)]=(m[sig(c)]||0)+1); const k=Object.keys(m).sort((a,b)=>m[a]-m[b])[0]; return q.ch.find(c=>sig(c)===k); },
+    },
+    bw:{
+      smallest:q=>by(q,num)[0], largest:q=>by(q,c=>-num(c))[0], secondSmallest:q=>by(q,num)[1], secondLargest:q=>by(q,c=>-num(c))[1],
+      hasDouble:q=>q.ch.find(c=>q.ch.some(d=>near(num(d),2*num(c))))||q.ch[0],
+      hasHalf:q=>q.ch.find(c=>q.ch.some(d=>near(num(d),num(c)/2)))||q.ch[0],
+      uniqueFormat:q=>{ const ap=q.ch.filter(c=>c.startsWith('≈')); return ap.length===1?ap[0]:(ap.length===q.ch.length-1?q.ch.find(c=>!c.startsWith('≈')):q.ch[0]); },
+    },
+    freeze:{
+      mostAtoms:q=>by(q,c=>-atoms(c).length)[0], fewestAtoms:q=>by(q,c=>atoms(c).length)[0],
+      setOfSingles:q=>{ const s=new Set(q.ch.filter(c=>atoms(c).length===1)); return q.ch.find(c=>atoms(c).length>1&&atoms(c).every(a=>s.has(a)))||q.ch[0]; },
+      mostShared:q=>{ const m=cnt(q); return by(q,c=>-atoms(c).reduce((s,a)=>s+m[a],0)/atoms(c).length)[0]; },
+      leastShared:q=>{ const m=cnt(q); return by(q,c=>atoms(c).reduce((s,a)=>s+m[a],0)/atoms(c).length)[0]; },
+      singleMostShared:q=>{ const m=cnt(q), one=q.ch.filter(c=>atoms(c).length===1); return by({ch:one.length?one:q.ch},c=>-m[atoms(c)[0]])[0]; },
+      inSet:q=>{ const sets=q.ch.filter(c=>atoms(c).length>1), c1=q.ch.filter(c=>atoms(c).length===1&&sets.some(t=>atoms(t).includes(c))); return c1.length===1?c1[0]:q.ch[0]; },
+    }};
+})();
+function leakStats(qs){ // qs: [{kind:'bw'|'freeze', ans, ch}]; identical questions (same input) count once
+  const out=[], seen=new Set(); qs=qs.filter(q=>{ const k=q.kind+q.ans+'|'+q.ch.join('|'); if(seen.has(k)) return false; seen.add(k); return true; });
+  for(const kind of ['bw','freeze']){ const Qs=qs.filter(q=>q.kind===kind); if(!Qs.length) continue;
+    const chance=Qs.reduce((s,q)=>s+1/q.ch.length,0)/Qs.length;
+    const gs={...LEAK_GUESSERS.both,...LEAK_GUESSERS[kind]};
+    for(const [g,f] of Object.entries(gs)){ const acc=Qs.filter(q=>f(q)===q.ans).length/Qs.length; out.push({kind,g,acc,chance,n:Qs.length}); }
+    // answer slot, per option count
+    const byN={}; Qs.forEach(q=>{ const n=q.ch.length; (byN[n]=byN[n]||new Array(n).fill(0))[q.ch.indexOf(q.ans)]++; });
+    for(const n in byN){ const tot=byN[n].reduce((a,b)=>a+b,0); byN[n].forEach((x,i)=>out.push({kind,g:`slot ${i}/${n}`,acc:x/tot,chance:1/n,n:tot})); }
+  }
+  return out;
+}
+// pane guessers: they read only what the panes show while predicting (per link/port: C, 已定, 还在涨 n 条; the ★ path) and the options
+(()=>{ const num=ch=>parseFloat(ch.replace(/[≈ GB/s]/g,'')), atoms=ch=>ch.replace(/ 同时$/,'').split(' 与 ');
+  const pick=(q,set)=>q.ch.find(ch=>{ const a=atoms(ch); return a.length===set.length&&a.every(x=>set.includes(x)); })||q.ch.find(ch=>atoms(ch).some(x=>set.includes(x)))||q.ch[0];
+  const argBy=(rs,v)=>{ const m=Math.min(...rs.map(v)); return rs.filter(r=>Math.abs(v(r)-m)<1e-9).map(r=>r.label); };
+  const not=(q,x)=>q.ch.find(ch=>ch!==x);
+  const most=q=>argBy(q.live,r=>-r.un), smallC=q=>argBy(q.live,r=>r.cap), smallRem=q=>argBy(q.live,r=>r.cap-r.frozen);
+  Object.assign(LEAK_GUESSERS.freeze,{
+    paneMostRising:q=>pick(q,most(q)), paneSmallestC:q=>pick(q,smallC(q)), paneSmallestRemaining:q=>pick(q,smallRem(q)),
+    paneNotMostRising:q=>not(q,pick(q,most(q))), paneNotSmallestRemaining:q=>not(q,pick(q,smallRem(q))) });
+  const alone=q=>Math.min(...q.path.map(r=>r.cap)), feas=q=>q.ch.filter(ch=>num(ch)<=alone(q)+1e-9);
+  Object.assign(LEAK_GUESSERS.bw,{
+    paneFeasibleLargest:q=>feas(q).sort((a,b)=>num(b)-num(a))[0]||q.ch[0], paneFeasibleFirst:q=>feas(q)[0]||q.ch[0],
+    paneNotPathMinC:q=>q.ch.find(ch=>Math.abs(num(ch)-alone(q))>0.006*alone(q))||q.ch[0],
+    panePathMinC:q=>q.ch.find(ch=>Math.abs(num(ch)-alone(q))<=0.006*alone(q))||q.ch[0] }); })();
+// reverse guessers: "never the one whose double / half is listed"
+(()=>{ const num=ch=>parseFloat(ch.replace(/[≈ GB/s]/g,'')), near=(x,y)=>Math.abs(x-y)<0.02*Math.max(1,Math.abs(y));
+  LEAK_GUESSERS.bw.notDouble=q=>q.ch.find(c=>!q.ch.some(d=>near(num(d),2*num(c))))||q.ch[0];
+  LEAK_GUESSERS.bw.notHalf=q=>q.ch.find(c=>!q.ch.some(d=>near(num(d),num(c)/2)))||q.ch[0]; })();
+function selfTest(){
+  const fails=[], QS=[];
+  const check=(src,preset=false)=>{ const C=parseInput(src), T=trace(C);
+    T.states.forEach((s,j)=>{ if(!s.rule&&s.desc&&!s.done&&!s.desc.startsWith(AUTO)) fails.push(`${src} #${j}: unscored step not marked as auto-played`); });
+    C.forEach((c,ci)=>{ const o=oracle(c), r=fill(c).rate;
+      c.flows.forEach(f=>{ if(!qeq(o[f.id],r[f.id])) fails.push(`${src} case${ci} f${f.id}: ${fmt(r[f.id])} vs oracle ${fmt(o[f.id])}`); });
+      if(!isMaxMin(c,r)) fails.push(`${src} case${ci}: not max-min`);
+      const rd=fill(c).rounds; for(let i=1;i<rd.length;i++) if(qcmp(rd[i].t,rd[i-1].t)<0) fails.push(`${src} case${ci}: levels decrease`); });
+    T.states.forEach((s,j)=>{ if(!s.rule) return;
+      const pane=r=>({label:r.label,cap:qnum(r.cap),frozen:qnum(r.frozen),un:r.un});
+      QS.push({kind:s.kind==='ask'?'bw':'freeze',ans:s.rule,ch:s.choices,preset,
+        live:s.res.filter(r=>r.un>0).map(pane), path:s.kind==='ask'?s.res.filter(r=>r.flows.includes(s.result.flow)).map(pane):null});
+      if(s.choices.length!==4) fails.push(`${src} #${j}: ${s.choices.length} options, not 4`);
+      if(s.kind!=='ask'){ const c=C[s.ci], h=freezeHeuristics(c,resourcesFor(c),s.rate), ak=setKey(s.result.sat);
+        if(setKey(h.remaining[0])===ak&&setKey(h.capTotal[0])===ak) fails.push(`${src} #${j}: scored freeze step that every shortcut answers`); }
+      if(s.kind==='ask'){ const c=C[s.ci], f=c.flows[s.result.flow]; if(!c.flows.some(g=>g!==f&&g.res.some(r=>f.res.includes(r)))) fails.push(`${src} #${j}: scored rate question on a flow that shares nothing`); }
+      if(!s.choices.includes(s.rule)) fails.push(`${src} #${j}: answer not in choices`);
+      if(s.kind!=='ask'&&!s.rule.includes(' 与 ')){ // odd one out: the answer is the only choice of its resource kind (e.g. the only 入口 among 出口)
+        const kind=ch=>{ const r=s.res.find(x=>x.label===ch); return r?r.k[0]:'set'; }, ds=s.choices.filter(ch=>ch!==s.rule).map(kind);
+        if(ds.every(x=>x!=='set'&&x===ds[0])&&ds[0]!==kind(s.rule)) fails.push(`${src} #${j}: answer is the odd one out by resource kind`); }
+      if(new Set(s.choices).size!==s.choices.length) fails.push(`${src} #${j}: duplicate choices`);
+      if(s.choices.length<3) fails.push(`${src} #${j}: <3 choices`);
+      s.choices.forEach(ch=>{ if(ch!==s.rule&&!s.why[ch]) fails.push(`${src} #${j}: distractor without reason`); });
+      if(s.kind==='ask'){ const vals=s.choices.map(ch=>ch.replace(/[≈ GB/s]/g,'')); if(new Set(vals).size!==vals.length) fails.push(`${src} #${j}: equal-valued choices`); }
+      else { const keys=s.choices.map(ch=>ch.replace(' 同时','').split(' 与 ').sort().join(',')); if(new Set(keys).size!==keys.length) fails.push(`${src} #${j}: equal link sets`); }
+      if(s.kind!=='ask'&&s.result.kind==='freeze'){ // answer must be the minimum-level live set
+        const lab=setLabel(s.result.sat); if(lab!==s.rule) fails.push(`${src} #${j}: freeze label`); } });
+    return {C,T}; };
+  PRESET_SRC.forEach(src=>check(src,true));
+  // random inputs: 1-3 cases of 2-9 flows each (direct, relayed or PCIe on DGX-1; direct on the switches), ★ on a random flow
+  let seed=987654321; const rnd=()=>{ seed^=seed<<13; seed>>>=0; seed^=seed>>>17; seed^=seed<<5; seed>>>=0; return seed/4294967296; };
+  const nb=a=>DGX1_EDGES.filter(e=>e[0]===a||e[1]===a).map(e=>e[0]===a?e[1]:e[0]);
+  const randCase=()=>{ const topo=rnd()<0.55?'dgx1':(rnd()<0.5?'h100':'dgx2'), nf=2+Math.floor(rnd()*8), fl=[];
+    for(let i=0;i<nf;i++){ const a=Math.floor(rnd()*8); let p;
+      if(topo!=='dgx1'){ let b=Math.floor(rnd()*7); if(b>=a) b++; p=[a,b]; }
+      else { const u=rnd(), ns=nb(a); if(u<0.45) p=[a,ns[Math.floor(rnd()*4)]];
+        else if(u<0.85){ const m=ns[Math.floor(rnd()*4)], n2=nb(m).filter(x=>x!==a); p=[a,m,n2[Math.floor(rnd()*n2.length)]]; }
+        else { let b=Math.floor(rnd()*7); if(b>=a) b++; p=[a,'H',b]; } }
+      fl.push(p.join('>')); }
+    const ai=Math.floor(rnd()*nf); fl[ai]='*'+fl[ai]; return topo+': '+fl.join(', '); };
+  for(let t=0;t<3000;t++){ const cs=[]; const nc=1+Math.floor(rnd()*3); for(let k=0;k<nc;k++) cs.push(randCase());
+    if(rnd()<0.03) cs.push((rnd()<0.5?'dgx1':'dgx2')+': a2a');
+    check(cs.slice(0,6).join(' | ')); }
+  // ---- no answer leak through the choice set or the panes: every guesser and every answer slot near chance, on random inputs
+  // (a significance bound: 3 standard errors, at least 4 points) and on the presets alone (their small sample gets the same bound)
+  const bound=r=>r.chance+Math.max(0.04,3*Math.sqrt(r.chance*(1-r.chance)/r.n));
+  const rq=QS.filter(q=>!q.preset), pq=QS.filter(q=>q.preset);
+  leakStats(rq).forEach(r=>{ if(r.acc>bound(r)) fails.push(`leak (random): ${r.kind} ${r.g} ${(100*r.acc).toFixed(1)}% vs chance ${(100*r.chance).toFixed(1)}% (n=${r.n})`); });
+  leakStats(pq).forEach(r=>{ if(r.acc>bound(r)) fails.push(`leak (presets): ${r.kind} ${r.g} ${(100*r.acc).toFixed(1)}% vs chance ${(100*r.chance).toFixed(1)}% (n=${r.n})`); });
+  { const ns=leakStats(rq).filter(r=>r.g==='longest'); if(ns.length<2||ns.some(r=>r.n<200)) fails.push('leak: fewer than 200 distinct random questions of a kind'); }
+  { const slot=[0,0,0,0]; pq.forEach(q=>slot[q.ch.indexOf(q.ans)]++); if(Math.max(...slot)>Math.ceil(pq.length/4)+1) fails.push('presets: answer slots '+slot.join('/')); }
+  // ---- scored steps: every preset has at least 2, and no two scored steps anywhere in the presets ask the same thing
+  // (same kind and same answer: the same rate, or the same set of links saturating), which also rules out runs of near-identical steps
+  { const seen=new Map(); PRESET_SRC.forEach((src,pi)=>{ const sc=trace(parseInput(src)).states.filter(s=>s.rule);
+      if(sc.length<2) fails.push(`preset ${pi}: only ${sc.length} scored steps`);
+      sc.forEach(s=>{ const key=s.kind==='ask'?'bw|'+fmt(s.result.value):'fz|'+setKey(s.result.sat);
+        if(seen.has(key)) fails.push(`preset ${pi}: scored step repeats preset ${seen.get(key)}: ${s.rule}`); seen.set(key,pi); }); }); }
+  // ---- numbers and step indices quoted in the prose ----
+  const want=(c,m)=>{ if(!c) fails.push('prose: '+m); };
+  const steps=pi=>{ const T=trace(parseInput(PRESET_SRC[pi])); return {T, R:k=>T.states[k-1]}; }; // R(k): state before step k (step k moves k-1 -> k)
+  const scored=T=>T.states.map((s,i)=>s.rule?i+1:0).filter(Boolean);
+  const isAuto=(R,k)=>R(k).rule===null&&R(k).desc.startsWith(AUTO);
+  const has=(st,...xs)=>xs.every(x=>st.choices.includes(x));
+  const why=(st,ch,w)=>st.why[ch]&&st.why[ch].includes(w);
+  // default script
+  { const {T,R}=steps(0), C=T.cases;
+    want(T.states.length===18,'default has 17 steps, got '+(T.states.length-1));
+    want(scored(T).join()==='1,2,10,11','default scores steps 1,2,10,11: '+scored(T).join());
+    want([3,4,5,6,7,8,9,12,13,14,15,16,17].every(k=>isAuto(R,k)),'default auto-plays the other steps');
+    want(C[0].flows.map(f=>f.path.join('>')).join(' ')==='0>1 0>1 0>3 0>3 0>3 0>H>5 3>0'&&C[0].flows[2].ask,'case 1 flows f0,f1 = 0>1; f2-f4 = 0>3 (f2 asked); f5 PCIe; f6 = 3>0');
+    const r1=fill(C[0]).rate;
+    want(R(1).rule==='16.67 GB/s'&&qeq(R(1).result.value,Q(50,3))&&has(R(1),'25.00 GB/s','12.50 GB/s','16.00 GB/s'),'step 1: f2 = 50/3 with 25 / 12.5 / 16');
+    want(why(R(1),'25.00 GB/s','f3、f4')&&why(R(1),'12.50 GB/s','最小的那一份')&&why(R(1),'16.00 GB/s','另一条流')&&qeq(r1[0],Q(25,2))&&qeq(r1[5],Q(16)),'step 1 distractor reasons: forgot f3/f4, f0 = 12.5, f5 = 16');
+    want(qeq(r1[6],Q(50)),'3→0 ends at 50');
+    want(R(2).rule==='0→1'&&qeq(R(2).result.t,Q(25,2))&&has(R(2),'GPU0 PCIe↑ 与 GPU5 PCIe↓ 同时')&&why(R(2),'GPU0 PCIe↑ 与 GPU5 PCIe↓ 同时','剩余容量最小'),'step 2: 0→1 at 12.5; the PCIe pair is the smallest-remaining pick');
+    { const R0=fill(C[0]).R; want(R0.get('l0>3').flows.length===3&&qeq(R0.get('l0>3').cap,Q(50))&&qeq(R0.get('u0').cap,Q(16))&&R0.get('u0').flows.length===1,'0→3 carries 3 flows of 50; PCIe 16 with 1 flow'); }
+    want(setLabel(R(3).result.sat)==='GPU0 PCIe↑ 与 GPU5 PCIe↓ 同时'&&qeq(R(3).result.t,Q(16)),'step 3: both PCIe segments at 16');
+    want(setKey(R(4).result.sat)==='l0>3'&&qeq(R(4).result.t,Q(50,3))&&R(4).result.more.length===1&&qeq(R(4).result.more[0].t,Q(50)),'step 4: 0→3 at 16.67 then 3→0 at 50');
+    want(R(6).kind==='ask'&&qeq(R(6).result.value,Q(16))&&C[1].flows.slice(1).every(g=>!g.res.some(r=>C[1].flows[0].res.includes(r))),'step 6: the PCIe flow shares no segment and gets 16');
+    want(qeq(fill(parseInput('dgx1: 0>4>5')[0]).rate[0],Q(25)),'one NVLink hop (the forwarding myth) would give 25');
+    want(setLabel(R(7).result.sat)==='GPU0 PCIe↑ 与 GPU5 PCIe↓ 同时'&&qeq(R(7).result.t,Q(16)),'step 7: both PCIe segments at 16');
+    want(setKey(R(8).result.sat)==='l4>5'&&qeq(R(8).result.t,Q(25))&&qeq(R(8).result.more[0].t,Q(50)),'step 8: 4→5 at 25, then 0→4 at 50');
+    const r3=fill(C[2]).rate, r2=fill(C[1]).rate;
+    want(R(10).rule==='37.50 GB/s'&&qeq(r3[1],Q(25,2))&&has(R(10),'25.00 GB/s','12.50 GB/s','10.00 GB/s'),'step 10: f0 = 37.5, f1 = 12.5; distractors 25 / 12.5 / 10');
+    want(why(R(10),'25.00 GB/s','不再把别人用不完的份额分回来')&&why(R(10),'12.50 GB/s','最小的那一份')&&why(R(10),'10.00 GB/s','全部流')&&C[2].flows.length===5,'step 10 distractor reasons');
+    want(R(11).rule==='4→5'&&qeq(R(11).result.t,Q(25,2))&&has(R(11),'4→5 与 7→5 同时')&&why(R(11),'4→5 与 7→5 同时','剩余容量最小'),'step 11: 4→5 at 12.5; "4→5 与 7→5" is the smallest-remaining pick');
+    want(setKey(R(12).result.sat)==='l7>5'&&qeq(R(12).result.t,Q(25)),'step 12: 7→5 at 25');
+    want(setKey(R(13).result.sat)==='l0>4'&&qeq(R(13).result.t,Q(75,2))&&qeq(R(13).result.more[0].t,Q(50))&&setKey(R(13).result.more[0].sat)==='l6>5','step 13: 0→4 at 37.5 then 6→5 at 50');
+    want(qeq(r2[0],Q(16))&&qeq(r2[1],Q(50))&&qeq(r2[2],Q(25))&&qeq(r3[0],Q(75,2))&&qeq(r3[2],Q(25,2)),'case 2 vs 3: PCIe 16 vs relay 12.5; 0→4 50 → 37.5; 4→5 direct 25 → 12.5');
+    want(isAuto(R,15)&&qeq(R(15).result.value,Q(675,2)),'step 15 (auto): f0 = 337.5');
+    want(isAuto(R,16)&&setKey(R(16).result.sat)==='i5'&&qeq(R(16).result.t,Q(225,2)),'step 16: GPU5 ingress at 112.5');
+    want(setKey(R(17).result.sat)==='o0'&&qeq(R(17).result.t,Q(675,2)),'step 17: GPU0 egress at 337.5'); }
+  // mechanism paragraph: 50/7 vs 16/2, numbers no preset asks
+  want(50/7<16/2&&Math.abs(50/7-7.14)<0.005,'50/7 ≈ 7.14 < 16/2 = 8');
+  PRESET_SRC.forEach(src=>trace(parseInput(src)).states.forEach(s=>{ if(s.rule&&s.result){ const v=s.result.kind==='ask'?s.result.value:s.result.t; if(qeq(v,Q(50,7))||qeq(v,Q(8))) fails.push('prose: 50/7 or 16/2 is asked by a preset'); } }));
+  // topology facts quoted in the prose
+  const nbr=g=>DGX1_EDGES.filter(e=>e[0]===g||e[1]===g).map(e=>[e[0]===g?e[1]:e[0],e[2]]).sort((x,y)=>x[0]-y[0]).map(x=>x.join(':')).join();
+  want(nbr(0)==='1:1,2:1,3:2,4:2','GPU0 neighbours: 1,2 single, 3,4 double');
+  const dbl=DGX1_EDGES.filter(e=>e[2]===2); { const adj={}; dbl.forEach(([a,b])=>{(adj[a]=adj[a]||[]).push(b);(adj[b]=adj[b]||[]).push(a);});
+    let prev=-1,cur=0,seen=new Set([0]); for(let i=0;i<7;i++){ const nx=adj[cur].find(x=>x!==prev&&!seen.has(x)); if(nx===undefined) break; seen.add(nx); prev=cur; cur=nx; }
+    want(Object.values(adj).every(v=>v.length===2)&&seen.size===8&&adj[cur].includes(0),'double links form one 8-ring'); }
+  let crossOK=true; for(let a=0;a<8;a++) for(let b=a+1;b<8;b++){ const same=(a<4)===(b<4); if(same&&!nvlinks(a,b)) crossOK=false; if(!same&&nvlinks(a,b)&&b!==a+4) crossOK=false; }
+  want(crossOK,'quads fully connected; only i-(i+4) bridges cross');
+  // exp 1: which relay
+  { const {T,R}=steps(1), C=T.cases, ra=fill(C[0]).rate, rb=fill(C[1]).rate, R0=fill(C[0]).R;
+    want(scored(T).join()==='1,2,5,7','exp1 scores steps 1,2,5,7: '+scored(T).join());
+    want(R(1).kind==='ask'&&qeq(R(1).result.value,Q(25,3))&&R(2).rule==='2→6'&&qeq(R(2).result.t,Q(25,3)),'exp1: relay via GPU2 = 25/3, 2→6 fills first');
+    want(R0.get('l2>6').flows.length===3&&R0.get('l1>2').flows.length===3&&qeq(R0.get('l1>2').cap,Q(50)),'exp1: 2→6 and 1→2 each carry 3 flows');
+    want(isAuto(R,3)&&qeq(R(3).result.t,Q(16))&&setKey(R(3).result.more[0].sat)==='l1>2'&&qeq(R(3).result.more[0].t,Q(125,6))&&qeq(ra[1],Q(125,6))&&qeq(ra[2],Q(125,6)),'exp1 step 3: PCIe at 16, then 1→2 at 20.83 (its direct flows)');
+    want(R(5).kind==='ask'&&qeq(R(5).result.value,Q(25))&&qeq(qdiv(Q(25),Q(25,3)),Q(3)),'exp1: relay via GPU5 = 25, 3 times');
+    want(R(7).rule==='1→2 与 2→6 与 5→6 同时'&&qeq(R(7).result.t,Q(25))&&isAuto(R,6),'exp1 step 7: 1→2, 2→6, 5→6 together at 25');
+    const Rb=fill(C[1]).R; want(qeq(Rb.get('l1>5').flows.reduce((x,f)=>qadd(x,rb[f]),Q(0)),Q(25))&&qeq(Rb.get('l1>5').cap,Q(50)),'exp1: 1→5 carries 25 of 50'); }
+  // exp 2: incast into GPU7
+  const E2=parseInput(PRESET_SRC[2]); const r2=fill(E2[0]).rate, r2b=fill(E2[1]).rate;
+  want(r2.map(fmt).join()==='25,25,12.5,25,25,12.5,25','exp2 dgx1 incast rates '+r2.map(fmt).join());
+  want(qeq(r2.reduce(qadd,Q(0)),Q(150))&&qeq(r2b.reduce(qadd,Q(0)),Q(150)),'exp2 totals 150');
+  { const R2=fill(E2[0]).R; want(['l3>7','l4>7','l5>7','l6>7'].every(k=>{ const e=R2.get(k); return qeq(e.flows.reduce((x,f)=>qadd(x,r2[f]),Q(0)),e.cap); }),'exp2 all GPU7 ingress links saturated'); }
+  want(r2b.every(v=>qeq(v,Q(150,7))),'exp2 dgx2 150/7 each');
+  { const {T,R}=steps(2); want(scored(T).join()==='2,5','exp2 scores steps 2,5: '+scored(T).join());
+    want(isAuto(R,1)&&qeq(R(1).result.value,Q(25,2))&&R(2).rule==='5→7'&&qeq(R(2).result.t,Q(25,2)),'exp2: ★ 1→5→7 = 12.5 (auto), 5→7 fills first');
+    want(isAuto(R,3)&&R(3).result.sat.length===4&&qeq(R(3).result.t,Q(25)),'exp2 step 3: 4 links at 25');
+    want(R(5).rule==='21.43 GB/s'&&qeq(R(5).result.value,Q(150,7)),'exp2 step 5: dgx2 150/7'); }
+  // exp 3: all-to-all
+  const E3=parseInput(PRESET_SRC[3]); const r3=fill(E3[0]).rate, r3b=fill(E3[1]).rate;
+  const mn=qmin(r3), mx=r3.reduce((m,x)=>qcmp(x,m)>0?x:m);
+  const relay=E3[0].flows.filter(f=>f.path.length===3);
+  want(E3[0].flows.length===56&&relay.length===24,'exp3 56 flows, 24 relayed');
+  want(qeq(mn,Q(25,4))&&qeq(mx,Q(175,4)),'exp3 dgx1 min 6.25 max 43.75: '+fmt(mn)+' '+fmt(mx));
+  const slow=E3[0].flows.filter(f=>qeq(r3[f.id],Q(25,4)));
+  want(slow.length===16&&slow.every(f=>['l2>6','l3>7','l6>2','l7>3'].includes(f.res[0])),'exp3 the 16 slowest flows all start on 2→6/3→7/6→2/7→3');
+  want(E3[1].topo==='h100'&&r3b.every(v=>qeq(v,Q(450,7))),'exp3 h100 uniform 450/7');
+  const r3v=fill(parseInput('dgx2: a2a')[0]).rate; want(r3v.every(v=>qeq(v,Q(150,7))),'V100 NVSwitch all-to-all 150/7');
+  const out=g=>E3[0].flows.filter(f=>f.path[0]===g).reduce((s,f)=>qadd(s,r3[f.id]),Q(0));
+  want(qeq(out(0),Q(225,2))&&qeq(out(2),Q(525,4)),'exp3 GPU0 sends 112.5, GPU2 131.25: '+fmt(out(0))+' '+fmt(out(2)));
+  { const {T,R}=steps(3); want(scored(T).join()==='1,8','exp3 scores steps 1,8: '+scored(T).join());
+    want(qeq(R(1).result.value,Q(25,4))&&qeq(R(8).result.value,Q(450,7)),'exp3 step 1 = 6.25, step 8 = 64.29');
+    want(isAuto(R,9)&&R(9).result.sat.length===16,'exp3 step 9: 16 ports saturate together'); }
+  want(Math.abs(qnum(Q(150,7))/6.25-3.43)<0.01,'exp3 ratio 3.4');
+  want(Math.abs(150/(8*16*128/130/8)-9.52)<0.01&&Math.abs(450/63-7.14)<0.01&&Math.abs(1800/128-14.06)<0.01&&Math.abs(72*1.8-129.6)<1e-9,'exp4 ratios 9.5 / 7.1 / 14.1, NVL72 129.6');
+  want(Math.abs(8*16*128/130/8-15.75)<0.01&&Math.abs(32*16*128/130/8-63)<0.1,'PCIe Gen3 15.75 / Gen5 63');
+  want(2*(8-1)/8===1.75&&(8+1)/8===1.125,'SHARP 1.75 vs 1.125');
+  want(DGX1_EDGES.length===16&&[0,1,2,3,4,5,6,7].every(g=>DGX1_EDGES.filter(e=>e[0]===g||e[1]===g).reduce((x,e)=>x+e[2],0)===6)&&DGX1_EDGES.filter(e=>e[2]===2).length===8,'DGX-1: 16 connections, 6 links per GPU, 8 doubled');
+  // intro comment: relays to GPU7 / GPU5 / GPU6
+  const solo=src=>fill(parseInput('dgx1: '+src)[0]).rate[0];
+  want(qeq(solo('0>4>7'),Q(50))&&qeq(solo('0>3>7'),Q(25))&&['0>4>5','0>1>5','0>4>6','0>2>6'].every(x=>qeq(solo(x),Q(25))),'relay alone: 0>4>7 50, 0>3>7 25, dst 5/6 25');
+  // exp 3 deep node: relay via the destination's bridge partner, cross-group capacity
+  { const fl=[]; for(let a=0;a<8;a++) for(let b=0;b<8;b++) if(a!==b) fl.push(nvlinks(a,b)?a+'>'+b:a+'>'+(b^4)+'>'+b);
+    const rp=fill(parseInput('dgx1: '+fl.join(','))[0]).rate, mnp=qmin(rp);
+    want(qeq(mnp,Q(25,4))&&rp.filter(x=>qeq(x,mnp)).length===16,'bridge-partner relay: still min 6.25, 16 slowest');
+    want(qeq(fill(parseInput('dgx1: 2>1>5')[0]).rate[0],Q(50)),'2>1>5 uses two double links');
+    const cross=[0,1,2,3].reduce((x,a)=>x+DGX1_EDGES.filter(e=>e[0]===a&&e[1]===a+4).reduce((y,e)=>y+e[2],0),0)*NVL2;
+    want(cross===150&&E3[0].flows.filter(f=>f.path[0]<4&&f.path[f.path.length-1]>=4).length===16,'cross-group 150 per direction, 16 flows per direction');
+    const dblB=x=>x===0||x===1||x===4||x===5, fm=[]; for(let a=0;a<8;a++) for(let b=0;b<8;b++) if(a!==b) fm.push(nvlinks(a,b)?a+'>'+b:(dblB(a)||!dblB(b)?[a,a^4,b]:[a,b^4,b]).join('>'));
+    want(fm.includes('2>0>4'),'load-aware example 2>4 via GPU0');
+    const cm=parseInput('dgx1: '+fm.join(','))[0], rm=fill(cm).rate, mnm=qmin(rm), sl=cm.flows.filter(f=>qeq(rm[f.id],mnm));
+    want(qeq(mnm,Q(50,6))&&['l0>4','l4>0','l1>5','l5>1'].every(k=>{ const e=fill(cm).R.get(k); return e.flows.length===6&&e.flows.filter(i=>cm.flows[i].path.length===2).length===1&&e.flows.every(i=>qeq(rm[i],mnm)); }),'load-aware bridges: min 50/6 on double bridges, 1 direct + 5 relays'); }
+  want(32*16*2/8===128&&Math.abs(32*16*2*128/130/8-126)<0.1&&Math.abs(1800/126-14.3)<0.05,'Gen5 raw 128, encoded 126, ratio 14.3');
+  want(Math.abs((1-1.125/1.75)-0.36)<0.01,'SHARP bytes ~36% less');
+  // exp 4: PCIe
+  { const {T,R}=steps(4), C=T.cases, E4=C.map(c=>fill(c).rate);
+    want(scored(T).join()==='1,9','exp4 scores steps 1,9: '+scored(T).join());
+    want(qeq(R(1).result.value,Q(16,3))&&qeq(E4[0][1],Q(16,3))&&qeq(E4[0][2],Q(16,3))&&qeq(E4[0][3],Q(32,3))&&setKey(R(2).result.sat)==='u0','exp4: three PCIe flows 5.33 each, PCIe↑ first; GPU1 flow 10.67');
+    want(qeq(E4[1][0],Q(50,3))&&qeq(E4[1][1],Q(16))&&isAuto(R,7)&&setKey(R(7).result.sat)==='l4>7'&&setKey(R(7).result.more[0].sat)==='l3>7'&&qeq(solo('0>4>7'),Q(50)),'exp4: relay 0→4→7 = 50/3 vs PCIe 16; step 7: 4→7 before 3→7; alone 50');
+    want(qeq(fill(parseInput(PRESET_SRC[0])[2]).rate[1],Q(25,2)),'default relay via GPU4 to GPU5 = 12.5');
+    want(qeq(R(9).result.value,Q(150))&&qeq(E4[2][3],Q(300)),'exp4 step 9: 450/3 = 150; GPU1→5 gets 300'); }
+  // baselines quoted in exp 4 (the intro code): GPU0 copying alone to each GPU
+  want(qeq(solo('0>3'),Q(50))&&qeq(solo('0>4'),Q(50))&&qeq(solo('0>1'),Q(25))&&qeq(solo('0>2'),Q(25))&&qeq(solo('0>H>5'),Q(16))&&qeq(solo('0>H>6'),Q(16)),'exp4 baselines 50 / 25 / PCIe 16');
+  want(50/16>3,'more than three times (50 vs 16)');
+  return fails;
+}
+if(typeof window==='undefined'){ const f=selfTest(); console.log(f.length?'FAIL\n'+f.join('\n'):'self-test ok'); if(f.length) process.exitCode=1; }
+</script>
+<script>
+const $=s=>document.querySelector(s);
+const TEXCOL={'#000001':'var(--blue)','#000002':'var(--yellow)','#000003':'var(--teal)','#000004':'var(--red)'};
+function renderTex(){
+  document.querySelectorAll('.tex').forEach(el=>{
+    const tex=el.dataset.src||el.textContent; el.dataset.src=tex;
+    if(window.katex){ try{ katex.render(tex,el,{output:'mathml',displayMode:el.classList.contains('display'),throwOnError:false,colorIsTextColor:true});
+      el.querySelectorAll('[mathcolor]').forEach(n=>{const c=TEXCOL[n.getAttribute('mathcolor').toLowerCase()]; if(c){n.removeAttribute('mathcolor'); n.style.color=c;}}); return; }catch(e){} }
+    el.textContent=tex;
+  });
+}
+$('#openAll').addEventListener('click',()=>document.querySelectorAll('details.more').forEach(d=>d.open=true));
+$('#closeAll').addEventListener('click',()=>document.querySelectorAll('details.more').forEach(d=>d.open=false));
+
+const PRESETS=[{name:'默认：四个情形',src:PRESET_SRC[0]},{name:'中转点选谁',src:PRESET_SRC[1]},{name:'incast',src:PRESET_SRC[2]},{name:'all-to-all',src:PRESET_SRC[3]},{name:'和 PCIe 比',src:PRESET_SRC[4]}];
+let T,k=0,flash=null;
+const answered=new Map(); // k -> {guess, ok}: the first attempt at state k only; guess null = answer already seen, not scored
+const presetBox=$('#presets'), choiceBox=$('#choices');
+PRESETS.forEach((p,j)=>{const b=document.createElement('button');b.className='chip';b.textContent=p.name;b.dataset.p=j;b.addEventListener('click',()=>load(p.src));presetBox.append(b,' ')});
+document.querySelectorAll('[data-load]').forEach(b=>b.addEventListener('click',()=>{load(PRESETS[+b.dataset.load].src);$('#lab').scrollIntoView({behavior:'smooth',block:'start'})}));
+$('#custom').addEventListener('submit',e=>{e.preventDefault();load($('#customInput').value)});
+
+function load(src){
+  let C; try{ C=parseInput(src); }catch(err){ const e=$('#err'); e.textContent=err.message; e.hidden=false; return; }
+  $('#err').hidden=true; $('#customInput').value=src; T=trace(C); k=0; answered.clear(); flash=null;
+  presetBox.querySelectorAll('.chip').forEach(b=>b.setAttribute('aria-pressed',String(PRESETS[+b.dataset.p].src===src)));
+  render();
+}
+const last=()=>T.states.length-1;
+const asks=s=>!!(s&&s.choices);
+const predicting=()=>$('#predict').checked&&k<last()&&asks(T.states[k]);
+const esc=t=>String(t).replace(/&/g,'&amp;').replace(/</g,'&lt;');
+
+// ---- topology drawing ----
+const POS_DGX1={3:[50,70],0:[150,70],4:[250,70],7:[350,70],2:[50,200],1:[150,200],5:[250,200],6:[350,200]};
+function posSw(g){ return [55+(g%4)*96, g<4?40:230]; }
+function resState(r){ if(r.sat||(r.un===0&&qeq(r.frozen,r.cap))) return 'sat'; return r.un>0?'run':'fz'; }
+function topoSVG(s,c){
+  const W=400, H=270; let g='';
+  const askF=c.flows.find(f=>f.ask);
+  const byKey={}; s.res.forEach(r=>byKey[r.k]=r);
+  // one directed use: straight (or quadratic via ctrl) path offset 5px to the right of travel, with an arrowhead at the end
+  const arrow=(x1,y1,x2,y2,cls,ctrl,trim=22)=>{
+    const dx=x2-x1, dy=y2-y1, L=Math.hypot(dx,dy), nx=-dy/L*5, ny=dx/L*5;
+    let a=[x1+nx,y1+ny], b=[x2+nx,y2+ny], d, tan;
+    if(ctrl){ const q=[ctrl[0]+nx,ctrl[1]+ny]; d=`M${a} Q${q} ${b}`; tan=[b[0]-q[0],b[1]-q[1]]; }
+    else { a=[a[0]+dx/L*trim,a[1]+dy/L*trim]; b=[b[0]-dx/L*trim,b[1]-dy/L*trim]; d=`M${a} L${b}`; tan=[dx,dy]; }
+    const tl=Math.hypot(...tan), u=[tan[0]/tl,tan[1]/tl];
+    const head=`M${b} L${b[0]-u[0]*8-u[1]*4},${b[1]-u[1]*8+u[0]*4} L${b[0]-u[0]*8+u[1]*4},${b[1]-u[1]*8-u[0]*4} Z`;
+    return `<path class="use ${cls}" d="${d}"/><path class="ah ${cls}" d="${head}"/>`; };
+  if(c.topo==='dgx1'){
+    const arcY=(a,b)=>{ const k=[a,b].sort().join(); return k==='3,7'?12:(k==='2,6'?258:0); };
+    const ends=(a,b)=>{ const [x1,y1]=POS_DGX1[a],[x2,y2]=POS_DGX1[b], cv=arcY(a,b);
+      return cv?{p:[x1,y1+(cv<y1?-16:16)],q:[x2,y2+(cv<y1?-16:16)],c:[(x1+x2)/2,cv]}:{p:[x1,y1],q:[x2,y2],c:null}; };
+    for(const [a,b,m] of DGX1_EDGES){ const e=ends(a,b);
+      g+=`<path class="edge" d="${e.c?`M${e.p} Q${e.c} ${e.q}`:`M${e.p} L${e.q}`}" stroke-width="${m*3}"/>`; }
+    const usesH=s.res.some(r=>r.k[0]==='u'||r.k[0]==='d');
+    if(usesH){ g+=`<g class="host"><rect x="172" y="122" width="56" height="26" rx="5"/><text x="200" y="139" text-anchor="middle">主机</text></g>`;
+      s.res.filter(r=>r.k[0]==='u'||r.k[0]==='d').forEach(r=>{ const gp=+r.k.slice(1), [x,y]=POS_DGX1[gp];
+        g+=`<path class="pcie" d="M${x},${y} L200,135"/>`;
+        g+=r.k[0]==='u'?arrow(x,y,200,135,resState(r)):arrow(200,135,x,y,resState(r)); }); }
+    s.res.filter(r=>r.k[0]==='l').forEach(r=>{ const [a,b]=r.k.slice(1).split('>').map(Number);
+      const e=ends(a,b); g+=arrow(e.p[0],e.p[1],e.q[0],e.q[1],resState(r),e.c); });
+    for(const gp in POS_DGX1){ const [x,y]=POS_DGX1[gp], ask=askF.path[0]===+gp||askF.path[askF.path.length-1]===+gp;
+      g+=`<g class="gpu${ask?' ask':''}"><rect x="${x-24}" y="${y-16}" width="48" height="32" rx="6"/><text x="${x}" y="${y+5}" text-anchor="middle">GPU${gp}</text></g>`; }
+  } else {
+    g+=`<g class="sw"><rect x="40" y="118" width="320" height="34" rx="6"/><text x="200" y="139" text-anchor="middle">NVSwitch 交换层（模型：无阻塞）</text></g>`;
+    for(let gp=0;gp<8;gp++){ const [x,y]=posSw(gp), ye=gp<4?118:152;
+      g+=`<path class="edge" d="M${x},${y} L${x},${ye}" stroke-width="5"/>`;
+      const o=byKey['o'+gp], i=byKey['i'+gp];
+      if(o) g+=arrow(x,y,x,ye,resState(o),null,16);
+      if(i) g+=arrow(x,ye,x,y,resState(i),null,16); }
+    for(let gp=0;gp<8;gp++){ const [x,y]=posSw(gp), ask=askF.path[0]===gp||askF.path[askF.path.length-1]===gp;
+      g+=`<g class="gpu${ask?' ask':''}"><rect x="${x-24}" y="${y-16}" width="48" height="32" rx="6"/><text x="${x}" y="${y+5}" text-anchor="middle">GPU${gp}</text></g>`; }
+  }
+  return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(TOPO[c.topo].name)} 拓扑">${g}</svg>`;
+}
+function resHTML(s,pred,noCount){
+  const maxC=Math.max(...s.res.map(r=>qnum(r.cap)));
+  // while predicting only the frozen (teal) part is drawn: the rising part would point at the fullest link
+  return s.res.map(r=>{ const C=qnum(r.cap), fz=qnum(r.frozen), ru=pred?0:qnum(r.rising), st=resState(r);
+    const w=100*C/maxC;
+    return `<div class="rrow${st==='sat'?' sat':''}"><span class="nm">${esc(r.label)}</span>`+
+      `<div class="bar" style="width:${w}%"><i class="bf" style="left:0;width:${100*fz/C}%"></i><i class="br" style="left:${100*fz/C}%;width:${100*ru/C}%"></i></div>`+
+      `<span class="meta">C ${fmt(r.cap)} · 已定 ${fmt(r.frozen)}${noCount?'':` · 还在涨 ${r.un} 条`}</span></div>`; }).join('');
+}
+function flowsHTML(s,c,prevRate,pred){
+  return c.flows.map(f=>{ const x=s.rate[f.id], fz=x!==null, isNew=fz&&prevRate&&prevRate[f.id]===null;
+    const fin=f.ask&&!fz&&!pred&&s.kind!=='ask'&&s.askFinal?` <span class="rt fz">→ ${fmt(s.askFinal)}</span>`:'';
+    const rt=fz?`<span class="rt fz">${fmt(x)}</span>`:`<span><span class="rt run">↑ ${fmt(s.level)}</span>${fin}</span>`;
+    return `<li class="${f.ask?'ask':''}${isNew?' new':''}"><span>${f.ask?'★':''}f${f.id}</span><span>${esc(pathLabel(f.path))}</span>${rt}</li>`; }).join('');
+}
+function render(){
+  // with 先预测 off a question is shown with its answer hints, so it counts as seen and is never scored afterwards
+  if(!$('#predict').checked&&k<last()) reveal(k);
+  const s=T.states[k], prev=k>0?T.states[k-1]:null, fb=!!flash, pred=predicting()&&!fb;
+  // the rising (yellow) bars point at the fullest link: hidden whenever state k is a question not yet answered, also under feedback
+  const hideRising=$('#predict').checked&&k<last()&&asks(s)&&!answered.has(k);
+  const c=T.cases[s.ci];
+  $('#lab').classList.toggle('predicting',pred);
+  $('#casebar').innerHTML=`<b>情形 ${s.ci+1}/${T.cases.length}</b><span>${esc(TOPO[c.topo].name)} · ${c.flows.length} 条流</span><span>水位 <span class="lvl">t = ${fmt(s.level)}</span></span>`;
+  $('#view').innerHTML=topoSVG(s,c);
+  $('#resTitle').textContent=(TOPO[c.topo].sw?'端口':'链路')+' · 蓝框 = 容量 C（每方向）· 青 = 已冻结的流 · 黄 = 还在涨的流';
+  // while a rate question is open the per-link flow count is not printed: C ÷ count on the ★ path would read off the first-round share
+  $('#res').innerHTML=resHTML(s,hideRising,hideRising&&s.kind==='ask');
+  $('#flows').innerHTML=flowsHTML(s,c,prev&&prev.ci===s.ci?prev.rate:null,pred||hideRising);
+  // choices: while predicting show state k's options; otherwise show what the previous step asked
+  const src=pred?s:(prev&&asks(prev)?prev:null), rec=pred?answered.get(k):null;
+  choiceBox.innerHTML='';
+  if(src) src.choices.forEach(ch=>{ const b=document.createElement('button'); b.type='button'; b.className='choice'; b.textContent=ch; b.tabIndex=pred?0:-1;
+    if(flash){ if(ch===flash.guess) b.classList.add(flash.ok?'good':'bad'); if(!flash.ok&&ch===flash.ans) b.classList.add('good'); }
+    else if(pred&&rec&&rec.guess!==null){ if(ch===rec.guess) b.classList.add(rec.ok?'good':'bad'); if(!rec.ok&&ch===src.rule) b.classList.add('good'); }
+    else if(!pred&&ch===src.rule) b.classList.add('fired');
+    b.addEventListener('click',()=>guess(ch)); choiceBox.append(b); });
+  const why=$('#why');
+  if(flash&&!flash.ok&&prev&&prev.why[flash.guess]){ why.innerHTML=`<b>${esc(flash.guess)}</b>：${esc(prev.why[flash.guess])}。`; why.hidden=false; } else why.hidden=true;
+  const pend=s.desc&&!s.done?`第 ${k+1} 步：${s.desc}`:'', done_=prev&&prev.desc?`第 ${k} 步：${prev.desc}`:'';
+  $('#choicesTitle').textContent=pred?'预测':(src?'刚才这一步':(!asks(s)&&s.desc&&!s.done?'自动播放':'下一步'));
+  $('#nextop').textContent=pred?pend:(fb?done_:(pend||done_));
+  $('#nextop').hidden=!$('#nextop').textContent;
+  $('#bBack').disabled=k===0; $('#bEnd').disabled=k>=last();
+  $('#bNext').disabled=k>=last()&&!fb; $('#bNext').textContent=fb?'继续 →':(pred?'跳过，直接看答案 →':'下一步 →');
+  const st=$('#status'), where=`已走 ${k}/${last()} 步`, again=flash&&flash.again?' · 这一步不再计分':'';
+  if(flash) st.innerHTML=(flash.ok?`<span class="good">✓ 正确</span>`:`<span class="bad">✗ 不对</span>，绿色的是正确答案`)+again+` · ${where}`;
+  else if(s.done) st.textContent=`结束 · 最后一个情形里 ★ 流分到 ${fmt(s.rate[c.flows.find(f=>f.ask).id])} GB/s`;
+  else if(rec) st.textContent=(rec.guess===null?'这一步的答案已经看过，不计分':'这一步已经答过，再答不计分')+` · ${where}`;
+  else st.textContent=where;
+  const r=[...answered.values()].filter(x=>x.guess!==null);
+  $('#score').textContent=r.length?`预测 ${r.filter(x=>x.ok).length}/${r.length}`:'';
+}
+// score: only the first attempt at each step counts; passing a question without answering it (next, 先预测 off, 跳到结尾) reveals it
+function reveal(j){ if(asks(T.states[j])&&!answered.has(j)) answered.set(j,{guess:null,ok:false}); }
+function guess(ch){ if(flash||!predicting()) return; const ans=T.states[k].rule, ok=ch===ans, again=answered.has(k);
+  if(!again) answered.set(k,{guess:ch,ok}); flash={guess:ch,ans,ok,again}; k++; render(); }
+function step(d){ if(flash&&d>0){ flash=null; render(); return; } flash=null; if(d>0&&k<last()) reveal(k); k=Math.max(0,Math.min(last(),k+d)); render(); }
+$('#bNext').addEventListener('click',()=>step(1));
+$('#bBack').addEventListener('click',()=>step(-1));
+$('#bReset').addEventListener('click',()=>{k=0;flash=null;answered.clear();render()});
+$('#bEnd').addEventListener('click',()=>{flash=null;for(let j=k;j<last();j++) reveal(j);k=last();render()});
+$('#predict').addEventListener('change',()=>{flash=null;render()}); // render() marks the current question as seen when prediction is off
+document.addEventListener('keydown',e=>{ if(e.target.closest('input,textarea'))return; if(e.key==='ArrowRight')step(1); if(e.key==='ArrowLeft')step(-1); });
+renderTex();
+load(PRESETS[0].src);
+</script>

@@ -1,0 +1,1002 @@
+<meta charset="utf-8">
+<title>PCIe 事务</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Noto+Sans+SC:wght@400;500;700&family=Noto+Serif+SC:wght@600;900&display=swap">
+<style>
+/* Layout: one reading column (≤720px) interleaved with wide "stage" widgets (≤1080px); sticky top bar */
+/* Semantic colors: see the pcie-tlp mapping below (blue = MRRS, yellow = MPS, teal = RCB, red = 4 KB boundary);
+   green = correct guess, red outline = wrong guess, ink = current focus */
+:root{
+  --bg:#f3f5f6; --panel:#ffffff; --stage:#e9eef1; --ink:#1a1e23; --muted:#5a6570; --line:#d3dae0;
+  --blue:#1b7aa0; --yellow:#a07400; --teal:#0d7c66; --red:#c0392b; --green:#3b8226; --brown:#985a1c;
+  --f-body:"Noto Sans SC", -apple-system, "PingFang SC", system-ui, sans-serif;
+  --f-head:"Noto Serif SC", "Songti SC", serif;
+  --f-mono:"JetBrains Mono", ui-monospace, Menlo, monospace;
+}
+@media (prefers-color-scheme: dark){ :root:not([data-theme="light"]){
+  --bg:#101317; --panel:#171b21; --stage:#0b0e11; --ink:#e7e5e0; --muted:#97a1ab; --line:#29303a;
+  --blue:#58c4dd; --yellow:#f0d25a; --teal:#5cd0b3; --red:#fc6255; --green:#83c167; --brown:#d1955b; color-scheme:dark } }
+:root[data-theme="dark"]{
+  --bg:#101317; --panel:#171b21; --stage:#0b0e11; --ink:#e7e5e0; --muted:#97a1ab; --line:#29303a;
+  --blue:#58c4dd; --yellow:#f0d25a; --teal:#5cd0b3; --red:#fc6255; --green:#83c167; --brown:#d1955b; color-scheme:dark }
+
+body{background:var(--bg);color:var(--ink);font-family:var(--f-body);font-size:16px;line-height:1.75;
+  padding-left:max(16px, env(safe-area-inset-left, 0px));padding-right:max(16px, env(safe-area-inset-right, 0px))}
+body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top, 0px);z-index:10;background:var(--bg)}
+.top{position:sticky;top:env(safe-area-inset-top, 0px);z-index:5;background:var(--bg);border-bottom:1px solid var(--line);
+  display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;justify-content:space-between;padding-block:10px;max-width:1080px;margin:0 auto}
+.crumb{font-size:13px;color:var(--muted);letter-spacing:.04em}
+.crumb b{color:var(--ink);font-weight:500}
+main{max-width:1080px;margin:0 auto;padding-block:8px 80px}
+.col{max-width:720px;margin:0 auto}
+.kicker{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--blue);margin:40px 0 4px}
+h1{font-family:var(--f-head);font-weight:900;font-size:clamp(30px,5vw,44px);line-height:1.2;margin:0 0 12px;text-wrap:balance}
+h2{font-family:var(--f-head);font-weight:600;font-size:22px;margin:48px 0 8px;text-wrap:balance}
+h3{font-size:12px;font-weight:500;letter-spacing:.1em;color:var(--muted);margin:0 0 8px}
+p{margin:10px 0}
+.lede{font-size:18px;color:var(--muted)}
+code,.mono{font-family:var(--f-mono);font-size:.9em}
+.tex.display{display:block;overflow-x:auto;padding:6px 0;margin:6px 0;font-size:1.12em}
+math{font-family:"STIX Two Math","Cambria Math","Latin Modern Math",math}
+.k-blue{color:var(--blue)} .k-yellow{color:var(--yellow)} .k-teal{color:var(--teal)} .k-red{color:var(--red)}
+.takeaway{border-top:2px solid var(--ink);border-bottom:1px solid var(--line);padding:10px 0;margin:24px 0;font-weight:500}
+pre.code{font-family:var(--f-mono);font-size:13px;line-height:1.6;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 12px;overflow-x:auto}
+ul.plain{padding-left:1.2em;margin:8px 0} ul.plain li{margin:4px 0}
+.loadrow{margin:12px 0 4px}
+
+/* content tree: expandable nodes sit right under the paragraph they deepen; nesting draws the tree */
+details.more{margin:10px 0;border-left:1px solid var(--line);padding-left:14px}
+details.more>summary{cursor:pointer;list-style:none;color:var(--blue);font-weight:500;font-size:15px;padding:2px 0;display:flex;gap:8px;align-items:baseline}
+details.more>summary::-webkit-details-marker{display:none}
+details.more>summary::before{content:"+";font-family:var(--f-mono);color:var(--muted);width:1ch;flex:none}
+details.more[open]>summary::before{content:"−"}
+details.more>summary:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+details.more>.body{padding:2px 0 6px}
+details.more>.body>p:first-child{margin-top:4px}
+details.more details.more>summary{font-size:14.5px}
+.treebtns{display:flex;gap:6px}
+
+/* stage widget (stepper) */
+.stage{background:var(--stage);border:1px solid var(--line);border-radius:14px;padding:18px;margin:24px 0;position:relative}
+.stage-head{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:14px}
+.chip{font:inherit;font-size:13px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:4px 10px;cursor:pointer}
+.chip[aria-pressed="true"]{border-color:var(--blue);color:var(--blue)}
+.chip:focus-visible,.btn:focus-visible,.choice:focus-visible,input:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+#custom{display:flex;gap:6px;flex:1 1 260px;min-width:0}
+#custom input{flex:1;min-width:0;font-family:var(--f-mono);font-size:13px;padding:4px 8px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--ink)}
+.err{color:var(--red);font-size:13px;margin:0 0 10px}
+.pane{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px;min-width:0}
+.lab{display:grid;grid-template-columns:minmax(0,1fr) 260px;gap:14px;align-items:start}
+@media (max-width:760px){.lab{grid-template-columns:minmax(0,1fr)}}
+.choices{display:grid;gap:6px}
+.choice{font:inherit;text-align:left;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:6px 10px;cursor:default}
+.predicting .choice{cursor:pointer}
+.predicting .choice:hover{border-color:var(--yellow)}
+.choice.fired{border-color:var(--ink);box-shadow:0 0 0 1px var(--ink)}
+.choice.good{border-color:var(--green);box-shadow:0 0 0 2px var(--green)}
+.choice.bad{border-color:var(--red);box-shadow:0 0 0 2px var(--red)}
+.controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:16px}
+.btn{font:inherit;font-size:14px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:5px 12px;cursor:pointer}
+.btn.primary{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.btn:disabled{opacity:.4;cursor:default}
+.toggle{display:flex;gap:6px;align-items:center;font-size:14px;margin-left:4px}
+.status{flex:1 1 220px;font-size:14px;color:var(--muted);min-width:0}
+.status .good{color:var(--green)} .status .bad{color:var(--red)}
+.score{font-family:var(--f-mono);font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
+.prereq{font-size:13px;color:var(--muted);margin:-2px 0 0}
+.prereq:empty{display:none}
+.prereq a,.dag a{color:var(--blue)}
+.dag{margin-top:56px;border-top:1px solid var(--line);padding-top:14px;display:grid;gap:6px;font-size:13px;color:var(--muted)}
+.dag .row{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline}
+.dag .lbl{min-width:3.5em}
+.dag .none{opacity:.7}
+@media (prefers-reduced-motion: reduce){*{animation:none!important;transition:none!important}}
+/* ---- pcie-tlp: address strip, link lanes, op list ----
+   lesson colors (same in formulas, SVG and prose):
+   blue  #000001 = MRRS (read-request limit)      yellow #000002 = MPS (payload limit of MemWr and CplD)
+   teal  #000003 = RCB (completion cut boundary)   red    #000004 = 4 KB address boundary
+   muted = per-TLP overhead (header + framing); ink = current focus */
+.ops{display:flex;flex-wrap:wrap;gap:4px;margin:0 0 12px}
+.op{font-family:var(--f-mono);font-size:12px;line-height:1.4;padding:2px 6px;border:1px solid var(--line);border-radius:6px;background:var(--panel);color:var(--muted)}
+.op.past{opacity:.5}
+.op.cur{border-color:var(--ink);box-shadow:0 0 0 2px var(--ink);color:var(--ink);opacity:1}
+.syntax{font-size:12px;color:var(--muted);margin:-4px 0 10px;font-family:var(--f-mono)}
+.predicting .choice:hover{border-color:var(--ink)}
+.choice{font-size:14px;line-height:1.5;font-family:var(--f-mono)}
+.nextop{font-family:var(--f-mono);font-size:13px;margin:0 0 10px;padding:6px 8px;border:1px dashed var(--muted);border-radius:8px;overflow-wrap:anywhere}
+.strip{overflow-x:auto}
+.strip svg{width:100%;min-width:540px;display:block;height:auto}
+.strip text{font-family:var(--f-mono);fill:var(--ink)}
+.strip .ax{stroke:var(--muted);stroke-width:1.5}
+.strip .alab{font-size:11px;fill:var(--muted)}
+.strip .rowlab{font-size:11px;fill:var(--muted)}
+.strip .b4k{stroke:var(--red);stroke-width:1.5;stroke-dasharray:4 3}
+.strip .b4kl{font-size:11px;fill:var(--red)}
+.strip .rcbt{stroke:var(--teal);stroke-width:1}
+.strip .box{fill:color-mix(in oklab,var(--ink) 7%,var(--panel));stroke:var(--line);stroke-width:1}
+.strip .fresh .box{stroke:var(--ink);stroke-width:2}
+.strip .unk{fill:none;stroke:var(--muted);stroke-dasharray:3 3}
+.strip .unkt{font-size:12px;fill:var(--muted)}
+.strip .sz{font-size:11px}
+.strip .cut{stroke-width:3.5}
+.strip .c-4k{stroke:var(--red)} .strip .c-mrrs{stroke:var(--blue)} .strip .c-mps{stroke:var(--yellow)} .strip .c-rcb{stroke:var(--teal)} .strip .c-end{stroke:var(--ink)}
+.strip .cand line{stroke:var(--ink);stroke-width:1;stroke-dasharray:2 2}
+.strip .cand circle{fill:var(--panel);stroke:var(--ink);stroke-width:1.5}
+.strip .cand text{font-size:10px;fill:var(--ink)}
+.strip .cand .hit{fill:transparent;stroke:none}
+.predicting .strip .cand{cursor:pointer}
+.predicting .strip .cand:hover circle{fill:var(--ink)}
+.legend{display:flex;flex-wrap:wrap;gap:4px 12px;font-size:12px;color:var(--muted);margin-top:6px}
+.legend i{display:inline-block;width:4px;height:12px;margin-right:5px;vertical-align:-1px;border-radius:1px}
+.lg-4k{background:var(--red)} .lg-mrrs{background:var(--blue)} .lg-mps{background:var(--yellow)} .lg-rcb{background:var(--teal)} .lg-end{background:var(--ink)}
+.sub{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:14px;margin-top:14px}
+@media (max-width:760px){.sub{grid-template-columns:minmax(0,1fr)}}
+.lane{margin:0 0 10px}
+.lane .ln{font-size:12px;color:var(--muted);margin-bottom:3px}
+.lane .tl{display:flex;flex-wrap:wrap;gap:2px;min-height:18px}
+.tlp{display:flex;height:16px;border-radius:3px;overflow:hidden;border:1px solid var(--line);box-sizing:border-box;max-width:100%}
+.tlp i{display:block;height:100%}
+.tlp .oh{background:repeating-linear-gradient(135deg,var(--muted) 0 2px,transparent 2px 4px);opacity:.7}
+.tlp .pl{background:color-mix(in oklab,var(--ink) 18%,var(--panel))}
+.tlp.new{border-color:var(--ink);box-shadow:0 0 0 1px var(--ink)}
+.lane .empty{font-size:12px;color:var(--muted)}
+table.cmp{border-collapse:collapse;font-size:13px;margin:4px 0;min-width:360px;width:100%}
+table.cmp th,table.cmp td{border-bottom:1px solid var(--line);padding:3px 8px;text-align:left}
+table.cmp th{font-weight:500;color:var(--muted)}
+table.cmp td.n{font-family:var(--f-mono);font-variant-numeric:tabular-nums;text-align:right}
+table.cmp tr.curop td{font-weight:600}
+.tscroll{overflow-x:auto}
+.ctrs{font-family:var(--f-mono);font-size:12px;color:var(--muted);margin-top:4px;font-variant-numeric:tabular-nums}
+.ctrs b{color:var(--ink);font-weight:600}
+</style>
+
+<div class="top">
+  <div class="crumb">高性能网络与互联课程 · <b>PCIe 事务</b></div>
+  <div class="treebtns"><button class="chip" id="openAll">全部展开</button><button class="chip" id="closeAll">全部收起</button></div>
+</div>
+
+<main>
+<div class="col">
+  <p class="kicker">PCI Express</p>
+  <h1>一次 DMA 在 PCIe 上变成几个包</h1>
+  <p class="lede">设备说“读 1500 字节”，链路上实际走的是一串有长度上限、不能跨某些地址边界的包。写是“发出去就算完”的 posted 事务，读是要等回包的 non-posted 事务。怎么切、切成几个、每个包多花多少字节，决定了 DMA 的有效带宽。</p>
+  <p class="prereq"><!--PREREQ--><!--/PREREQ--></p>
+
+  <h2>问题：网卡要读 1500 字节</h2>
+  <p>网卡发包靠 <b>DMA</b>（Direct Memory Access，设备不经 CPU 直接读写主存）。驱动发送一个以太网帧时，只告诉网卡帧在哪里、有多长，再通过 <b>MMIO</b>（Memory-Mapped I/O，CPU 用普通的写指令写设备寄存器）通知网卡：</p>
+<pre class="code">// 示意：驱动填一个发送描述符
+tx_desc[i].addr = frame_dma;     // 帧在设备看来的地址（总线地址），低 16 位是 0x0F70（不按 4 KB 对齐）
+tx_desc[i].len  = 1500;
+writel(i + 1, nic-&gt;tx_doorbell);  // 敲门铃：一次 MMIO 写</pre>
+  <p>接下来网卡要自己把这 1500 字节从主存搬过来。它和主存之间隔着 PCIe 链路，而链路上不存在“读 1500 字节”这样一个操作，只有一个个 <b>TLP</b>（Transaction Layer Packet，事务层包）。于是有三个具体问题：</p>
+  <ul class="plain">
+    <li>这 1500 字节变成几个读请求、几个回包？</li>
+    <li>如果方向反过来，网卡把收到的 1500 字节写进主存，包的数目一样吗？</li>
+    <li>每个包都带头部和校验，链路上一共多走了多少字节？</li>
+  </ul>
+  <p>答案取决于三个由系统配置的参数。在 Linux 上，<code>lspci -vv</code> 输出的设备控制寄存器（DevCtl）那一段里会有这样一行：</p>
+<pre class="code">MaxPayload 256 bytes, MaxReadReq 512 bytes</pre>
+  <p>本课的实验台就用这组数，再加上读完成边界 RCB = 64 字节。</p>
+
+  <h2>出处：从共享总线到分包的串行链路</h2>
+  <p>PCI 是一条并行的共享总线，所有设备挂在同一组地址/数据线上轮流使用。2001 年，Intel 牵头、联合 Compaq、Dell、HP、IBM、Microsoft 组成的 Arapahoe 工作组提出了代号 3GIO 的点对点串行互连；2002 年 4 月草案移交 PCI-SIG 并更名为 PCI Express，同年 7 月发布 1.0 基础规范。它保留了 PCI 的软件模型（配置空间、内存地址空间、驱动看到的寄存器），但把总线换成了点对点链路：每条链路由若干对差分线（lane）组成，所有通信都打包成包来传。</p>
+  <p>规范把协议分成三层，每层给包加一圈东西：</p>
+  <ul class="plain">
+    <li><b>事务层</b>生成 TLP：头部写明类型、地址、长度、请求者 ID 和 Tag，后面跟数据载荷。</li>
+    <li><b>数据链路层</b>给每个 TLP 加一个序号和 32 位链路 CRC（LCRC，循环冗余校验码，用来发现传输错误），负责确认和重传。</li>
+    <li><b>物理层</b>加帧界定符，再按本代的编码把字节变成线上的符号。</li>
+  </ul>
+  <details class="more"><summary>数据链路层：ACK/NAK 与重放缓冲</summary><div class="body">
+    <p>发送方给每个 TLP 编一个 12 位序号，并把它留在<b>重放缓冲</b>（replay buffer）里。接收方检查 LCRC 和序号：正确就回一个 Ack DLLP（Data Link Layer Packet，链路层自己的小包，不经过事务层），出错就回 Nak。收到 Ack 的 TLP 才从缓冲中释放；收到 Nak 或重放计时器超时，发送方把缓冲里所有还没被确认的 TLP 按原顺序全部重发（Nak 携带的是最后一个正确收到的序号，从它的下一个开始）。</p>
+    <p>这是逐跳（每条链路）的可靠传输，与“可靠连接：PSN 与 Go-back-N 重传”里端到端的 Go-back-N 思路相同，只是作用范围是一条 PCIe 链路。所以事务层可以假定 TLP 不会在链路上丢失，posted 写也就不需要事务层的确认。</p>
+  </div></details>
+  <p>CPU 一侧连接 PCIe 的部件叫 <b>Root Complex</b>（根复合体），它是 PCIe 树的根，设备访问主存的请求都由它代表内存来作答；树里还可以有交换机（switch），下面挂着网卡、GPU、NVMe 盘这些端点设备。</p>
+  <p>“Verbs 数据通路：队列与门铃”里出现过三种跨 PCIe 的动作：CPU 敲门铃（MMIO 写）、网卡 DMA 读 WQE（Work Queue Element，放在主存里的工作描述）和数据、网卡 DMA 写 CQE（Completion Queue Entry，完成记录）。这三件事在链路上都是 TLP，本课把其中的 DMA 读和 DMA 写拆开来看。</p>
+
+  <h2>定义：三种 TLP，三个参数</h2>
+  <p>发起事务的一方叫 <b>Requester</b>，被访问的一方叫 <b>Completer</b>。设备做 DMA 用到三种 TLP，长度单位是 DW（double word，4 字节）：</p>
+  <div class="tscroll"><table class="cmp">
+    <tr><th>TLP</th><th>方向（设备发起 DMA 时）</th><th>载荷</th><th>需要回包？</th></tr>
+    <tr><td><b>MemWr</b> 内存写请求</td><td>设备 → 主存</td><td>要写的数据</td><td>不需要：<b>posted</b></td></tr>
+    <tr><td><b>MemRd</b> 内存读请求</td><td>设备 → 主存</td><td>无，只有地址和长度</td><td>需要：<b>non-posted</b></td></tr>
+    <tr><td><b>CplD</b> 带数据的完成包</td><td>主存 → 设备</td><td>读到的数据</td><td>它本身就是回包</td></tr>
+  </table></div>
+  <p>Posted 的意思是请求发出去就算完成，发送方不等任何回应；non-posted 的请求必须由 Completer 用完成包（Completion）作答，读请求的完成包带数据，叫 CplD；不带数据的完成包叫 Cpl（例如回应对 I/O 空间或配置空间（每个设备的标准寄存器区）的写，这类写是 non-posted 的；内存写是 posted 的，不需要它）。Requester 给每个未完成的读请求一个 <b>Tag</b>，CplD 带着同一个 Tag 回来，Requester 据此把数据对号入座。</p>
+  <p>posted 写不回包，正确性改由<b>排序规则</b>保证：同一路径上后发的 posted 写不能越过先发的 posted 写（“写不越过写”）。所以设备最后写的 CQE 被 CPU 看到时，前面写的数据已经在内存里。</p>
+  <p>切包由三个参数和一条地址规则决定：</p>
+  <ul class="plain">
+    <li><span class="tex">\color{#000002}{\text{MPS}}</span>（Max_Payload_Size）：一个 TLP 最多带多少字节载荷，MemWr 和 CplD 都受它限制。可取 128、256、512、1024、2048、4096 字节，由软件写进设备控制寄存器，不能超过设备在能力寄存器里声明的上限。</li>
+    <li><span class="tex">\color{#000001}{\text{MRRS}}</span>（Max_Read_Request_Size）：一个 MemRd 最多请求多少字节，取值范围同上。它只管读请求，因为 MemRd 本身不带载荷。</li>
+    <li><span class="tex">\color{#000003}{\text{RCB}}</span>（Read Completion Boundary，读完成边界）：Root Complex 作为完成方时为 64 或 128 字节，其他完成方固定为 128 字节。Completer 把一个读请求拆成多个 CplD 时，只能在 RCB 的整数倍地址处切开。</li>
+    <li><span class="tex">\color{#000004}{4\,\text{KB}}</span> 边界：任何内存请求的地址加长度都不能跨过 4096 字节对齐的边界。</li>
+  </ul>
+  <details class="more"><summary>posted 写为什么可以不要回包：排序规则</summary><div class="body">
+    <p>写不回包，Requester 就无从知道数据什么时候落进内存。正确性改由<b>排序规则</b>保证。规范的排序表里，与本课相关的三条是：</p>
+    <ul class="plain">
+      <li>posted 请求不能超越先前的 posted 请求（除非 TLP 设置了 Relaxed Ordering 属性）；</li>
+      <li>读请求不能超越先前的 posted 写；</li>
+      <li>完成包不能超越先前的 posted 写（同样有 Relaxed Ordering 的例外）。</li>
+    </ul>
+    <p>第一条正是网卡完成通知的根据。网卡先用一串 MemWr 把收到的数据写进主存，再用一个 MemWr 写 CQE。这些写沿同一路径按顺序到达，CPU 看到 CQE 时，前面的数据必然已经在内存里，中间不需要任何确认。这就是 PCI 一贯的 producer–consumer 模型。</p>
+    <p>反方向同理：设备需要确认自己的写已经生效时，可以在后面跟一个读。读不能越过前面的写，所以读的完成包回来，就说明前面的写都已经到达。</p>
+    <details class="more"><summary>为什么 posted 写必须能越过读</summary><div class="body">
+      <p>规范要求 posted 写在一定条件下能够越过排队中的 non-posted 请求和完成包。否则，一个等待完成包的读会挡住后面的写，而那个完成包的产生又可能依赖这些写被处理，形成死锁。posted 写永不被 non-posted 流量阻塞，是 PCI 系列总线避免这类死锁的基本手段。</p>
+    </div></details>
+  </div></details>
+
+  <h2>机制：四条切包规则和一份固定开销</h2>
+  <p><b>请求怎么切。</b>设备发起一次 DMA（起点 <span class="tex">a</span>，长度 <span class="tex">L</span>）时，从起点开始一刀一刀往后切。设当前切到地址 <span class="tex">p</span>（开始时 <span class="tex">p = a</span>），本课的 Requester 模型每一刀都切得尽量大，这一刀的长度记作 <span class="tex">n</span>：</p>
+  <div class="tex display">n = \min\!\Big(a + L - p,\;\; \underbrace{\color{#000001}{\text{MRRS}}}_{\text{读}} \text{ 或 } \underbrace{\color{#000002}{\text{MPS}}}_{\text{写}},\;\; \color{#000004}{4096 - (p \bmod 4096)}\Big)</div>
+  <p>第一项是剩余字节，第三项是当前地址到下一个 4 KB 边界的距离。读和写的差别只在中间那一项：读请求不带数据，所以受 <span class="tex">\color{#000001}{\text{MRRS}}</span> 限制；写请求的数据就在包里，所以受 <span class="tex">\color{#000002}{\text{MPS}}</span> 限制。</p>
+  <details class="more"><summary>“尽量大”是模型，不是规范</summary><div class="body">
+    <p>规范只规定上限和 4 KB 边界，不要求 Requester 每次都用满。实际的 DMA 引擎有的从起点贪心地切（本课的模型），有的先切到 MPS 或 MRRS 的对齐地址，有的还受自身缓冲大小或 Tag 数目限制。换一种切法，TLP 数可能多一个或少一个，但上限和 4 KB 边界这些约束对所有实现都成立。</p>
+  </div></details>
+  <details class="more"><summary>4 KB 边界从哪里来</summary><div class="body">
+    <p>规范要求请求不得使用会让内存访问跨过 4 KB 边界的地址/长度组合。常见的解释是 4 KB 正好是页大小：一个请求落在一个页里，Completer 和 IOMMU 都只需查一次地址翻译；但规范没有把理由写成要求。判断一个请求是否合规只需比较首尾字节所在的页：</p>
+    <div class="tex display">\left\lfloor \frac{p}{\color{#000004}{4096}} \right\rfloor = \left\lfloor \frac{p+n-1}{\color{#000004}{4096}} \right\rfloor</div>
+  </div></details>
+
+  <p><b>完成包怎么切。</b>Completer 收到一个 MemRd 后，可以用一个或多个 CplD 返回数据。规范的约束是：每个 CplD 不超过 <span class="tex">\color{#000002}{\text{MPS}}</span>；不同读请求的数据不能并进同一个 CplD；如果拆成多个，切口只能落在 <span class="tex">\color{#000003}{\text{RCB}}</span> 的整数倍地址上。第一个 CplD 从请求的起点开始，最后一个在请求的终点结束，中间每个的长度都是 RCB 的整数倍。</p>
+  <p>本课的 Completer 模型同样每个 CplD 都取得尽量大：从当前地址 <span class="tex">p</span> 出发，能到的最远处是 <span class="tex">p+\color{#000002}{\text{MPS}}</span>，再退回到不超过它的 RCB 对齐地址。这个 CplD 的终点记作 <span class="tex">e</span>：</p>
+  <div class="tex display">e = \begin{cases} \text{请求终点}, &amp; \text{剩余} \le \color{#000002}{\text{MPS}} \\[4pt] \left\lfloor \dfrac{p + \color{#000002}{\text{MPS}}}{\color{#000003}{\text{RCB}}} \right\rfloor \cdot \color{#000003}{\text{RCB}}, &amp; \text{否则} \end{cases}</div>
+  <p>当 <span class="tex">p</span> 本身是 RCB 对齐的，<span class="tex">p+\color{#000002}{\text{MPS}}</span> 也对齐（MPS 是 RCB 的整数倍），这一刀就是整整一个 MPS；只有起点不对齐时，第一个 CplD 才会比 MPS 短。</p>
+  <details class="more"><summary>同一个读请求，规范允许好几种回法</summary><div class="body">
+    <p>Microchip 的 PCIe 文档举过一个例子：读 0x10000 起的 192 字节，MPS 256，RCB 64。合法的回法有四种：一个 192；128 + 64；64 + 128；64 + 64 + 64。它们都只在 64 的倍数处切开，也都不超过 MPS。</p>
+    <p>“每个 CplD 尽量大”只是其中一种合法选择，实际的 Root Complex 用哪种取决于实现，有的会按更小的粒度返回。实验台固定用尽量大的策略，好让每一步有确定的答案。</p>
+    <p>另一方面，如果一个读请求根本不跨 RCB 边界，规范要求 Completer 用一个 CplD 返回全部数据，不能再拆。</p>
+  </div></details>
+
+  <p><b>每个 TLP 的固定开销。</b>载荷之外，每个 TLP 都带一个头部和一圈链路层、物理层的包装。记一个 TLP 的载荷为 <span class="tex">\ell</span> 字节，本课用的字节数模型是：</p>
+  <div class="tex display">\text{线上字节} = \ell + H + 8,\qquad H = \begin{cases} 12 &amp; \text{3DW 头：32 位地址的请求，以及所有完成包} \\ 16 &amp; \text{4DW 头：4 GB 以上地址的请求} \end{cases}</div>
+  <p>其中 8 是物理层的帧界定符加上链路层的序号和 LCRC。对 3DW 头（<span class="tex">H = 12</span>），一个载荷为 <span class="tex">\ell</span> 的包，链路效率是</p>
+  <div class="tex display">\eta = \frac{\ell}{\ell + 20},\qquad \text{例如 } \frac{\color{#000002}{256}}{\color{#000002}{256}+20} = 92.75\%,\quad \frac{\color{#000002}{512}}{\color{#000002}{512}+20} = 96.2\%</div>
+  <p>把 η 乘上链路的<b>线速</b>（链路上的比特还要经过线路编码，每若干数据位附带几个控制位；扣掉它们以后，每个方向每秒能传的字节数），就是 DMA 能看到的带宽。本课的表都按 Gen5 ×16 算：Gen5 是 PCIe 第 5 代，×16 表示这条链路由 16 条 lane 并行组成，线速约为每方向 63.0 GB/s，推导见实验四。</p>
+  <details class="more"><summary>那 8 个字节是什么</summary><div class="body">
+    <p>Gen1、Gen2：物理层的起始符 STP（1 字节）、链路层序号（2 字节）、LCRC（4 字节）、结束符 END（1 字节），共 8 字节。</p>
+    <p>Gen3 到 Gen5：没有单独的 END 符号，帧起始改成一个 4 字节的 STP token，里面装着 TLP 长度、对长度字段的小 CRC 和 12 位序号，再加 4 字节 LCRC，仍然是 8 字节。</p>
+    <p>Gen1/2 的算法与常见的工程笔记一致：头部 12 字节，链路层 2 字节序号加 4 字节 LCRC，共 18 字节，再加起始和结束两个帧符号即 20。Gen3 以后的拆法是按规范的帧格式整理的。两者都来自厂商资料和工程笔记的二手整理，不是规范原文。</p>
+    <p>这个模型没有计入的东西：可选的端到端 ECRC（再加 4 字节）、链路上来回的 Ack 和流控 DLLP、物理层定期插入的 SKP 有序集。所以实际可达带宽还要比模型给出的再低一点。Gen6 的 FLIT 模式完全改变了封装方式，不适用这个公式（见实验四）。</p>
+  </div></details>
+
+  <h2>实验台</h2>
+  <p>默认脚本取 MPS 256、MRRS 512、RCB 64，让同一个设备依次做四件事：从 0x0F70 读 1500 字节（开头那个网卡发包的场景），把 1500 字节写回同一地址，从 0x2070 读 600 字节，再从 0x1FF0 写 32 字节。读分两个阶段：设备先发出 MemRd，Completer 再用 CplD 送回数据；写只有一个阶段，就是 MemWr 本身。设备→主存的方向叫<b>上行</b>，主存→设备的方向叫<b>下行</b>。两种切法都按上面“尽量大”的模型来定。</p>
+</div>
+
+<section class="stage" id="lab" aria-label="PCIe TLP 切分实验台">
+  <div class="stage-head">
+    <div role="group" aria-label="预设" id="presets"></div>
+    <form id="custom"><input id="customInput" aria-label="自定义脚本：MPS/MRRS/RCB: 操作列表" placeholder="256/512/64: R 0x0F70 1500, W 0x1FF0 32" spellcheck="false"><button class="chip" type="submit">载入</button></form>
+  </div>
+  <p class="syntax">脚本 = MPS/MRRS/RCB: 操作, 操作 · R 读 / W 写 · 地址（0x 十六进制）· 长度（字节，4 的倍数）</p>
+  <p class="err" id="err" hidden></p>
+  <div class="ops" id="ops" aria-label="DMA 请求列表"></div>
+  <div class="lab">
+    <div class="pane"><h3>地址条 · 当前请求的地址范围 · 虚线 = 4 KB 边界 · 短刻度 = RCB · 每个包右缘的颜色 = 切断它的规则</h3>
+      <div class="strip" id="view"></div>
+      <div class="legend"><span><i class="lg-4k"></i>4 KB 边界</span><span><i class="lg-mrrs"></i>MRRS</span><span><i class="lg-mps"></i>MPS</span><span><i class="lg-rcb"></i>RCB 对齐</span><span><i class="lg-end"></i>请求结束</span><span>○ 候选切口</span></div>
+    </div>
+    <div class="pane"><h3 id="choicesTitle">下一步</h3><p class="nextop" id="nextop"></p><div class="choices" id="choices"></div></div>
+  </div>
+  <div class="sub">
+    <div class="pane"><h3>链路上的 TLP · 宽度正比于字节数 · 斜纹 = 头部与帧开销（MemRd 只有开销，不带数据）</h3><div id="lanes"></div></div>
+    <div class="pane"><h3>已完成的请求 · 开销模型：每个 TLP 头 12/16 B + 8 B</h3><div id="tbl"></div></div>
+  </div>
+  <div class="controls">
+    <button class="btn" id="bReset" title="重置">⟲</button>
+    <button class="btn" id="bBack" title="上一步 (←)">← 上一步</button>
+    <button class="btn primary" id="bNext" title="下一步 (→)">下一步 →</button>
+    <button class="btn" id="bEnd">跳到结尾</button>
+    <label class="toggle"><input type="checkbox" id="predict" checked> 先预测</label>
+    <span class="status" id="status" aria-live="polite"></span>
+    <span class="score" id="score"></span>
+  </div>
+</section>
+
+<div class="col">
+  <h2>默认脚本走一遍</h2>
+  <p>第 1 步问读 0x0F70 起的 1500 字节会发出几个 MemRd。终点是 <span class="tex">\text{0x0F70} + 1500 = \text{0x154C}</span>。起点离 4 KB 边界 0x1000 只剩 144 字节，第一刀被 <span class="tex">\color{#000004}{4\,\text{KB}}</span> 边界切断，落在 0x1000；之后从 0x1000 开始，按 <span class="tex">\color{#000001}{\text{MRRS}=512}</span> 切两刀，剩下 332 字节（第 2 步自动演示这串切分）：</p>
+  <div class="tex display">1500 = \color{#000004}{144} + \color{#000001}{512} + \color{#000001}{512} + 332 \;\Rightarrow\; 4 \text{ 个 MemRd}</div>
+  <p>只看长度会算出 <span class="tex">\lceil 1500/512 \rceil = 3</span> 个（512、512、476），但第一个请求 0x0F70–0x1170 跨过了 0x1000，不合规。</p>
+  <p>第 3 步，Completer 逐个回应这 4 个读请求。144 字节不超过 MPS，一个 CplD；两个 512 字节的请求各回两个 256；332 字节回 256 + 76。一共 7 个 CplD（第 4 步）：</p>
+  <div class="tex display">\underbrace{144}_{\text{MemRd 1}} \;\big|\; \underbrace{\color{#000002}{256} + \color{#000002}{256}}_{\text{MemRd 2}} \;\big|\; \underbrace{\color{#000002}{256} + \color{#000002}{256}}_{\text{MemRd 3}} \;\big|\; \underbrace{\color{#000002}{256} + 76}_{\text{MemRd 4}}</div>
+  <p>两个常见的错误：每个 MemRd 回一个 CplD，得 4 个，但 512 超过了 MPS；或者把 1500 字节当成一整块，算出 <span class="tex">\lceil 1500/256 \rceil = 6</span> 个，但不同读请求的数据不能并进同一个 CplD。</p>
+  <p>第 5 步，把同样的 1500 字节写回 0x0F70：几个 MemWr，有没有回包？写请求按 <span class="tex">\color{#000002}{\text{MPS}}</span> 切而不是按 MRRS 切，同样被 0x1000 截出一个 144：<span class="tex">\color{#000004}{144} + \color{#000002}{256}\times 5 + 76</span>，7 个 MemWr；写是 posted 的，没有任何回包（第 6 步）。</p>
+  <p>写的线上字节：7 个 TLP，每个开销 20 字节，</p>
+  <div class="tex display">\eta_{\text{写}} = \frac{1500}{1500 + 7 \times 20} = \frac{1500}{1640} = 91.5\%</div>
+  <p>读的两个方向各走多少字节，留到实验二去算。</p>
+  <p>第 7 步自动演示读 0x2070 起的 600 字节：没有 4 KB 边界，按 MRRS 切成 512 + 88，2 个 MemRd。</p>
+  <p>第 8、9 步是 RCB 起作用的地方：第 8 步问一共几个 CplD，第 9 步问第一个 CplD 的终点。第一个读请求从 0x2070 开始，这不是 64 的倍数。如果从起点直接切 256，切口落在 0x2170，不是 RCB 对齐地址，不合规。Completer 只能退回到 0x2140：</p>
+  <div class="tex display">e = \left\lfloor \frac{\text{0x2070} + \color{#000002}{256}}{\color{#000003}{64}} \right\rfloor \cdot \color{#000003}{64} = \text{0x2140},\qquad \text{第一个 CplD} = \text{0x2140} - \text{0x2070} = \color{#000003}{208}</div>
+  <p>此后起点对齐，0x2140–0x2240 正好 256，剩下 48；第二个请求的 88 字节一个 CplD 就够。一共 4 个：208、256、48、88（第 10 步）。按“从起点每 256 切一刀”只得到 3 个（256、256、88）；把两个读请求的数据并进同一个 CplD 也是 3 个（208、256、136）。两种都不合规。</p>
+  <p>第 9 步的候选全是 RCB 对齐地址，差别只在离起点多远：0x2180 离起点 272 字节，超过了 MPS；0x2100 合规，但没有切到最大。</p>
+  <p>第 11 步，写 0x1FF0 起的 32 字节。这么小的写也要两个 MemWr，每个 16 字节，因为它跨过了 0x2000；用的是第 1 步同一条 4 KB 规则，所以这一步自动演示。</p>
+
+  <h2>实验一：MPS 决定写带宽</h2>
+  <p>从 4 KB 对齐的地址写 4 KB，MPS 取 128。按上面的字节模型，这次写的链路效率 η 是多少？</p>
+  <div class="loadrow"><button class="chip" data-load="1">在实验台载入：MPS 128 写 4 KB</button></div>
+  <p>TLP 数是 <span class="tex">4096/\color{#000002}{\text{MPS}} = 32</span>，每个多 20 字节开销，<span class="tex">\eta = 4096/(4096 + 32\times 20) = 86.5\%</span>。两个常见的错误：把头部按 4DW 的 16 字节算，得 84.2%；漏掉 8 字节的帧和 LCRC，只算 12 字节的头，得 91.4%。把 MPS 换成 256 和 512：</p>
+  <div class="tscroll"><table class="cmp">
+    <tr><th>MPS</th><th>MemWr 个数</th><th>线上字节</th><th>η</th><th>Gen5 ×16 可达（GB/s）</th></tr>
+    <tr><td class="n">128</td><td class="n">32</td><td class="n">4736</td><td class="n">86.5%</td><td class="n">54.5</td></tr>
+    <tr><td class="n">256</td><td class="n">16</td><td class="n">4416</td><td class="n">92.75%</td><td class="n">58.4</td></tr>
+    <tr><td class="n">512</td><td class="n">8</td><td class="n">4256</td><td class="n">96.2%</td><td class="n">60.6</td></tr>
+  </table></div>
+  <p>最后一列是 Gen5 ×16 每方向约 63.0 GB/s 的线速乘以 η。从 128 提到 256，有效带宽多了约 4 GB/s；再到 512，只多约 2 GB/s。开销是每个包固定 20 字节，η 随 MPS 按 <span class="tex">\ell/(\ell+20)</span> 增长，收益递减。</p>
+  <p>MPS 不能随意开大：接收方必须能收下这么大的包，所以它通常按路径上各设备所支持值的最小者来配置，路径上一个只支持 128 的设备就会把这条路径限制在 128。</p>
+
+  <h2>实验二：读比写贵在哪里</h2>
+  <p>先写 3 KB 再读同样的 3 KB（MPS 256、MRRS 512）。读完以后，下行方向一共走了多少线上字节？再设一个 MemRd 从发出到它的 CplD 全部回来要 1 µs：要让 Gen5 ×16 的下行链路被 CplD 占满，需要几个读请求同时在途？</p>
+  <div class="loadrow"><button class="chip" data-load="2">在实验台载入：先写后读 3 KB</button></div>
+  <p>写是 12 个 MemWr，共 3312 字节，单向流动。读是 6 个 MemRd（上行 120 字节）加 12 个 CplD（下行 3312 字节）：数据方向的字节数和写完全一样。把 MemRd 的 120 字节也算进来会得到 3432，但它们走的是上行。</p>
+  <p>差别在时间。写发出去就结束，设备可以一个接一个地发，只受接收方缓冲空间（PCIe 的“信用”）限制。</p>
+  <details class="more"><summary>PCIe 自己的信用流控</summary><div class="body">
+    <p>TLP 只有在接收方确定放得下时才发出。接收方为三类事务各维护一对缓冲：posted（P）、non-posted（NP）、完成包（Cpl），每类又分头部和数据，一共六种信用：</p>
+    <div class="tscroll"><table class="cmp">
+      <tr><th>信用</th><th>单位</th><th>谁消耗</th></tr>
+      <tr><td>PH / PD</td><td>1 个头 / 16 字节</td><td>MemWr：1 个 PH，再加每 16 字节载荷 1 个 PD</td></tr>
+      <tr><td>NPH / NPD</td><td>1 个头 / 16 字节</td><td>MemRd：1 个 NPH（不带数据，不消耗 NPD）</td></tr>
+      <tr><td>CplH / CplD</td><td>1 个头 / 16 字节</td><td>CplD：1 个 CplH，再加每 16 字节 1 个 CplD 信用</td></tr>
+    </table></div>
+    <p>发送方信用不够就必须等；接收方腾出缓冲后用 UpdateFC DLLP 把信用还回去。三类分开记账，posted 写才能在 non-posted 请求被堵住时继续前进，这正是“posted 写必须能越过读”那条排序规则需要的。思路与 InfiniBand 链路层的信用流控相同，见“InfiniBand 链路层：基于信用的流控”。</p>
+  </div></details>
+  <p>读必须等：一个 MemRd 从发出到它的 CplD 回来，要经过链路、交换机、Root Complex 和内存控制器，往返一趟。设备要把链路填满，就必须同时挂着足够多未完成的读请求。按 Little 定律：</p>
+  <div class="tex display">\text{在途字节} = \text{带宽} \times \text{往返时间}</div>
+  <p>假设往返 1 µs（这里只是一个示意的量级），要让下行链路以 63 GB/s 满载，链路上需要约 63 KB 的 CplD 同时在途。每个 512 字节的 MemRd 换回 2 个 CplD，共 <span class="tex">2 \times 276 = 552</span> 线上字节，所以约需 <span class="tex">63\,015 / 552 \approx 114</span> 个 MemRd 同时在途。忘掉 TLP 开销会算成 123；把一个 CplD 当成一个请求，会算成 228。每个在途请求占一个 Tag，所以 Tag 的位数直接限制读带宽：每个 Requester 用 8 位 Tag 时最多 256 个在途读请求（早期默认只用 5 位，即 32 个），PCIe 4.0（Gen4）又加入了 10 位 Tag。写没有这个问题，posted 写不占 Tag。</p>
+  <p>这也是许多跨 PCIe 的通信设计偏好“推”而不是“拉”的原因：能让数据源一侧用 posted 写推过去，就不让目的一侧发 non-posted 读去拉。</p>
+  <h2>实验三：起点不对齐会怎样</h2>
+  <p>MPS 256、MRRS 512、RCB 64，四个请求：<code>W 0x10E00 1024</code>、<code>W 0x10F80 1024</code>、<code>R 0x20000 512</code>、<code>R 0x20060 512</code>。每个请求各切成几个包？</p>
+  <div class="loadrow"><button class="chip" data-load="3">在实验台载入：对齐与非对齐</button></div>
+  <ul class="plain">
+    <li><code>W 0x10E00 1024</code>：起点按 256 对齐，切口 0x10F00、0x11000、0x11100 里正好有一个落在 4 KB 边界上，所以还是 4 个 MemWr，每个 256。第一个 MemWr 在 0x10F00 结束：先到的是 MPS，不是边界。以为跨过 4 KB 边界总要多一个包，会得到 5 个。</li>
+    <li><code>W 0x10F80 1024</code>：起点离 0x11000 只有 128 字节，被 <span class="tex">\color{#000004}{4\,\text{KB}}</span> 边界切出一个 128，后面 3 个 256，最后剩 128，共 5 个；忽略边界会得到 4 个。</li>
+    <li><code>R 0x20000 512</code>：一个 MemRd，Completer 回 256 + 256。</li>
+    <li><code>R 0x20060 512</code>：还是一个 MemRd，但起点不按 64 对齐，第一个 CplD 只能到 0x20140，CplD 变成 <span class="tex">\color{#000003}{224} + \color{#000002}{256} + 32</span>，3 个。</li>
+  </ul>
+  <p>写多出的包来自 4 KB 边界，读多出的包来自 RCB。两种情况多出的都只是一个包、20 字节，对大块传输影响很小；但对 64 到 256 字节的小消息，多一个包意味着开销翻倍。所以 DMA 缓冲常按缓存行或页对齐。</p>
+
+  <h2>实验四：线速是怎么来的</h2>
+  <p>每条 lane 每秒传送多少个比特（编码之后、线上的比特）用 GT/s（gigatransfers per second）表示，×N 表示 N 条 lane 并行。从线上比特到数据字节，要扣掉线路编码的开销：Gen1、Gen2 用 8b/10b（每 10 位传 8 位数据），Gen3 到 Gen5 用 128b/130b（每 130 位传 128 位数据）。Gen5 ×16 单方向：</p>
+  <div class="tex display">32\ \text{GT/s} \times 16 \times \frac{128}{130} \div 8 \approx 63.0\ \text{GB/s}</div>
+  <div class="tscroll"><table class="cmp">
+    <tr><th>代</th><th>每 lane 速率</th><th>编码</th><th>×16 单方向</th></tr>
+    <tr><td>Gen1</td><td class="n">2.5 GT/s</td><td>8b/10b</td><td class="n">4.0 GB/s</td></tr>
+    <tr><td>Gen2</td><td class="n">5 GT/s</td><td>8b/10b</td><td class="n">8.0 GB/s</td></tr>
+    <tr><td>Gen3</td><td class="n">8 GT/s</td><td>128b/130b</td><td class="n">15.75 GB/s</td></tr>
+    <tr><td>Gen4</td><td class="n">16 GT/s</td><td>128b/130b</td><td class="n">31.5 GB/s</td></tr>
+    <tr><td>Gen5</td><td class="n">32 GT/s</td><td>128b/130b</td><td class="n">63.0 GB/s</td></tr>
+  </table></div>
+  <p>这是编码之后的字节速率，TLP 开销还没扣。把同一次写（MPS 256 写 4 KB）放到 Gen4 ×16 上，DMA 能看到的带宽是多少？</p>
+  <div class="loadrow"><button class="chip" data-load="4">在实验台载入：Gen4 ×16 写 4 KB</button></div>
+  <p>线速 31.5 GB/s 乘上 <span class="tex">\eta = 92.75\%</span>，约 29.2 GB/s。只拿线速当答案（31.5）是忘了 TLP 开销；把头部按 16 字节算得 28.8，漏掉 8 字节帧开销得 30.1；58.4 是 Gen5 ×16 的结果，与实验一的表一致。</p>
+  <p>MPS 开到 4096 能把 η 推到 <span class="tex">4096/4116 = 99.5\%</span>。预设里第一个写从 0x10000 写 4096 字节，第二个从 0x10800 开始写 12288 字节：MPS 4096 时第二个写是几个包？</p>
+  <div class="loadrow"><button class="chip" data-load="5">在实验台载入：MPS 4096</button></div>
+  <p>4 KB 边界仍然在：第一个写正好占满一页，一个包；第二个写被 0x11000、0x12000、0x13000 截成 2048 + 4096 + 4096 + 2048 四个包。只按 MPS 切会得到 3 个。</p>
+  <details class="more"><summary>Gen6：PAM4 与 256 字节的 FLIT</summary><div class="body">
+    <p>Gen6 把每 lane 提到 64 GT/s。它没有把符号率再翻倍，而是把信号从两电平改成四电平（PAM4），每个符号携带 2 位，符号率仍是 32 G 每秒。PAM4 的误码率高得多，必须加前向纠错（FEC），而 FEC 要求固定长度的块，于是 Gen6 引入 FLIT 模式：链路上传的不再是变长的 TLP，而是 256 字节的定长 FLIT：</p>
+    <div class="tex display">256 = \underbrace{236}_{\text{TLP 字节}} + \underbrace{6}_{\text{DLP}} + \underbrace{8}_{\text{CRC}} + \underbrace{6}_{\text{FEC}}</div>
+    <p>TLP 被装进 FLIT 的 236 字节里，按 FLIT 而不是按 TLP 做 CRC、确认和重传，每个 TLP 原来那 8 字节的帧和 LCRC 不再需要。×16 单方向原始速率是 <span class="tex">64 \times 16 / 8 = 128\ \text{GB/s}</span>，其中至多 <span class="tex">236/256 \approx 92.2\%</span> 留给 TLP 字节；TLP 头部再从这里面扣。本课的 <span class="tex">\ell+H+8</span> 模型只适用于 Gen1 到 Gen5。</p>
+  </div></details>
+
+  <h2>小结</h2>
+  <p class="takeaway">一次 DMA 按四条规则切成 TLP：请求不跨 <span class="tex">\color{#000004}{4\,\text{KB}}</span>，读请求不超过 <span class="tex">\color{#000001}{\text{MRRS}}</span>，带数据的包（MemWr、CplD）不超过 <span class="tex">\color{#000002}{\text{MPS}}</span>，CplD 只在 <span class="tex">\color{#000003}{\text{RCB}}</span> 对齐处切开；每个包再付约 20 字节的固定开销。</p>
+  <ul class="plain">
+    <li>写是 posted 的：发出即完成，正确性靠“写不越过写”的排序规则。</li>
+    <li>读是 non-posted 的：多一组请求包，更重要的是要等往返，带宽取决于能挂多少个在途请求。</li>
+    <li>有效带宽 = 线速 × <span class="tex">\ell/(\ell+20)</span>，线速 = 每 lane 速率 × lane 数 × 编码效率 ÷ 8；MPS 从 128 到 512，Gen5 ×16 的写带宽从约 54.5 到 60.6 GB/s。</li>
+  </ul>
+
+  <h2>接下来</h2>
+  <p>切成几个包之外，还有一个问题：包往哪里走。每个 TLP 头部都带着地址，交换机按地址窗口决定往哪个端口转发。如果目的地址落在 GPU 的 BAR（Base Address Register，设备映射到总线地址空间的那段窗口）里，网卡的 MemWr 就能直接写进显存，不必经过主存，这是“GPUDirect RDMA：让网卡直接 DMA 到显存”。</p>
+  <p>PCIe ×16 的几十 GB/s 对 GPU 之间的通信不够。“NVLink 与 NVSwitch：拓扑决定带宽”看 GPU 之间专用链路的带宽怎样随拓扑变化，并拿本课算出的 PCIe 带宽做对照。</p>
+  <p>在 PCIe 上，设备对主存的每次访问都是一个显式的读或写 TLP，设备不能持有一份与 CPU 缓存保持一致的主存副本；想反复使用同一块数据，只能每次重新读。“CXL：在 PCIe 物理层上加缓存一致性”在同样的物理层上加了一套一致性协议，让设备可以像 CPU 一样缓存主存。</p>
+
+  <!-- generated by courses/build_nav.py from the course manifest; do not hand-edit -->
+  <nav class="dag" aria-label="课程图"><!--DAGNAV--><div class="row"><span class="lbl">前置</span><span class="none">无，可以直接开始</span></div><div class="row"><span class="lbl">后续</span><a href="https://claude.ai/artifact/1q3Nr7MD2PkqA7fZ6MUcXG">GPUDirect RDMA：让网卡直接 DMA 到显存</a> <a href="https://claude.ai/artifact/C5iXbigPMRYPZEk8G8JkYR">NVLink 与 NVSwitch：拓扑决定带宽</a> <a href="https://claude.ai/artifact/2h6GVz6sLRUb7umfAmCskn">CXL：在 PCIe 物理层上加缓存一致性</a></div><div class="row"><span class="lbl">课程图</span><a href="https://claude.ai/artifact/189ok5G174EYoZ7TNtBHQY">高性能网络与互联课程</a></div><!--/DAGNAV--></nav>
+</div>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
+<script id="logic">
+// ---- pure logic: no DOM. Model: a device's DMA requests are cut into TLPs (MemRd / MemWr), reads are answered by CplD. ----
+// Rules modelled: request pieces <= MRRS (read) or MPS (write), never cross a 4 KB boundary, cut as large as possible (requester model);
+// CplD <= MPS, internal cuts only at RCB-aligned addresses, never merged across MemRd, as large as possible (completer model).
+// Wire bytes per TLP (Gen1-5 model): payload + header (12 B = 3DW, 16 B = 4DW for addresses >= 4 GB; completions 3DW) + 8 B framing/seq/LCRC.
+const K4=4096, FRAME=8, GEN5X16=32*16*128/130/8; // GB/s per direction
+const hex=a=>'0x'+a.toString(16).toUpperCase().padStart(4,'0');
+function parseNum(t,what){
+  if(/^0x[0-9a-f]+$/i.test(t)) return parseInt(t,16);
+  if(/^\d+$/.test(t)) return +t;
+  throw new Error(`${what} “${t}” 不是数：十六进制写成 0x1F00，十进制直接写 1500`);
+}
+function parseInput(src){
+  const m=/^\s*(\d+)\s*\/\s*(\d+)\s*\/\s*(\d+)\s*[:：]\s*(.+)$/.exec(src);
+  if(!m) throw new Error('格式是“MPS/MRRS/RCB: 操作, 操作”，例如 256/512/64: R 0x0F70 1500, W 0x0F70 1500');
+  const mps=+m[1], mrrs=+m[2], rcb=+m[3], P2=[128,256,512,1024,2048,4096];
+  if(!P2.includes(mps)) throw new Error(`MPS 只能取 128、256、512、1024、2048、4096 之一，现在是 ${mps}`);
+  if(!P2.includes(mrrs)) throw new Error(`MRRS 只能取 128、256、512、1024、2048、4096 之一，现在是 ${mrrs}`);
+  if(rcb!==64&&rcb!==128) throw new Error(`RCB 只能是 64 或 128，现在是 ${rcb}`);
+  const parts=m[4].split(/[,，;；]/).map(s=>s.trim()).filter(Boolean);
+  if(!parts.length) throw new Error('至少要有一个操作，例如 R 0x0F70 1500');
+  if(parts.length>8) throw new Error(`最多 8 个操作，现在有 ${parts.length} 个`);
+  const ops=parts.map((p,i)=>{
+    const t=p.split(/\s+/);
+    if(t.length!==3||!/^[RWrw]$/.test(t[0])) throw new Error(`第 ${i+1} 个操作 “${p}” 看不懂：写成 R 地址 长度 或 W 地址 长度，例如 W 0x1FF0 32`);
+    const addr=parseNum(t[1],'地址'), len=parseNum(t[2],'长度');
+    if(addr%4||len%4) throw new Error(`第 ${i+1} 个操作：地址和长度都要是 4 的倍数（本模型以 DW = 4 字节为单位），现在是 ${t[1]}、${t[2]}`);
+    if(len<32||len>16384) throw new Error(`第 ${i+1} 个操作：长度要在 32 到 16384 字节之间，现在是 ${len}`);
+    if(addr+len>2**48) throw new Error(`第 ${i+1} 个操作：地址加长度超过了 2^48，模型只接受 48 位地址`);
+    return {t:t[0].toUpperCase(),addr,len};
+  });
+  return {mps,mrrs,rcb,ops};
+}
+// requester cut: as large as possible, <= lim, optionally never crossing 4 KB
+function cutReq(a,len,lim,no4k){
+  const out=[]; let p=a; const end=a+len;
+  while(p<end){
+    const rem=end-p, d4=K4-(p%K4); let n=Math.min(rem,lim), why=n===rem?'end':'lim';
+    if(no4k&&d4<n){ n=d4; why='4k'; }
+    if(no4k&&d4===n&&why==='lim') why='4k';
+    out.push({a:p,n,why}); p+=n;
+  }
+  return out;
+}
+// completer cut for ONE MemRd: <= mps, cuts only at rcb-aligned addresses (rcb=0: cut anywhere)
+function cutCpl(a,len,mps,rcb){
+  const out=[]; let p=a; const end=a+len;
+  while(p<end){
+    if(end-p<=mps){ out.push({a:p,n:end-p,why:'end'}); break; }
+    const e=rcb?Math.floor((p+mps)/rcb)*rcb:p+mps;
+    out.push({a:p,n:e-p,why:(e===p+mps)?'mps':'rcb'}); p=e;
+  }
+  return out;
+}
+const sizes=ps=>ps.map(x=>x.n);
+function fmt(ns){ // collapse runs of >= 3 equal sizes: 144 · 256×5 · 76
+  const out=[]; let i=0;
+  while(i<ns.length){ let j=i; while(j+1<ns.length&&ns[j+1]===ns[i]) j++;
+    const c=j-i+1; if(c>=3) out.push(`${ns[i]}×${c}`); else for(let q=0;q<c;q++) out.push(String(ns[i])); i=j+1; }
+  return out.join(' · ');
+}
+const hdr=(type,a)=>type==='CplD'?12:(a>=2**32?16:12);
+const wire=t=>t.n+hdr(t.type,t.a)+FRAME;
+function order(labels,seed){ // seeded Fisher-Yates; the hash also mixes in the labels, so the answer's position is not predictable
+  let h=seed*2654435761>>>0; for(const c of labels.join('|')) h=Math.imul(h^c.charCodeAt(0),16777619)>>>0;
+  const rnd=()=>{ h=Math.imul(h^(h>>>15),2246822507)>>>0; h=Math.imul(h^(h>>>13),3266489909)>>>0; h^=h>>>16; return (h>>>0)/4294967296; };
+  const a=labels.slice(); for(let i=a.length-1;i>0;i--){ const j=Math.floor(rnd()*(i+1)); [a[i],a[j]]=[a[j],a[i]]; } return a; }
+// independent legality check of a CplD size list against the MemRds (used to keep legal alternatives out of the distractors)
+function cplLegal(ns,rds,mps,rcb){
+  const cuts=new Set(); let p=rds[0].a; const end=rds.at(-1).a+rds.at(-1).n;
+  if(ns.some(n=>n<=0||n>mps)) return false;
+  for(const n of ns){ p+=n; cuts.add(p); } if(p!==end) return false;
+  for(const r of rds){ const e=r.a+r.n; if(e<end&&!cuts.has(e)) return false; }
+  const bounds=new Set(rds.map(r=>r.a+r.n));
+  for(const c of cuts) if(c<end&&!bounds.has(c)&&c%rcb) return false;
+  return true;
+}
+const mix=(...xs)=>xs.reduce((h,x)=>Math.imul(h^((x%4294967291)>>>0),2654435761)>>>0,2166136261);
+const u01=(seed,salt=0)=>{ let h=(Math.imul(seed|0,2654435761)^Math.imul(salt+1,40503))>>>0;
+  h=Math.imul(h^(h>>>15),2246822507)>>>0; h=Math.imul(h^(h>>>13),3266489909)>>>0; h^=h>>>16; return (h>>>0)/4294967296; };
+// rank-uniform distractors. pool = [[tag,label,value]]; key = the tag of the misconception the question exists for (always shown).
+// The answer's rank b (= how many shown values lie below it) is drawn uniformly from the ranks the key allows; if one side has
+// too few candidates, one option fewer is shown and the answer keeps its relative position (an extreme answer stays extreme),
+// so "pick the largest / smallest / a middle value" all stay near chance. Never fewer than four options: with three, the
+// answer would nearly always be an extreme. null = not enough candidates (the step is auto-played)
+function ranked(v,pool,seed,want=3,key=null){
+  const k=key&&pool.find(x=>x[0]===key)||null, rest=pool.filter(x=>x!==k);
+  // within one side, named misconceptions come first (in a seeded order), fillers (tag onePiece*) last
+  const side=xs=>{ const nm=xs.filter(x=>!/^onePiece/.test(x[0])), fl=xs.filter(x=>/^onePiece/.test(x[0])), o=order(nm.map(x=>x[1]),seed+13);
+    return [...o.map(l=>nm.find(x=>x[1]===l)),...fl]; };
+  const hi=side(rest.filter(x=>x[2]>v)), lo=side(rest.filter(x=>x[2]<v)), kh=k&&k[2]>v?1:0, kl=k&&k[2]<v?1:0;
+  const feas=(m,b)=>b>=kl&&m-b>=kh&&b-kl<=lo.length&&m-b-kh<=hi.length;
+  const take=(m,b)=>[...(k?[k]:[]),...hi.slice(0,m-b-kh),...lo.slice(0,b-kl)];
+  const b0=kl, b1=want-kh, b=b0+Math.floor(u01(seed,7)*(b1-b0+1));
+  if(feas(want,b)) return take(want,b);
+  const f=b1>b0?(b-b0)/(b1-b0):0.5;
+  for(let m=want-1;m>=3;m--){ const c0=kl, c1=m-kh, tg=c0+f*(c1-c0), cs=[];
+    for(let x=c0;x<=c1;x++) if(feas(m,x)) cs.push(x);
+    if(cs.length){ cs.sort((x,y)=>Math.abs(x-tg)-Math.abs(y-tg)); return take(m,cs[0]); } }
+  return null;
+}
+// aggregate question "how many TLPs": distractors are the counts produced by named wrong cuts, de-duplicated by count.
+// fewer than two distinct wrong counts -> null (the step is auto-played instead of padded with answer +/- 1)
+function countChoices(n,what,mis,seed,key=null){
+  const seen=new Set([n]), pool=[];
+  for(const [t,c] of mis) if(c>=1&&!seen.has(c)){ seen.add(c); pool.push([t,`${c} 个 ${what}`,c]); }
+  if(pool.length<2) return null;
+  // fillers, used only when a side has no named wrong cut left: a named wrong count off by one ("错的切法再多算/少算一个包"),
+  // then the answer off by one or two. Fillers next to wrong counts keep "pick the value with a neighbour" from finding the
+  // answer next to its key distractor
+  const named=pool.slice();
+  for(const [,,c0] of named) for(const c of [c0+1,c0-1]) if(c>=1&&!seen.has(c)&&Math.abs(c-n)>2){ seen.add(c); pool.push(['onePieceOff',`${c} 个 ${what}`,c]); }
+  for(const c of [n+1,n-1,n+2,n-2]) if(c>=1&&!seen.has(c)){ seen.add(c); pool.push([c>n?'onePieceMore':'onePieceLess',`${c} 个 ${what}`,c]); }
+  // with a key the answer can never take the key's side, so five options keep four equally likely ranks
+  const kk=pool.some(x=>x[0]===key)?key:null, ok=`${n} 个 ${what}`, sel=ranked(n,pool,seed,kk?4:3,kk), tags={};
+  if(!sel) return null;
+  sel.forEach(([t,l])=>tags[l]=t);
+  return {rule:ok,choices:order([ok,...sel.map(x=>x[1])],seed+3),tags};
+}
+const cplCut=(ps,f)=>[].concat(...ps.map(f));
+function trace(inp,opt={}){
+  const {mps,mrrs,rcb,ops}=inp, states=[]; let tlps=[], done=[], j=0;
+  const askPosted=opt.askPosted!==false, calcOnly=opt.mode==='calc', salt=opt.salt||0; // salt: a preset's choice of shuffle
+  // the posted axis is asked once, on the first write with at least two pieces (a one-piece write would always make the
+  // right count the smaller one of the grid)
+  const gridOp=askPosted?ops.findIndex(op=>op.t==='W'&&cutReq(op.addr,op.len,mps,true).length>=2):-1;
+  const asked=new Set(), sigs=new Set(); // asked: the CplD location ('rcb') and the posted axis are sampled once per script
+  const base=i=>({op:i,tlps:tlps.slice(),done:done.slice(),fresh:[]});
+  // an exact repeat of an earlier scored step (same kind, answer and question text) is dropped
+  const ask=s=>{ if(!s) return false; const g=`${s.kind}|${s.what||''}|${s.rule}|${s.desc}`; if(sigs.has(g)) return false; sigs.add(g); states.push(s); j++; return true; };
+  const auto=s=>{ states.push({...s,auto:true,choices:[s.rule],tags:{}}); j++; };
+  // a request count is informative only when the request crosses a 4 KB boundary (otherwise it is just ceil(len/limit));
+  // a count of 3 or less is never asked (auto-played): with at most two possible values below it, the answer's rank
+  // among the options would give it away
+  // The 4 KB rule is asked through the count (key: the count that ignores the boundary, or, when the boundary falls on a cut
+  // anyway, "crossing a boundary always adds a piece"); a separate "where does the first request end" question would test the
+  // same rule again, and its answer (a 4 KB boundary, or the earliest cut) is guessable from the shape of the choice set
+  const crosses=op=>Math.floor(op.addr/K4)!==Math.floor((op.addr+op.len-1)/K4);
+  const reqKey=(op,n,mis)=>{ const c=mis.find(x=>x[0]==='no4k')[1]; if(c!==n) return 'no4k'; mis.unshift(['extraAt4k',n+1]); return 'extraAt4k'; };
+  // CplD location: the learner picks the end of the first CplD among four consecutive RCB-aligned ticks of the strip.
+  // Every candidate is equally "round", so alignment alone does not find the answer; the window is placed by the seed so
+  // the answer takes each of the four ranks equally often (asked only where all four placements exist).
+  const cplLoc=(i,c0,r0,end,rng)=>{
+    const p=c0.a, e=c0.a+c0.n, hiEnd=Math.min(end,p+2*mps), ticks=[];
+    for(let t=Math.ceil((p+1)/rcb)*rcb;t<=hiEnd;t+=rcb) ticks.push(t);
+    const a=ticks.indexOf(e), W=4;
+    if(a<W-1||ticks.length-a<W) return null;
+    const s=a-Math.floor(u01(mix(e,j,p,mps,rcb,salt),3)*W), win=ticks.slice(s,s+W), r0e=r0.a+r0.n;
+    const tag=t=>t<e?(t===ticks[0]?'firstRcb':'shortCut'):(t===e+rcb?'rcbUp':(t>r0e?'acrossReq':'overMps'));
+    const tags={}, locs={}; win.forEach(t=>{ locs[hex(t)]=t; if(t!==e) tags[hex(t)]=tag(t); });
+    return {...base(i),kind:'loc',what:'CplD',desc:`${rng}：完成方回给第一个 MemRd 的第一个 CplD 在哪个地址结束？`,
+      rule:hex(e),choices:order(win.map(hex),mix(j,e,23,salt)),tags,locs,result:{kind:'loc',row:1,what:'CplD',piece:c0}};
+  };
+  ops.forEach((op,i)=>{
+    const sd=mix(j,op.addr,op.len,i,salt), end=op.addr+op.len, rng=`${op.t} ${hex(op.addr)} + ${op.len} B（到 ${hex(end)}）`;
+    if(op.t==='W'){
+      const ps=cutReq(op.addr,op.len,mps,true), n=ps.length;
+      const mis=[['no4k',cutReq(op.addr,op.len,mps,false).length],['mrrsForWrite',cutReq(op.addr,op.len,mrrs,true).length],
+        ['noMps',cutReq(op.addr,op.len,1e9,true).length],['single',1],['hdrInMps',cutReq(op.addr,op.len,mps-16,true).length],['rcbForWrite',cutReq(op.addr,op.len,rcb,true).length],
+        ['mpsDoubled',cutReq(op.addr,op.len,mps*2,true).length],['mpsHalved',cutReq(op.addr,op.len,mps/2,true).length]];
+      if(!calcOnly){
+        if(i===gridOp&&!asked.has('posted')){
+          // {right count, one wrong count} x {posted, non-posted}
+          const seen=new Set([n]), pool=[]; for(const [t,c] of [...mis.filter(x=>x[0]!=='single'),['onePieceMore',n+1],['onePieceLess',n-1]]) if(c>=1&&!seen.has(c)){ seen.add(c); pool.push([t,'',c]); }
+          const x=(ranked(n,pool,sd+5,1)||[['onePieceMore','',n+1]])[0];
+          const P=c=>`${c} 个 MemWr，不回完成包`, N=c=>`${c} 个 MemWr，要回完成包`;
+          const tags={[N(n)]:'nonPosted',[P(x[2])]:x[0],[N(x[2])]:x[0]+'+nonPosted'};
+          if(ask({...base(i),kind:'count',what:'MemWr',posted:true,desc:`${rng}：设备写主存，会产生几个 MemWr？有没有回包？`,rule:P(n),
+            choices:order([P(n),N(n),P(x[2]),N(x[2])],sd),tags,result:{kind:'count',row:0,n}})) asked.add('posted');
+        } else if(n>3&&crosses(op)){ const c=countChoices(n,'MemWr',mis,sd+j,reqKey(op,n,mis));
+          if(c) ask({...base(i),kind:'count',what:'MemWr',desc:`${rng}：设备写主存，会产生几个 MemWr？`,...c,result:{kind:'count',row:0,n}}); }
+      }
+      auto({...base(i),kind:'wr',desc:`${rng}：按 MPS ${mps} 和 4 KB 边界切成 MemWr`,rule:`${n} 个 MemWr：${fmt(sizes(ps))}`,result:{kind:'wr',row:0,pieces:ps}});
+      tlps=tlps.concat(ps.map(p=>({type:'MemWr',a:p.a,n:p.n,why:p.why,op:i,dir:'up'}))); done=done.concat([{op:i,t:'W',req:ps,cpl:[]}]);
+    } else {
+      const ps=cutReq(op.addr,op.len,mrrs,true), n=ps.length;
+      const mis=[['no4k',cutReq(op.addr,op.len,mrrs,false).length],['mpsForRead',cutReq(op.addr,op.len,mps,true).length],
+        ['noMrrs',cutReq(op.addr,op.len,1e9,true).length],['single',1],['rcbForRead',cutReq(op.addr,op.len,rcb,true).length],
+        ['mrrsDoubled',cutReq(op.addr,op.len,mrrs*2,true).length],['mrrsHalved',cutReq(op.addr,op.len,mrrs/2,true).length]];
+      if(!calcOnly){
+        if(n>3&&crosses(op)){ const c=countChoices(n,'MemRd',mis,sd+j,reqKey(op,n,mis));
+          if(c) ask({...base(i),kind:'count',what:'MemRd',desc:`${rng}：设备读主存，会发出几个 MemRd？`,...c,result:{kind:'count',row:0,n}}); }
+      }
+      auto({...base(i),kind:'rd',desc:`${rng}：按 MRRS ${mrrs} 和 4 KB 边界切成 MemRd`,rule:`${n} 个 MemRd：${fmt(sizes(ps))}`,result:{kind:'rd',row:0,pieces:ps}});
+      tlps=tlps.concat(ps.map(p=>({type:'MemRd',a:p.a,n:0,span:p.n,why:p.why,op:i,dir:'up'}))); const d1={op:i,t:'R',req:ps,cpl:null}; done=done.concat([d1]);
+      // completions
+      const cp=cplCut(ps,r=>cutCpl(r.a,r.n,mps,rcb)), nc=cp.length, c0=cp[0];
+      const rcbUp=r=>{ const o=[]; let p=r.a; const e=r.a+r.n; while(p<e){ const q=Math.min(e,Math.ceil((p+mps)/rcb)*rcb); o.push({n:q-p}); p=q; } return o; };
+      const v=[['noRcb',cplCut(ps,r=>cutCpl(r.a,r.n,mps,0))],['perReq',ps],['ceilWhole',cutCpl(op.addr,op.len,mps,0)],['merged',cutCpl(op.addr,op.len,mps,rcb)],
+        ['rcbUp',cplCut(ps,rcbUp)],['noMpsAfter',cplCut(ps,r=>{ const c=cutCpl(r.a,r.n,mps,rcb); return c.length>1?[c[0],{n:r.n-c[0].n}]:c; })],
+        ['rcbAsLength',cplCut(ps,r=>cutCpl(r.a,r.n,rcb,0))],['mrrsAsMps',cplCut(ps,r=>cutCpl(r.a,r.n,mrrs,rcb))],
+        ['mpsDoubled',cplCut(ps,r=>cutCpl(r.a,r.n,mps*2,rcb))],['mpsHalved',cplCut(ps,r=>cutCpl(r.a,r.n,Math.max(rcb,mps/2),rcb))],
+        ['hdrInMps',mps-12>=rcb?cplCut(ps,r=>cutCpl(r.a,r.n,mps-12,rcb)):cp]];
+      // named wrong completions: illegal ones (cplLegal rejects them), plus two legal cuts that are not as large as possible:
+      // "每个 CplD 就是一个 RCB" and "MPS 里还要放 12 字节头"; the question fixes the as-large-as-possible model
+      const mis2=v.filter(([t,x])=>['rcbAsLength','hdrInMps','mpsHalved'].includes(t)||!cplLegal(sizes(x),ps,mps,rcb)).map(([t,x])=>[t,x.length]);
+      if(!calcOnly){
+        // key: cutting every MPS from the start (ignoring RCB); when that gives the right count, one CplD per MemRd
+        const key=mis2.some(([t,c])=>t==='noRcb'&&c!==nc)?'noRcb':'perReq';
+        if(nc>3){ const c=countChoices(nc,'CplD',mis2,sd+j,key);
+          if(c) ask({...base(i),kind:'count',what:'CplD',desc:`${rng}：${n} 个 MemRd 已到达完成方（主存一侧）：它会用几个 CplD 把数据交回设备？`,...c,result:{kind:'count',row:1,n:nc}}); }
+        if(c0.why==='rcb'&&!asked.has('rcb')&&ask(cplLoc(i,c0,ps[0],end,rng))) asked.add('rcb');
+      }
+      auto({...base(i),kind:'cpl',desc:`${rng}：完成方按 MPS ${mps}、RCB ${rcb} 切成 CplD`,rule:`${nc} 个 CplD：${fmt(sizes(cp))}`,result:{kind:'cpl',row:1,pieces:cp}});
+      tlps=tlps.concat(cp.map(p=>({type:'CplD',a:p.a,n:p.n,why:p.why,op:i,dir:'down'})));
+      done=done.slice(0,-1).concat([{...d1,cpl:cp}]);
+    }
+  });
+  (opt.calc||[]).forEach(c=>ask(calcStep(c,inp,done,base(ops.length-1),mix(j,salt))));
+  states.push({tlps:tlps.slice(),done:done.slice(),op:ops.length-1,isEnd:true});
+  // mark fresh TLPs (added by the step that led to this state)
+  for(let k=1;k<states.length;k++){ const a=states[k-1].tlps.length; states[k].fresh=states[k].tlps.slice(a).map((_,q)=>a+q); }
+  return {states,inp,opt};
+}
+// line rates (GB/s per direction, after line encoding): Gen4 / Gen5 x16 with 128b/130b
+const GEN4X16=16*16*128/130/8;
+// downstream wire bytes of the CplDs answering one aligned MRRS-sized MemRd (2 x 276 = 552 B at MPS 256)
+const cplWirePerReq=inp=>cutCpl(0,inp.mrrs,inp.mps,inp.rcb).reduce((s,p)=>s+p.n+12+FRAME,0);
+// aggregate questions an experiment asks after its requests: computed from the finished trace
+function calcStep(c,inp,done,b,seed){
+  const f1=v=>(v*100).toFixed(1)+'%', mk=(desc,ans,wr,lab)=>{ const ok=lab(ans), tags={}, ch=[ok];
+    for(const [t,v] of wr){ const l=lab(v); if(!ch.includes(l)){ ch.push(l); tags[l]=t; } }
+    return {...b,kind:'calc',what:c,desc,rule:ok,choices:order(ch,seed+11),tags,result:{kind:'calc',value:ans}}; };
+  const W=done.find(d=>d.t==='W'), R=done.find(d=>d.t==='R');
+  if(c==='eta'){ const st=opStats(W), n=st.nT, L=st.L, alt=inp.mps<4096?inp.mps*2:inp.mps/2, nA=cutReq(W.req[0].a,L,alt,true).length;
+    return mk(`这 ${n} 个 MemWr 一共搬了 ${L} B 数据：这次写的链路效率 η 是多少？`,L/(L+20*n),
+      [['hdr4DW',L/(L+24*n)],['noFraming',L/(L+12*n)],['otherMps',L/(L+20*nA)]],f1); }
+  if(c==='down'){ const st=opStats(R), mr=cplCut(R.req,r=>cutCpl(r.a,r.n,inp.mrrs,inp.rcb));
+    return mk(`读完 ${st.L} B：下行（主存→设备）方向一共走了多少线上字节？`,st.data,
+      [['withReq',st.data+st.req],['mrrsAsCpl',mr.reduce((s,p)=>s+p.n+20,0)],['noOverhead',st.L]],v=>`${v} B`); }
+  if(c==='inflight'){ const B=GEN5X16*1e3; // wire bytes in flight = line rate x 1 us; one MemRd of MRRS bytes brings back its CplDs
+    return mk(`假设一个 MemRd 从发出到它的 CplD 全部回来要 1 µs：要让下行链路（Gen5 ×16，每方向约 63.0 GB/s 线速）被 CplD 占满，需要几个 ${inp.mrrs} B 的 MemRd 同时在途？`,Math.round(B/cplWirePerReq(inp)),
+      [['noOverhead',Math.round(B/inp.mrrs)],['perCpl',Math.round(B/(inp.mps+12+FRAME))],['perDma',Math.round(B/R.req.reduce((s,p)=>s+p.n,0))]],v=>`${v} 个`); }
+  if(c==='rate'){ const st=opStats(W), L=st.L, n=st.nT;
+    return mk(`换成 Gen4 ×16（每 lane 16 GT/s，128b/130b 编码）：这次写，DMA 能看到的带宽约多少？`,GEN4X16*st.eta,
+      [['noTlpOverhead',GEN4X16],['hdr4DW',GEN4X16*L/(L+24*n)],['noFraming',GEN4X16*L/(L+12*n)],['gen5',GEN5X16*st.eta]],v=>`${v.toFixed(1)} GB/s`); }
+  throw new Error('unknown calc '+c);
+}
+// ---- first-attempt-only scoring: rec maps a step index k to {guess, ok} (first guess) or {revealed:true} ----
+function recGuess(rec,k,c,s){ // returns the feedback to show; only the first guess on an unrevealed step is scored
+  if(!s||s.auto||s.isEnd) return null;
+  const r=rec.get(k);
+  if(!r){ const n={guess:c,ok:c===s.rule}; rec.set(k,n); return {guess:c,ans:s.rule,ok:n.ok}; }
+  if(r.guess!=null) return {guess:r.guess,ans:s.rule,ok:r.ok,again:true};
+  return {guess:c,ans:s.rule,ok:c===s.rule,unscored:true};
+}
+function recReveal(rec,k,s){ if(s&&!s.auto&&!s.isEnd&&!rec.has(k)) rec.set(k,{revealed:true}); }
+function scoreOf(rec){ const g=[...rec.values()].filter(r=>r.guess!=null); return {ok:g.filter(r=>r.ok).length,n:g.length}; }
+function stats(tl){ // per-direction bytes
+  const up=tl.filter(t=>t.dir==='up'), dn=tl.filter(t=>t.dir==='down');
+  const sum=xs=>xs.reduce((s,t)=>s+wire({...t,type:t.type}),0);
+  const data=tl.reduce((s,t)=>s+t.n,0);
+  return {upB:sum(up),dnB:sum(dn),data,n:tl.length};
+}
+function opStats(d){ // efficiency of one finished op in its data direction
+  if(d.t==='W'){ const w=d.req.reduce((s,p)=>s+p.n+hdr('MemWr',p.a)+FRAME,0), L=d.req.reduce((s,p)=>s+p.n,0); return {L,data:w,req:0,eta:L/w,nT:d.req.length}; }
+  const cp=d.cpl||[], w=cp.reduce((s,p)=>s+p.n+12+FRAME,0), L=cp.reduce((s,p)=>s+p.n,0), rq=d.req.reduce((s,p)=>s+hdr('MemRd',p.a)+FRAME,0);
+  return {L,data:w,req:rq,eta:w?L/w:0,nT:d.req.length+cp.length};
+}
+// ---- independent oracle: DW-by-DW scan; a piece closes when the next DW would break a rule ----
+function oracle(inp){
+  const out=[];
+  for(const op of inp.ops){
+    const lim=op.t==='W'?inp.mps:inp.mrrs, reqs=[]; let s=op.addr;
+    for(let x=op.addr;x<op.addr+op.len;x+=4){ const nx=x+4, last=nx===op.addr+op.len;
+      if(last||nx-s>=lim||nx%K4===0){ reqs.push([s,nx-s]); s=nx; } }
+    out.push({kind:op.t==='W'?'wr':'rd',sizes:reqs.map(r=>r[1]),addrs:reqs.map(r=>r[0])});
+    if(op.t==='R'){ const cs=[];
+      for(const [ra,rn] of reqs){ let ps=ra, lastAl=-1;
+        for(let x=ra;x<ra+rn;x+=4){ const nx=x+4;
+          if(nx===ra+rn){ cs.push(nx-ps); break; }
+          if(nx%inp.rcb===0) lastAl=nx;
+          if(nx-ps===inp.mps){ const c=lastAl>ps?lastAl:nx; cs.push(c-ps); ps=c; lastAl=-1;
+            for(let y=ps;y<=nx;y+=4) if(y>ps&&y%inp.rcb===0) lastAl=y; }
+        } }
+      out.push({kind:'cpl',sizes:cs}); }
+  }
+  return out;
+}
+// presets: the default walk-through and one per experiment; opt.askPosted:false = the posted axis is asked only in the default,
+// opt.mode:'calc' = every cut is auto-played and only the experiment's own questions (opt.calc) are scored
+const PRESETS=[
+  {name:'默认：读、写、非对齐',src:'256/512/64: R 0x0F70 1500, W 0x0F70 1500, R 0x2070 600, W 0x1FF0 32',opt:{salt:60}},
+  {name:'MPS 128 写 4 KB',src:'128/512/64: W 0x10000 4096',opt:{askPosted:false,calc:['eta']}},
+  {name:'先写后读 3 KB',src:'256/512/64: W 0x10000 3072, R 0x10000 3072',opt:{askPosted:false,mode:'calc',calc:['down','inflight']}},
+  {name:'对齐与非对齐',src:'256/512/64: W 0x10E00 1024, W 0x10F80 1024, R 0x20000 512, R 0x20060 512',opt:{askPosted:false}},
+  {name:'Gen4 ×16 带宽',src:'256/512/64: W 0x10000 4096',opt:{askPosted:false,mode:'calc',calc:['rate']}},
+  {name:'MPS 4096',src:'4096/4096/128: W 0x10000 4096, W 0x10800 12288',opt:{askPosted:false}}];
+const PRESET_SRC=PRESETS.map(p=>p.src);
+const isScored=s=>!s.auto&&!s.isEnd;
+// question kinds for the leak checks: CplD location, request/CplD count, posted grid, calculation
+const QKINDS={locCpl:s=>s.kind==='loc'&&s.result.row===1,count:s=>s.kind==='count'&&!s.posted,grid:s=>!!s.posted,calc:s=>s.kind==='calc'};
+// simple guessers that know nothing about PCIe; each returns the probability of hitting the answer (ties split evenly)
+const GUESSERS=(()=>{
+  const val=c=>{ if(/^0x/.test(c)) return parseInt(c,16); const m=/^([\d.]+)/.exec(c); return m?+m[1]:NaN; };
+  const toks=c=>c.split(/[ ·，：]+/).filter(Boolean);
+  const tie=(s,f)=>{ const v=s.choices.map(f), b=Math.max(...v), w=s.choices.filter((_,i)=>v[i]===b); return w.includes(s.rule)?1/w.length:0; };
+  const rank=(s,q)=>{ const srt=s.choices.slice().sort((a,b)=>val(a)-val(b)); return srt[q(srt.length)]===s.rule?1:0; };
+  return {first:s=>+(s.choices[0]===s.rule), last:s=>+(s.choices.at(-1)===s.rule),
+    longest:s=>tie(s,c=>c.length), shortest:s=>tie(s,c=>-c.length),
+    largest:s=>tie(s,val), smallest:s=>tie(s,c=>-val(c)),
+    sharedTokens:s=>tie(s,c=>{ const A=new Set(toks(c)); let v=0; for(const d of s.choices) if(d!==c) for(const x of toks(d)) if(A.has(x)) v++; return v; }),
+    majorityKind:s=>tie(s,c=>{ const k=c.replace(/^[\d.]+\s*/,''); return s.choices.filter(d=>d.replace(/^[\d.]+\s*/,'')===k).length; }),
+    lowerMiddle:s=>rank(s,n=>Math.floor((n-1)/2)), upperMiddle:s=>rank(s,n=>Math.ceil((n-1)/2)),
+    secondSmallest:s=>rank(s,()=>1), secondLargest:s=>rank(s,n=>n-2),
+    mostAligned:s=>tie(s,c=>{ if(!/^0x/.test(c)) return 0; let a=parseInt(c,16),n=0; while(a&&a%2===0){ a/=2; n++; } return n; }),
+    nearestToMean:s=>{ const v=s.choices.map(val), m=v.reduce((x,y)=>x+y,0)/v.length; return tie(s,c=>-Math.abs(val(c)-m)); },
+    nearestToGeoMean:s=>{ const v=s.choices.map(c=>Math.log(Math.max(val(c),1e-9))), m=v.reduce((x,y)=>x+y,0)/v.length; return tie(s,c=>-Math.abs(Math.log(Math.max(val(c),1e-9))-m)); },
+    hasNeighbour:s=>tie(s,c=>s.choices.filter(d=>d!==c&&Math.abs(val(d)-val(c))<=Math.max(1,0.05*Math.max(val(c),val(d)))).length)};
+})();
+function guesserStats(states){ // -> {name: {hit, chance, n}}
+  const R={};
+  for(const s of states) for(const [g,f] of Object.entries(GUESSERS)){ const r=R[g]=R[g]||{hit:0,chance:0,n:0}; r.n++; r.hit+=f(s); r.chance+=1/s.choices.length; }
+  for(const r of Object.values(R)){ r.hit/=r.n; r.chance/=r.n; }
+  return R;
+}
+const randomScripts=(N,seed0)=>{ let seed=seed0; const rnd=()=>{ seed=(seed*1103515245+12345)%2147483648; return seed/2147483648; }, P2=[128,256,512,1024,2048,4096], out=[];
+  for(let t=0;t<N;t++){ const mps=P2[Math.floor(rnd()*4)], mrrs=P2[Math.floor(rnd()*6)], rcb=rnd()<.5?64:128, n=1+Math.floor(rnd()*4), ops=[];
+    for(let q=0;q<n;q++){ const big=rnd()<.15, a=(big?2**32:0)+4*Math.floor(rnd()*6000), L=32+4*Math.floor(rnd()*(rnd()<.5?100:2000)); ops.push(`${rnd()<.5?'R':'W'} 0x${a.toString(16)} ${L}`); }
+    out.push(`${mps}/${mrrs}/${rcb}: ${ops.join(', ')}`); }
+  return out; };
+// reads that make the CplD location question likely (MPS >= 4 RCB, unaligned starts), so that question kind gets enough samples
+const randomReads=(N,seed0)=>{ let seed=seed0; const rnd=()=>{ seed=(seed*1103515245+12345)%2147483648; return seed/2147483648; }, out=[];
+  for(let t=0;t<N;t++){ const mps=[256,512,1024][Math.floor(rnd()*3)], mrrs=[512,1024,2048,4096][Math.floor(rnd()*4)], rcb=rnd()<.7?64:128, ops=[];
+    for(let q=0;q<1+Math.floor(rnd()*2);q++) ops.push(`R 0x${(4*Math.floor(rnd()*20000)).toString(16)} ${4*Math.floor(64+rnd()*1500)}`);
+    out.push(`${mps}/${mrrs}/${rcb}: ${ops.join(', ')}`); }
+  return out; };
+// near-duplicate signature of a scored step: its question with every number and address blanked, plus its answer
+const nearSig=s=>s.desc.replace(/0x[0-9A-F]+|\d+/gi,'#')+'|'+s.rule;
+function selfTest(){
+  const fails=[], want=(c,m)=>{ if(!c) fails.push(m); };
+  const check=(src,opt={})=>{ const inp=parseInput(src), T=trace(inp,opt), O=oracle(inp), all=T.states.slice(0,-1), tag=`${src} ${JSON.stringify(opt)}`;
+    const lists=all.filter(s=>['wr','rd','cpl'].includes(s.kind));
+    if(lists.length!==O.length) fails.push(`${tag}: ${lists.length} cut steps vs oracle ${O.length}`);
+    O.forEach((o,q)=>{ const s=lists[q]; if(!s) return; const r=s.result;
+      if(r.kind!==o.kind) fails.push(`${tag} cut #${q}: kind`);
+      if(sizes(r.pieces).join()!==o.sizes.join()) fails.push(`${tag} cut #${q}: sizes ${sizes(r.pieces)} vs oracle ${o.sizes}`);
+      if(!s.auto||s.choices.length!==1||s.rule!==`${o.sizes.length} 个 ${{wr:'MemWr',rd:'MemRd',cpl:'CplD'}[o.kind]}：${fmt(o.sizes)}`) fails.push(`${tag} cut #${q}: auto-played list`);
+      const lim=r.kind==='rd'?inp.mrrs:inp.mps;
+      r.pieces.forEach(p=>{ if(p.n>lim||p.n<=0) fails.push(`${tag} cut #${q}: piece size`); if(Math.floor(p.a/K4)!==Math.floor((p.a+p.n-1)/K4)) fails.push(`${tag} cut #${q}: crosses 4KB`); });
+      if(r.kind==='cpl'&&!cplLegal(o.sizes,lists[q-1].result.pieces,inp.mps,inp.rcb)) fails.push(`${tag} cut #${q}: illegal cpl`); });
+    const sig=new Set(), desc=new Set(); let grids=0;
+    all.forEach((s,k)=>{ if(!isScored(s)) return;
+      // the cut list this question is about: the next auto-played list of the same op and row
+      const row=s.result.row, nx=all.slice(k+1).find(x=>x.auto&&x.op===s.op&&x.result.row===row);
+      if(s.kind!=='calc'&&!nx){ fails.push(`${tag} #${k}: no list after the question`); return; }
+      if(!s.choices.includes(s.rule)||s.choices.length<3||new Set(s.choices).size!==s.choices.length) fails.push(`${tag} #${k}: choices ${s.choices}`);
+      if(s.choices.some(c=>c!==s.rule&&!s.tags[c])) fails.push(`${tag} #${k}: untagged distractor`);
+      if(s.kind!=='calc'&&s.tlps.length!==nx.tlps.length) fails.push(`${tag} #${k}: TLPs of the asked op already on screen`);
+      // no repeated or identically worded questions in one script
+      const g=`${s.kind}|${s.what}|${s.rule}|${s.desc}`; if(sig.has(g)) fails.push(`${tag} #${k}: repeated question ${g}`); sig.add(g);
+      if(desc.has(s.desc)) fails.push(`${tag} #${k}: two questions with the same text`); desc.add(s.desc);
+      if(s.kind==='count'){ const n=nx.result.pieces.length;
+        if(s.result.n!==n||!s.rule.startsWith(`${n} 个 ${s.what}`)) fails.push(`${tag} #${k}: count ${s.rule} vs ${n}`);
+        if(s.posted){ grids++; if(s.choices.filter(c=>c.endsWith('不回完成包')).length!==2||s.choices.filter(c=>c.endsWith('要回完成包')).length!==2||!s.rule.endsWith('不回完成包')) fails.push(`${tag} #${k}: posted grid`); }
+        else { if(n<4) fails.push(`${tag} #${k}: count question with answer ${n} < 4`);
+          if(s.what!=='CplD'){ const op=inp.ops[s.op]; if(Math.floor(op.addr/K4)===Math.floor((op.addr+op.len-1)/K4)) fails.push(`${tag} #${k}: uninformative request count (no 4 KB boundary)`); } } }
+      if(s.kind==='loc'){ const op=inp.ops[s.op], o=O.filter((_,q)=>lists[q]&&lists[q].op===s.op)[row], e=op.addr+o.sizes[0];
+        if(row!==1) fails.push(`${tag} loc #${k}: only the CplD end is asked as a location`);
+        if(s.rule!==hex(e)) fails.push(`${tag} loc #${k}: ${s.rule} vs oracle ${hex(e)}`);
+        if(s.result.piece.why!=='rcb') fails.push(`${tag} loc #${k}: not an RCB cut`);
+        // four consecutive RCB ticks of the strip: equally aligned, equally spaced
+        const xs=s.choices.map(c=>s.locs[c]).sort((x,y)=>x-y);
+        if(xs.some(x=>x%inp.rcb)||xs.some((x,q)=>q&&x-xs[q-1]!==inp.rcb)) fails.push(`${tag} loc #${k}: candidates are not consecutive RCB ticks`);
+        if(s.choices.some(c=>!(c in s.locs)||s.locs[c]<=s.result.piece.a||s.locs[c]>op.addr+op.len)) fails.push(`${tag} loc #${k}: candidate off the strip`); }
+    });
+    if(grids>1) fails.push(`${tag}: posted grid asked ${grids} times`);
+    return T; };
+  // ---- presets and random scripts ----
+  const preT=PRESETS.map(p=>check(p.src,p.opt)), preQ=preT.flatMap(T=>T.states.filter(isScored));
+  const rndQ=[...randomScripts(400,11),...randomReads(300,5)].flatMap(src=>check(src).states.filter(isScored));
+  Object.entries(QKINDS).filter(([kn])=>kn!=='calc').forEach(([kn,f])=>want(rndQ.filter(f).length>=200,`random inputs yield >= 200 ${kn} questions: ${rndQ.filter(f).length}`));
+  // answer position: every position of every choice count gets at least 70% of its fair share
+  const pos={}; [...preQ,...rndQ].forEach(s=>{ const m=s.choices.length; (pos[m]=pos[m]||Array(m).fill(0))[s.choices.indexOf(s.rule)]++; });
+  Object.entries(pos).forEach(([m,h])=>{ const tot=h.reduce((a,b)=>a+b,0); if(tot>=100) want(h.every(x=>x>=0.7*tot/m),`answer position balance for ${m} choices: ${h}`); });
+  // choice-set leaks: every guesser (position, length, shared tokens, kind, rank, alignment, mean, neighbour) stays within
+  // 8 points of chance on random inputs for every question kind, and within 15 points on the preset questions
+  Object.entries(QKINDS).filter(([kn])=>kn!=='calc').forEach(([kn,f])=>{ const st=guesserStats(rndQ.filter(f));
+    Object.entries(st).forEach(([g,r])=>want(r.hit<=r.chance+0.08,`random ${kn}: guesser ${g} ${(r.hit*100).toFixed(1)}% vs chance ${(r.chance*100).toFixed(1)}%`)); });
+  // option count must not tell the answer's rank: per kind and number of distinct values d shown, no rank of the answer among
+  // those values holds more than 1/d + 15 points of the answers
+  const val=c=>{ if(/^0x/.test(c)) return parseInt(c,16); const m=/^([\d.]+)/.exec(c); return m?+m[1]:NaN; };
+  Object.entries(QKINDS).forEach(([kn,f])=>{ const h={}; rndQ.filter(f).forEach(s=>{ const vs=[...new Set(s.choices.map(val))], m=vs.length; (h[m]=h[m]||Array(m).fill(0))[vs.filter(v=>v<val(s.rule)).length]++; });
+    Object.entries(h).forEach(([m,a])=>{ const t=a.reduce((x,y)=>x+y,0); if(t>=100) want(Math.max(...a)<=(1/m+0.15)*t,`random ${kn}, ${m} distinct values: answer rank histogram ${a}`); }); });
+  Object.entries(guesserStats(preQ)).forEach(([g,r])=>want(r.hit<=r.chance+0.15,`presets: guesser ${g} ${(r.hit*100).toFixed(1)}% vs chance ${(r.chance*100).toFixed(1)}%`));
+  // near-duplicates: within a preset no two scored steps share question template and answer; the posted grid is asked once
+  // (default only); experiments never repeat a default question; every experiment preset has questions of its own
+  preT.forEach((T,p)=>{ const q=T.states.filter(isScored), ns=q.map(nearSig); want(new Set(ns).size===ns.length,`preset ${p}: near-duplicate questions`); });
+  want(preQ.filter(s=>s.posted).length===1&&preT[0].states.some(s=>s.posted),'posted grid asked exactly once, in the default');
+  const defSig=new Set(preT[0].states.filter(isScored).map(nearSig));
+  preT.slice(1).forEach((T,p)=>{ const q=T.states.filter(isScored); want(q.length>=1,`preset ${p+1} has its own questions`); q.forEach(s=>want(!defSig.has(nearSig(s)),`preset ${p+1} repeats a default question`)); });
+  // ---- first-attempt-only scoring ----
+  { const S=preT[0].states, rec=new Map(), q=S.findIndex(isScored), w=S[q].choices.find(c=>c!==S[q].rule);
+    recGuess(rec,q,w,S[q]); recGuess(rec,q,S[q].rule,S[q]); want(scoreOf(rec).ok===0&&scoreOf(rec).n===1,'wrong, back, right stays 0/1');
+    const fb=recGuess(rec,q,S[q].rule,S[q]); want(fb.again&&fb.guess===w&&!fb.ok,'re-answering shows the first feedback');
+    const q2=S.findIndex((s,k)=>k>q&&isScored(s)); recReveal(rec,q2,S[q2]); recGuess(rec,q2,S[q2].rule,S[q2]); want(scoreOf(rec).n===1,'revealed step stays unscored');
+    const a=S.findIndex(s=>s.auto); want(recGuess(rec,a,S[a].rule,S[a])===null&&!rec.has(a),'auto-played steps are never scored');
+    const q3=S.findIndex((s,k)=>k>q2&&isScored(s)); recGuess(rec,q3,S[q3].rule,S[q3]); recGuess(rec,q3,'x',S[q3]);
+    want(scoreOf(rec).n===2&&scoreOf(rec).ok===1,'score counts first attempts only');
+    want(scoreOf(new Map()).n===0,'reset / load start from an empty record'); }
+  // ---- numbers and step indices quoted in the prose ----
+  const S=preT[0].states, st=k=>S[k-1]; // prose numbers steps from 1
+  want(S.length===12&&S.slice(0,-1).map(s=>s.kind+(s.auto?'*':'')).join()==='count,rd*,count,cpl*,count,wr*,rd*,count,loc,cpl*,wr*','default: 11 steps, auto-played 2/4/6/7/10/11');
+  want(st(1).rule==='4 个 MemRd'&&st(1).tags['3 个 MemRd']==='no4k','step 1: 4 MemRd, offers 3 (ignores 4 KB)');
+  want(sizes(st(2).result.pieces).join()==='144,512,512,332'&&st(2).result.pieces.map(p=>p.why).join()==='4k,lim,lim,end','step 2: 144 512 512 332');
+  want(sizes(cutReq(0x0F70,1500,512,false)).join()==='512,512,476'&&Math.ceil(1500/512)===3,'ignoring 4 KB: 512 512 476');
+  want(st(3).rule==='7 个 CplD'&&st(3).tags['4 个 CplD']==='perReq'&&st(3).tags['6 个 CplD']==='ceilWhole','step 3: 7 CplD, offers 4 (per request) and 6 (whole 1500)');
+  want(sizes(st(4).result.pieces).join()==='144,256,256,256,256,256,76'&&Math.ceil(1500/256)===6,'step 4: 144 256x5 76');
+  want(st(5).posted&&st(5).rule==='7 个 MemWr，不回完成包'&&st(5).choices.includes('7 个 MemWr，要回完成包'),'step 5: posted grid');
+  want(sizes(st(6).result.pieces).join()==='144,256,256,256,256,256,76','step 6: MemWr 144 256x5 76');
+  want(sizes(st(7).result.pieces).join()==='512,88','step 7: 2 MemRd 512 88');
+  want(st(8).rule==='4 个 CplD'&&st(8).tags['3 个 CplD']==='noRcb','step 8: 4 CplD, offers 3 (no RCB)');
+  want(st(9).rule==='0x2140'&&st(9).tags['0x2180']==='rcbUp'&&st(9).tags['0x2100']==='shortCut','step 9: 0x2140 vs 0x2180 (over MPS) / 0x2100 (not maximal)');
+  want(sizes(st(10).result.pieces).join()==='208,256,48,88'&&st(10).result.pieces[0].why==='rcb','step 10: 208 256 48 88');
+  want(sizes(cutCpl(0x2070,512,256,0)).join()==='256,256'&&sizes(cutCpl(0x2070,600,256,64)).join()==='208,256,136','misconceptions in the step 8 prose: 256 256 (+88), merged 208 256 136');
+  want(sizes(st(11).result.pieces).join()==='16,16','step 11: 16 16');
+  want(0x0F70+1500===0x154C&&0x0F70+512===0x1170&&0x1000-0x0F70===144&&0x2070+600===0x22C8&&0x2070+256===0x2170,'address arithmetic');
+  want(0x2140-0x2070===208&&0x2240-0x2140===256&&0x2270-0x2240===48&&0x2180-0x2070===272&&0x11000-0x10F80===128&&0x20140-0x20060===224&&0x20260-0x20240===32,'cut arithmetic');
+  const d=S.at(-1).done, e0=opStats(d[0]), e1=opStats(d[1]);
+  want(e1.data===1640&&(e1.eta*100).toFixed(1)==='91.5','write 1500: 1640 B, 91.5%');
+  want(e0.data===1640&&e0.req===80,'read 1500: 1640 B down + 80 B requests up');
+  // experiment 1
+  const T1=preT[1].states, q1=T1.filter(isScored), eta=src=>opStats(trace(parseInput(src)).states.at(-1).done[0]);
+  const a1=eta('128/512/64: W 0x10000 4096'), a2=eta('256/512/64: W 0x10000 4096'), a3=eta('512/512/64: W 0x10000 4096');
+  want(q1.length===1&&q1[0].kind==='calc'&&q1[0].rule==='86.5%'&&T1[0].auto&&T1[0].result.pieces.length===32,'exp1: 32 MemWr auto-played, eta 86.5%');
+  want(['84.2%','91.4%'].every(c=>q1[0].choices.includes(c))&&q1[0].tags['84.2%']==='hdr4DW'&&q1[0].tags['91.4%']==='noFraming','exp1 distractors 84.2 (4DW) / 91.4 (no framing)');
+  want(a1.nT===32&&a2.nT===16&&a3.nT===8&&a1.data===4736&&a2.data===4416&&a3.data===4256,'exp1 table: 32/16/8, 4736/4416/4256');
+  want(a1.eta.toFixed(3)==='0.865'&&a2.eta.toFixed(4)==='0.9275'&&a3.eta.toFixed(3)==='0.962','exp1 eta 86.5/92.75/96.2');
+  want(GEN5X16.toFixed(1)==='63.0'&&(GEN5X16*a1.eta).toFixed(1)==='54.5'&&(GEN5X16*a2.eta).toFixed(1)==='58.4'&&(GEN5X16*a3.eta).toFixed(1)==='60.6','exp1 GB/s 63.0 -> 54.5/58.4/60.6');
+  want(Math.abs(GEN5X16*(a2.eta-a1.eta)-3.96)<0.05&&Math.abs(GEN5X16*(a3.eta-a2.eta)-2.2)<0.05,'exp1 deltas ~4 and ~2 GB/s');
+  want((256/276*100).toFixed(2)==='92.75'&&(512/532*100).toFixed(1)==='96.2','formula examples');
+  // experiment 2
+  const T2=preT[2].states, q2=T2.filter(isScored), D2=T2.at(-1).done, w3=opStats(D2[0]), r3=opStats(D2[1]);
+  want(q2.length===2&&q2.every(s=>s.kind==='calc')&&q2[0].rule==='3312 B'&&q2[0].tags['3432 B']==='withReq','exp2: 3312 B (vs 3432 with requests)');
+  want(w3.nT===12&&D2[1].req.length===6&&D2[1].cpl.length===12&&w3.data===3312&&r3.data===3312&&r3.req===120&&3312+120===3432,'exp2: 12 MemWr vs 6 MemRd + 12 CplD, 3312 B, 120 B');
+  want(cplWirePerReq(parseInput(PRESETS[2].src))===552&&q2[1].rule==='114 个'&&q2[1].tags['123 个']==='noOverhead'&&q2[1].tags['228 个']==='perCpl','exp2: 114 in flight (vs 123 without overhead, 228 per CplD)');
+  want(Math.round(GEN5X16*1e3/552)===114&&Math.round(GEN5X16*1e3/512)===123&&Math.round(GEN5X16*1e3/276)===228&&Math.round(GEN5X16)===63&&Math.round(GEN5X16*1e3)===63015&&2*276===552,'Little: 63 015 B / 552 B = 114');
+  // experiment 3
+  const T3=preT[3].states, q3=T3.filter(isScored), D3=T3.at(-1).done;
+  want(q3.map(s=>s.rule).join()==='4 个 MemWr,5 个 MemWr,0x20140','exp3 questions: 4, 5, 0x20140');
+  want(q3[0].tags['5 个 MemWr']==='extraAt4k'&&q3[1].tags['4 个 MemWr']==='no4k','exp3 key distractors: 5 (a boundary always adds one), 4 (ignores 4 KB)');
+  want(sizes(D3[0].req).join()==='256,256,256,256'&&sizes(D3[1].req).join()==='128,256,256,256,128','exp3 writes 4 vs 5');
+  want(sizes(D3[2].cpl).join()==='256,256'&&sizes(D3[3].cpl).join()==='224,256,32'&&D3[2].req.length===1&&D3[3].req.length===1,'exp3 CplD 2 vs 3');
+  want(0x10E00+1024===0x11200&&0x10E00+256*2===0x11000,'exp3 aligned write crosses 0x11000 at a cut');
+  want(D3[0].req.map(p=>hex(p.a+p.n)).slice(0,3).join()==='0x10F00,0x11000,0x11100','exp3 aligned write: cuts at 0x10F00, 0x11000, 0x11100');
+  // experiment 4
+  const q4=preT[4].states.filter(isScored), g4=opStats(preT[4].states.at(-1).done[0]);
+  want(q4.length===1&&q4[0].rule==='29.2 GB/s'&&['28.8 GB/s','30.1 GB/s','31.5 GB/s','58.4 GB/s'].every(c=>q4[0].choices.includes(c)),'exp4 rate: 29.2 vs 28.8 / 30.1 / 31.5 / 58.4');
+  want((GEN4X16*g4.eta).toFixed(1)==='29.2'&&GEN4X16.toFixed(1)==='31.5'&&(GEN4X16*4096/4480).toFixed(1)==='28.8'&&(GEN4X16*4096/4288).toFixed(1)==='30.1','exp4: 31.5 x 0.9275 = 29.2; 4DW 28.8, no framing 30.1');
+  const T5=preT[5].states, q5=T5.filter(isScored), D5=T5.at(-1).done;
+  want(q5.map(s=>s.rule).join()==='4 个 MemWr'&&q5[0].tags['3 个 MemWr']==='no4k'&&T5[0].auto,'exp4 MPS 4096: first write auto (1 piece), second asks 4 (offers 3)');
+  want(sizes(D5[0].req).join()==='4096'&&sizes(D5[1].req).join()==='2048,4096,4096,2048'&&0x10800+12288===0x13800&&(4096/4116*100).toFixed(1)==='99.5'&&opStats(D5[0]).data===4116&&D5[1].req.map(p=>hex(p.a+p.n)).join()==='0x11000,0x12000,0x13000,0x13800'&&sizes(cutReq(0x10800,12288,4096,false)).length===3,'exp4 4096 vs 2048+4096+4096+2048 cut at 0x11000/0x12000/0x13000, 3 if 4 KB ignored, 99.5%');
+  want((2.5*16*0.8/8).toFixed(1)==='4.0'&&(5*16*0.8/8).toFixed(1)==='8.0'&&(8*16*128/130/8).toFixed(2)==='15.75'&&(16*16*128/130/8).toFixed(1)==='31.5','gen table');
+  want((64*16/8)===128&&(236/256*100).toFixed(1)==='92.2','gen6 128 GB/s, 236/256');
+  return fails;
+}
+if(typeof window==='undefined'){ const f=selfTest(); console.log(f.length?'FAIL\n'+f.join('\n'):'self-test ok'); if(f.length) process.exitCode=1; }
+</script>
+<script>
+const $=s=>document.querySelector(s);
+const TEXCOL={'#000001':'var(--blue)','#000002':'var(--yellow)','#000003':'var(--teal)','#000004':'var(--red)'};
+function renderTex(){
+  document.querySelectorAll('.tex').forEach(el=>{
+    const tex=el.dataset.src||el.textContent; el.dataset.src=tex;
+    if(window.katex){ try{ katex.render(tex,el,{output:'mathml',displayMode:el.classList.contains('display'),throwOnError:false,colorIsTextColor:true});
+      el.querySelectorAll('[mathcolor]').forEach(n=>{const c=TEXCOL[n.getAttribute('mathcolor').toLowerCase()]; if(c){n.removeAttribute('mathcolor'); n.style.color=c;}}); return; }catch(e){} }
+    el.textContent=tex;
+  });
+}
+$('#openAll').addEventListener('click',()=>document.querySelectorAll('details.more').forEach(d=>d.open=true));
+$('#closeAll').addEventListener('click',()=>document.querySelectorAll('details.more').forEach(d=>d.open=false));
+
+// rec: first-attempt-only score record per step (see recGuess / recReveal in the logic script)
+// hold: an auto-played step was just played; its result stays on screen until the next "下一步"
+let T,INP,k=0,rec=new Map(),flash=null,hold=false,SC=0.5;
+const presetBox=$('#presets'), choiceBox=$('#choices');
+PRESETS.forEach((p,j)=>{const b=document.createElement('button');b.className='chip';b.textContent=p.name;b.dataset.p=j;b.addEventListener('click',()=>load(p.src,p.opt,j));presetBox.append(b,' ')});
+document.querySelectorAll('[data-load]').forEach(b=>b.addEventListener('click',()=>{{const p=PRESETS[+b.dataset.load]; load(p.src,p.opt,+b.dataset.load);}$('#lab').scrollIntoView({behavior:'smooth',block:'start'})}));
+$('#custom').addEventListener('submit',e=>{e.preventDefault();load($('#customInput').value,{},-1)});
+
+function load(src,opt={},pi=-1){
+  let inp; try{ inp=parseInput(src); }catch(err){ const e=$('#err'); e.textContent=err.message; e.hidden=false; return; }
+  $('#err').hidden=true; $('#customInput').value=src; INP=inp; T=trace(inp,opt); k=0; rec=new Map(); flash=null; hold=false;
+  const mx=Math.max(...T.states.at(-1).tlps.map(t=>wire(t)));
+  SC=Math.min(0.5,300/mx);
+  presetBox.querySelectorAll('.chip').forEach(b=>b.setAttribute('aria-pressed',String(+b.dataset.p===pi)));
+  render();
+}
+const last=()=>T.states.length-1;
+const predicting=()=>$('#predict').checked&&k<last()&&!T.states[k].auto&&!hold;
+const esc=t=>String(t).replace(/&/g,'&amp;').replace(/</g,'&lt;');
+function cutClass(type,why){ if(why==='4k') return 'c-4k'; if(why==='end') return 'c-end'; if(why==='rcb') return 'c-rcb'; if(why==='mps') return 'c-mps'; return type==='MemRd'?'c-mrrs':'c-mps'; }
+// partial = a location question's revealed first piece {row,piece}; cands = candidate cut addresses while predicting one
+function stripSVG(o,d,freshRow,partial,cands){
+  const op=INP.ops[o], lo=op.addr, hi=op.addr+op.len, W=640, P=14, x=a=>P+(a-lo)/(hi-lo)*(W-2*P), isR=op.t==='R';
+  const rows=isR?[['MemRd',d&&d.req,'rd'],['CplD',d&&d.cpl,'cpl']]:[['MemWr',d&&d.req,'wr']];
+  const H=40+rows.length*40+26; let g='';
+  // 4 KB boundaries inside the range
+  for(let b=Math.floor(lo/K4)*K4+K4;b<hi;b+=K4) g+=`<line class="b4k" x1="${x(b)}" y1="14" x2="${x(b)}" y2="${H-18}"/><text class="b4kl" x="${x(b)}" y="${H-4}" text-anchor="middle">${hex(b)}</text>`;
+  g+=`<line class="ax" x1="${x(lo)}" y1="26" x2="${x(hi)}" y2="26"/>`;
+  if(isR&&(hi-lo)/INP.rcb<=200) for(let b=Math.ceil(lo/INP.rcb)*INP.rcb;b<=hi;b+=INP.rcb) g+=`<line class="rcbt" x1="${x(b)}" y1="20" x2="${x(b)}" y2="32"/>`;
+  g+=`<text class="alab" x="${x(lo)}" y="12" text-anchor="start">${hex(lo)}</text><text class="alab" x="${x(hi)}" y="12" text-anchor="end">${hex(hi)}</text>`;
+  rows.forEach(([lab,ps,cls],r)=>{ const y=42+r*40;
+    g+=`<text class="rowlab" x="${P}" y="${y-2}">${lab}</text>`;
+    if(!ps){
+      const pc=partial&&partial.row===r?partial.piece:null, u0=pc?pc.a+pc.n:lo;
+      if(pc){ const x1=x(pc.a), x2=x(u0);
+        g+=`<g class="${freshRow===r?'fresh':''}"><rect class="box" x="${x1}" y="${y+2}" width="${Math.max(1,x2-x1)}" height="24" rx="2"/>`+(x2-x1>=24?`<text class="sz" x="${(x1+x2)/2}" y="${y+18}" text-anchor="middle">${pc.n}</text>`:'')+
+          `<line class="cut ${cutClass(lab,pc.why)}" x1="${x2-1.5}" y1="${y+2}" x2="${x2-1.5}" y2="${y+26}"/></g>`; }
+      if(u0<hi) g+=`<rect class="unk" x="${x(u0)}" y="${y+2}" width="${x(hi)-x(u0)}" height="24" rx="4"/><text class="unkt" x="${(x(u0)+x(hi))/2}" y="${y+19}" text-anchor="middle">${cands&&cands.row===r?'':'?'}</text>`;
+      // candidate cuts, sorted by address so neighbouring labels alternate between two text lines inside the box
+      // hit areas are clamped to half the gap to the neighbouring candidate, so close candidates never overlap
+      if(cands&&cands.row===r){ const srt=cands.list.slice().sort((p1,p2)=>p1[1]-p2[1]), xs=srt.map(([,a])=>x(a));
+        srt.forEach(([c,a],q)=>{ const cx=xs[q], ty=q%2?y+24:y+13, an=cx>x(hi)-20?'end':(cx<x(lo)+20?'start':'middle');
+        const hl=Math.min(14,q>0?(cx-xs[q-1])/2:14), hr=Math.min(14,q<xs.length-1?(xs[q+1]-cx)/2:14);
+        g+=`<g class="cand" data-c="${c}"><line x1="${cx}" y1="${y-2}" x2="${cx}" y2="${y+30}"/><circle cx="${cx}" cy="${y+30}" r="5"/><rect class="hit" x="${cx-hl}" y="${y-4}" width="${hl+hr}" height="40"/><text x="${cx+(an==='end'?-4:an==='start'?4:0)}" y="${ty}" text-anchor="${an}">${c}</text></g>`; }); }
+      return; }
+    g+=`<g class="${freshRow===r?'fresh':''}">`;
+    ps.forEach(p=>{ const x1=x(p.a), x2=x(p.a+p.n), w=x2-x1;
+      g+=`<rect class="box ${cls}" x="${x1}" y="${y+2}" width="${Math.max(1,w)}" height="24" rx="2"/>`;
+      if(w>=24) g+=`<text class="sz" x="${(x1+x2)/2}" y="${y+18}" text-anchor="middle">${p.n}</text>`;
+      g+=`<line class="cut ${cutClass(lab,p.why)}" x1="${x2-1.5}" y1="${y+2}" x2="${x2-1.5}" y2="${y+26}"/>`; });
+    g+='</g>';
+  });
+  return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="地址条：${hex(lo)} 到 ${hex(hi)}">${g}</svg>`;
+}
+function laneHTML(s){
+  const fresh=new Set(s.fresh||[]);
+  const box=(t,i)=>{ const h=hdr(t.type,t.a)+FRAME, ow=Math.max(3,h*SC), pw=t.n*SC;
+    return `<span class="tlp ${t.type}${fresh.has(i)?' new':''}" title="${t.type} ${hex(t.a)} 载荷 ${t.n} B + 开销 ${h} B"><i class="oh" style="width:${ow}px"></i>${t.n?`<i class="pl" style="width:${pw}px"></i>`:''}</span>`; };
+  const up=[],dn=[]; s.tlps.forEach((t,i)=>(t.dir==='up'?up:dn).push(box(t,i)));
+  return `<div class="lane"><div class="ln">上行 设备→主存：MemRd / MemWr</div><div class="tl">${up.join('')||'<span class="empty">（空）</span>'}</div></div>`+
+         `<div class="lane"><div class="ln">下行 主存→设备：CplD</div><div class="tl">${dn.join('')||'<span class="empty">（空）</span>'}</div></div>`;
+}
+// mask: while an experiment's own question (eta, bytes, bandwidth) is open, the numbers it asks for are hidden
+function tableHTML(s,o,mask){
+  const rows=s.done.filter(d=>d.t==='W'||d.cpl).map(d=>{ const op=INP.ops[d.op], st=opStats(d);
+    return `<tr class="${d.op===o?'curop':''}"><td class="mono">${op.t} ${hex(op.addr)}+${op.len}</td><td class="n">${st.nT}</td>`+(mask?'<td class="n">?</td><td class="n">?</td><td class="n">?</td>':`<td class="n">${st.data}${st.req?` <span class="score">+${st.req}</span>`:''}</td><td class="n">${(st.eta*100).toFixed(1)}%</td><td class="n">${(GEN5X16*st.eta).toFixed(1)}</td>`)+`</tr>`; });
+  const S=stats(s.tlps);
+  return `<div class="tscroll"><table class="cmp"><tr><th>请求</th><th>TLP</th><th>数据方向字节 +请求字节</th><th>η</th><th>Gen5 ×16 GB/s</th></tr>${rows.join('')||'<tr><td colspan="5" class="score">（还没有完成的请求）</td></tr>'}</table></div>`+
+         `<div class="ctrs">累计：TLP <b>${S.n}</b> · 载荷 <b>${S.data}</b> B · 上行 <b>${mask?'?':S.upB}</b> B · 下行 <b>${mask?'?':S.dnB}</b> B</div>`;
+}
+function render(){
+  const s=T.states[k], prev=k>0?T.states[k-1]:null, fb=!!flash, pred=predicting()&&!fb;
+  // a script that opens with an auto-played step announces it instead of showing an empty pane
+  const first=!prev&&s.auto&&!s.isEnd;
+  $('#lab').classList.toggle('predicting',pred);
+  const o=pred?s.op:(prev?prev.op:s.op);
+  $('#ops').innerHTML=INP.ops.map((op,j)=>`<span class="op${j<o||s.isEnd?' past':''}${j===o&&!s.isEnd?' cur':''}">${op.t} ${hex(op.addr)}+${op.len}</span>`).join('');
+  const d=s.done.find(x=>x.op===o);
+  const freshRow=(!pred&&prev&&prev.op===o&&(prev.auto||prev.kind==='loc'))?prev.result.row:-1;
+  const partial=(prev&&prev.kind==='loc'&&prev.op===o)?prev.result:null;
+  const cands=(pred&&s.kind==='loc')?{row:s.result.row,list:s.choices.map(c=>[c,s.locs[c]])}:null;
+  $('#view').innerHTML=stripSVG(o,d,freshRow,partial,cands);
+  $('#view').querySelectorAll('.cand').forEach(el=>el.addEventListener('click',()=>guess(el.dataset.c)));
+  $('#lanes').innerHTML=laneHTML(s);
+  // while an experiment question (eta, bytes, bandwidth) is still ahead and neither answered nor revealed, the table hides the
+  // numbers it asks for, whether or not 先预测 is on (switching it off must not show an answer that can still be scored)
+  const mask=T.states.some((x,q)=>q>=k&&x.kind==='calc'&&!rec.has(q));
+  $('#tbl').innerHTML=tableHTML(s,o,mask);
+  const src=pred?s:(prev||null);
+  choiceBox.innerHTML='';
+  if(src) src.choices.forEach(c=>{ const b=document.createElement('button'); b.type='button'; b.className='choice'; b.textContent=c; b.tabIndex=pred?0:-1;
+    if(flash){ if(c===flash.guess) b.classList.add(flash.ok?'good':'bad'); if(!flash.ok&&c===flash.ans) b.classList.add('good'); }
+    else if(!pred&&c===src.rule) b.classList.add('fired');
+    b.addEventListener('click',()=>guess(c)); choiceBox.append(b); });
+  $('#choicesTitle').textContent=pred?({loc:'按“尽量大”的切法，第一刀切在哪个地址？',count:s.posted?'会产生几个 TLP？有没有回包？':'按“尽量大”的切法，会产生几个 TLP？',calc:'按本课的字节模型计算'}[s.kind]):
+    (prev?(prev.auto&&!fb?'自动演示 · 不计分':'刚才这一步的结果'):(first?'自动演示 · 不计分':'下一步'));
+  $('#nextop').textContent=pred?`第 ${k+1} 步 · ${INP.mps}/${INP.mrrs}/${INP.rcb} · ${s.desc}`:(prev?`第 ${k} 步 · ${prev.desc}`:(first?`第 1 步 · 自动演示 · ${s.desc}`:''));
+  $('#nextop').hidden=!src&&!first;
+  $('#bBack').disabled=k===0; $('#bEnd').disabled=k>=last();
+  $('#bNext').disabled=k>=last()&&!fb; $('#bNext').textContent=fb?'继续 →':(pred?'跳过，直接看答案 →':'下一步 →');
+  const st=$('#status'), where=`第 ${k}/${last()} 步`;
+  if(flash&&flash.skipped) st.innerHTML=`绿色的是答案（这一步不计分） · ${where}`;
+  else if(flash) st.innerHTML=(flash.ok?`<span class="good">✓ 正确</span>`:`<span class="bad">✗ 不对</span>，绿色的是正确结果`)+(flash.again?'（已答过，按第一次作答计分）':flash.unscored?'（这一步已看过答案，不计分）':'')+` · ${where}`;
+  else if(s.isEnd){ const S=stats(s.tlps); st.textContent=`结束 · ${S.n} 个 TLP · 载荷 ${S.data} B · 链路共 ${S.upB+S.dnB} B`; }
+  else st.textContent=where;
+  const sc=scoreOf(rec); $('#score').textContent=sc.n?`预测 ${sc.ok}/${sc.n}`:'';
+}
+function guess(c){ if(flash||!predicting()) return; const fb=recGuess(rec,k,c,T.states[k]); if(!fb) return; flash=fb; k++; render(); }
+// leaving the feedback of a step plays the auto-played step behind it; moving past an unanswered step records it as revealed
+// skipping a question shows its answer (unscored); after a forward move onto a question whose previous step was auto-played,
+// hold keeps that auto-played result on screen for one more click
+const holdHere=()=>$('#predict').checked&&k>0&&k<last()&&!T.states[k].auto&&T.states[k-1].auto;
+function step(d){
+  if(d>0){
+    if(flash){ flash=null; if(k<last()&&T.states[k].auto){ k++; hold=holdHere(); } render(); return; }
+    if(hold){ hold=false; render(); return; }
+    if(predicting()){ const s=T.states[k]; recReveal(rec,k,s); flash={guess:null,ans:s.rule,ok:false,skipped:true}; k++; render(); return; }
+    if(k<last()){ recReveal(rec,k,T.states[k]); k++; hold=holdHere(); }
+    render(); return; }
+  flash=null; hold=false; k=Math.max(0,k+d); render(); }
+$('#bNext').addEventListener('click',()=>step(1));
+$('#bBack').addEventListener('click',()=>step(-1));
+$('#bReset').addEventListener('click',()=>{k=0;flash=null;hold=false;rec=new Map();render()});
+$('#bEnd').addEventListener('click',()=>{for(let q=k;q<last();q++) recReveal(rec,q,T.states[q]); flash=null;hold=false;k=last();render()});
+// switching 先预测 off while a question is open counts as revealing it: it can no longer be scored
+$('#predict').addEventListener('change',()=>{ if(!$('#predict').checked&&!flash&&!hold) recReveal(rec,k,T.states[k]); flash=null;hold=false;render()});
+document.addEventListener('keydown',e=>{ if(e.target.closest('input,textarea'))return; if(e.key==='ArrowRight')step(1); if(e.key==='ArrowLeft')step(-1); });
+renderTex();
+load(PRESETS[0].src,PRESETS[0].opt,0);
+</script>

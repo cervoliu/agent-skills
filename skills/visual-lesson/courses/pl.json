@@ -1,0 +1,48 @@
+{
+  "course": "pl",
+  "title": "PL 课程",
+  "dir": "pl",
+  "map": {
+    "file": "index.html",
+    "url": "https://claude.ai/artifact/4qtsTUVkofNew9BtjTEoEP"
+  },
+  "lessons": [
+    {
+      "id": "cek",
+      "file": "cek-machine.html",
+      "title": "CEK 机器",
+      "prereqs": [],
+      "url": "https://claude.ai/artifact/W3dnCnxP7HgKJ6B6er3HsU",
+      "status": "done",
+      "design": {
+        "mechanism": "⟨C,E,K⟩ 六条转移规则；eval 看 C 的形状，return 看 K 栈顶",
+        "prediction": "下一步用哪条规则",
+        "default_example": "(λx. (λf. (λx. f 0) 2) (λy. x)) 1 —— 词法作用域",
+        "oracle": "三个预设结果 1, 1, 7；错误程序给出卡住信息"
+      },
+      "blurb": "把递归解释器的调用栈变成显式数据 K"
+    },
+    {
+      "id": "interaction-nets",
+      "file": "interaction-nets.html",
+      "title": "Interaction Nets",
+      "prereqs": [
+        "cek"
+      ],
+      "url": null,
+      "status": "planned",
+      "blurb": "图重写的局部规则与最优共享"
+    },
+    {
+      "id": "goi",
+      "file": "geometry-of-interaction.html",
+      "title": "Geometry of Interaction",
+      "prereqs": [
+        "interaction-nets"
+      ],
+      "url": null,
+      "status": "planned",
+      "blurb": "让 token 在 proof net 上游走来计算"
+    }
+  ]
+}

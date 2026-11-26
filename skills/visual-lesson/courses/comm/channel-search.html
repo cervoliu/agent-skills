@@ -1,0 +1,1003 @@
+<meta charset="utf-8">
+<title>通道搜索</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Noto+Sans+SC:wght@400;500;700&family=Noto+Serif+SC:wght@600;900&display=swap">
+<style>
+/* Layout: one reading column (≤720px) interleaved with wide "stage" widgets (≤1080px); sticky top bar */
+/* Semantic colors: blue = speed s (档位), teal = channels k / finished rings, yellow = the ring being built (current focus),
+   red = not enough bandwidth / backtrack, green = correct */
+:root{
+  --bg:#f3f5f6; --panel:#ffffff; --stage:#e9eef1; --ink:#1a1e23; --muted:#5a6570; --line:#d3dae0;
+  --blue:#1b7aa0; --yellow:#a07400; --teal:#0d7c66; --red:#c0392b; --green:#3b8226; --brown:#985a1c;
+  --f-body:"Noto Sans SC", -apple-system, "PingFang SC", system-ui, sans-serif;
+  --f-head:"Noto Serif SC", "Songti SC", serif;
+  --f-mono:"JetBrains Mono", ui-monospace, Menlo, monospace;
+}
+@media (prefers-color-scheme: dark){ :root:not([data-theme="light"]){
+  --bg:#101317; --panel:#171b21; --stage:#0b0e11; --ink:#e7e5e0; --muted:#97a1ab; --line:#29303a;
+  --blue:#58c4dd; --yellow:#f0d25a; --teal:#5cd0b3; --red:#fc6255; --green:#83c167; --brown:#d1955b; color-scheme:dark } }
+:root[data-theme="dark"]{
+  --bg:#101317; --panel:#171b21; --stage:#0b0e11; --ink:#e7e5e0; --muted:#97a1ab; --line:#29303a;
+  --blue:#58c4dd; --yellow:#f0d25a; --teal:#5cd0b3; --red:#fc6255; --green:#83c167; --brown:#d1955b; color-scheme:dark }
+
+body{background:var(--bg);color:var(--ink);font-family:var(--f-body);font-size:16px;line-height:1.75;
+  padding-left:max(16px, env(safe-area-inset-left, 0px));padding-right:max(16px, env(safe-area-inset-right, 0px))}
+body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top, 0px);z-index:10;background:var(--bg)}
+.top{position:sticky;top:env(safe-area-inset-top, 0px);z-index:5;background:var(--bg);border-bottom:1px solid var(--line);
+  display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;justify-content:space-between;padding-block:10px;max-width:1080px;margin:0 auto}
+.crumb{font-size:13px;color:var(--muted);letter-spacing:.04em}
+.crumb b{color:var(--ink);font-weight:500}
+main{max-width:1080px;margin:0 auto;padding-block:8px 80px}
+.col{max-width:720px;margin:0 auto}
+.kicker{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--blue);margin:40px 0 4px}
+h1{font-family:var(--f-head);font-weight:900;font-size:clamp(30px,5vw,44px);line-height:1.2;margin:0 0 12px;text-wrap:balance}
+h2{font-family:var(--f-head);font-weight:600;font-size:22px;margin:48px 0 8px;text-wrap:balance}
+h3{font-size:12px;font-weight:500;letter-spacing:.1em;color:var(--muted);margin:0 0 8px}
+p{margin:10px 0}
+.lede{font-size:18px;color:var(--muted)}
+code,.mono{font-family:var(--f-mono);font-size:.9em}
+p code,li code,.body code{overflow-wrap:anywhere}
+.tex.display{display:block;overflow-x:auto;padding:6px 0;margin:6px 0;font-size:1.12em}
+math{font-family:"STIX Two Math","Cambria Math","Latin Modern Math",math}
+.k-blue{color:var(--blue)} .k-yellow{color:var(--yellow)} .k-teal{color:var(--teal)} .k-red{color:var(--red)}
+.takeaway{border-top:2px solid var(--ink);border-bottom:1px solid var(--line);padding:10px 0;margin:24px 0;font-weight:500}
+pre.code{font-family:var(--f-mono);font-size:13px;line-height:1.6;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 12px;overflow-x:auto}
+ul.plain{padding-left:1.2em;margin:8px 0} ul.plain li{margin:4px 0}
+.loadrow{margin:12px 0 4px}
+
+/* content tree: expandable nodes sit right under the paragraph they deepen; nesting draws the tree */
+details.more{margin:10px 0;border-left:1px solid var(--line);padding-left:14px}
+details.more>summary{cursor:pointer;list-style:none;color:var(--blue);font-weight:500;font-size:15px;padding:2px 0;display:flex;gap:8px;align-items:baseline}
+details.more>summary::-webkit-details-marker{display:none}
+details.more>summary::before{content:"+";font-family:var(--f-mono);color:var(--muted);width:1ch;flex:none}
+details.more[open]>summary::before{content:"−"}
+details.more>summary:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+details.more>.body{padding:2px 0 6px}
+details.more>.body>p:first-child{margin-top:4px}
+details.more details.more>summary{font-size:14.5px}
+.treebtns{display:flex;gap:6px}
+
+/* stage widget (stepper) */
+.stage{background:var(--stage);border:1px solid var(--line);border-radius:14px;padding:18px;margin:24px 0;position:relative}
+.stage-head{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:14px}
+#presets{display:flex;flex-wrap:wrap;gap:6px}
+.chip{font:inherit;font-size:13px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:4px 10px;cursor:pointer}
+.chip[aria-pressed="true"]{border-color:var(--blue);color:var(--blue)}
+.chip:focus-visible,.btn:focus-visible,.choice:focus-visible,input:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+#custom{display:flex;gap:6px;flex:1 1 260px;min-width:0}
+#custom input{flex:1;min-width:0;font-family:var(--f-mono);font-size:13px;padding:4px 8px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--ink)}
+.err{color:var(--red);font-size:13px;margin:0 0 10px}
+.pane{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px;min-width:0}
+.lab{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:14px;align-items:start}
+@media (max-width:760px){.lab{grid-template-columns:minmax(0,1fr)}}
+.choices{display:flex;flex-wrap:wrap;gap:6px}
+.choice{font:inherit;font-size:14px;text-align:left;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:5px 10px;cursor:default}
+.predicting .choice{cursor:pointer}
+.predicting .choice:hover{border-color:var(--yellow)}
+.choice.num{min-width:38px;text-align:center;font-family:var(--f-mono)}
+.choice.good{border-color:var(--green);box-shadow:0 0 0 2px var(--green)}
+.choice.bad{border-color:var(--red);box-shadow:0 0 0 2px var(--red)}
+.controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:16px}
+.btn{font:inherit;font-size:14px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:5px 12px;cursor:pointer}
+.btn.primary{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.btn:disabled{opacity:.4;cursor:default}
+.toggle{display:flex;gap:6px;align-items:center;font-size:14px;margin-left:4px}
+.status{flex:1 1 220px;font-size:14px;color:var(--muted);min-width:0}
+.status .good{color:var(--green)} .status .bad{color:var(--red)}
+.score{font-family:var(--f-mono);font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
+.prereq{font-size:13px;color:var(--muted);margin:-2px 0 0}
+.prereq:empty{display:none}
+.prereq a,.dag a{color:var(--blue)}
+.dag{margin-top:56px;border-top:1px solid var(--line);padding-top:14px;display:grid;gap:6px;font-size:13px;color:var(--muted)}
+.dag .row{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline}
+.dag .lbl{min-width:3.5em}
+.dag .none{opacity:.7}
+@media (prefers-reduced-motion: reduce){*{animation:none!important;transition:none!important}}
+
+/* lesson widget: topology graph + residual matrix + speed ladder */
+.ladder{display:flex;flex-wrap:wrap;gap:4px;margin:0 0 10px;font-family:var(--f-mono);font-size:12px}
+.rung{border:1px solid var(--line);border-radius:6px;padding:1px 6px;color:var(--muted);white-space:nowrap}
+.rung.cur{border-color:var(--blue);color:var(--blue);box-shadow:0 0 0 1px var(--blue)}
+.rung.doneR{color:var(--ink)}
+.rung .kk{color:var(--teal);font-weight:600}
+.rung.bestR{border-color:var(--teal)}
+svg.topo{display:block;width:100%;max-width:440px;height:auto;margin:0 auto}
+svg.topo .lnk{stroke:var(--line);stroke-linecap:round}
+svg.topo .gpu circle{fill:var(--panel);stroke:var(--muted);stroke-width:1.5}
+svg.topo .gpu text{font-family:var(--f-mono);font-size:15px;font-weight:600;fill:var(--ink);text-anchor:middle;dominant-baseline:central;pointer-events:none}
+svg.topo .gpu.inpath circle{fill:color-mix(in oklab, var(--yellow) 22%, var(--panel));stroke:var(--yellow)}
+svg.topo .gpu.head circle{stroke-width:3.5}
+svg.topo .gpu.skip circle{stroke:var(--red);stroke-width:3;stroke-dasharray:4 3}
+svg.topo .gpu.guess circle{stroke:var(--ink);stroke-width:2.5;stroke-dasharray:2 3}
+.predicting svg.topo .gpu.live{cursor:pointer}
+.predicting svg.topo .gpu.live:hover circle{stroke:var(--ink)}
+svg.topo .gpu:focus-visible{outline:none}
+svg.topo .gpu:focus-visible circle{stroke:var(--blue);stroke-width:3}
+svg.topo .sw rect{fill:var(--panel);stroke:var(--muted)}
+svg.topo .sw text{font-size:12px;fill:var(--muted);text-anchor:middle;dominant-baseline:central}
+svg.topo .arr{fill:none;stroke-width:3;stroke-linecap:round}
+svg.topo .arr.path{stroke:var(--yellow)}
+svg.topo .arr.ring{stroke:var(--teal)}
+svg.topo .arr.back{stroke:var(--red);stroke-dasharray:5 4}
+svg.topo .arr.guess{stroke:var(--ink);stroke-dasharray:3 4;stroke-width:2}
+.mx-wrap{overflow-x:auto;margin-top:10px}
+table.mx{border-collapse:separate;border-spacing:2px;font-family:var(--f-mono);font-size:12px;margin:0 auto}
+table.mx th{color:var(--muted);font-weight:400;padding:0 4px;text-align:center}
+table.mx td{min-width:32px;height:26px;text-align:center;border-radius:5px;border:1px solid var(--line);font-variant-numeric:tabular-nums}
+table.mx td.nil{border-color:transparent;color:var(--line)}
+table.mx td.low{color:var(--red);font-weight:600}
+table.mx td.hit{box-shadow:0 0 0 2px var(--yellow)}
+table.mx td.ret{box-shadow:0 0 0 2px var(--red)}
+.ord{font-family:var(--f-mono);font-size:12px;color:var(--muted);margin-top:8px;display:flex;flex-wrap:wrap;gap:2px 14px;justify-content:center}
+.ord b{color:var(--ink);font-weight:600}
+.who{font-size:14px;margin:0 0 8px}
+.guessline{font-family:var(--f-mono);font-size:14px;margin:8px 0;min-height:1.6em}
+.guessline .g0{color:var(--muted)}
+.facts{font-size:13px;line-height:1.7;margin-top:12px;border-top:1px solid var(--line);padding-top:8px}
+.facts .row{display:flex;gap:8px;flex-wrap:wrap}
+.facts .lbl{color:var(--muted);min-width:5.5em}
+.facts .mono{font-size:12.5px}
+.rings{font-family:var(--f-mono);font-size:12.5px;color:var(--teal);line-height:1.6}
+.ev{font-size:13.5px;margin-top:8px;color:var(--ink)}
+.ev .no{color:var(--red)}
+svg.topo .mk-path{fill:var(--yellow)} svg.topo .mk-ring{fill:var(--teal)} svg.topo .mk-back{fill:var(--red)} svg.topo .mk-guess{fill:var(--ink)}
+</style>
+
+<div class="top">
+  <div class="crumb">分布式通信课程 · <b>通道搜索</b></div>
+  <div class="treebtns"><button class="chip" id="openAll">全部展开</button><button class="chip" id="closeAll">全部收起</button></div>
+</div>
+
+<main>
+<div class="col">
+  <p class="kicker">NCCL · graph/search.cc</p>
+  <h1>通道搜索：在带宽预算里找环</h1>
+  <p class="lede">NCCL 初始化时要定下三件事：用几条 ring，每条 ring 按什么顺序经过 GPU，每条按多少带宽算。答案来自一次带回溯的深度优先搜索：从最高的速度档开始，每走一条边就从链路的剩余带宽里扣掉这一档的速度，扣不下就换路；整档搜完还不够好，就降一档再搜。</p>
+  <p class="prereq"><!--PREREQ-->前置：<a href="https://claude.ai/artifact/MgjwDZN9ZCcxMoWU1c9191">拓扑图与路径分类</a><!--/PREREQ--></p>
+
+  <h2>问题：8 块 GPU 排成几条环</h2>
+  <p>下面是一台 DGX-1V 式机器的 NVLink 连接表（格式仿 <code>nvidia-smi topo -m</code>，NV2 表示两块 GPU 之间有 2 条 NVLink）。表里每块 GPU 都是 6 条 NVLink，但只连 4 个邻居：两个邻居各 2 条，两个各 1 条，另外 3 块 GPU 没有直连。</p>
+<pre class="code">      GPU0 GPU1 GPU2 GPU3 GPU4 GPU5 GPU6 GPU7
+GPU0   X   NV1  NV1  NV2  NV2   -    -    -
+GPU1  NV1   X   NV2  NV1   -   NV2   -    -
+GPU2  NV1  NV2   X   NV2   -    -   NV1   -
+GPU3  NV2  NV1  NV2   X    -    -    -   NV1
+GPU4  NV2   -    -    -    X   NV1  NV1  NV2
+GPU5   -   NV2   -    -   NV1   X   NV2  NV1
+GPU6   -    -   NV1   -   NV1  NV2   X   NV2
+GPU7   -    -    -   NV1  NV2  NV1  NV2   X</pre>
+  <p>Ring AllReduce 要一个环：每块 GPU 只往下一块发。可环选哪条？0 → 1 → 2 → … → 7 → 0 这样按编号走，第一跳就卡住了吗？没有：0–1 有直连，但 3 → 4 没有。一条 NVLink 在 NCCL 的账上按 20 GB/s 算。一条环在每块 GPU 只进一条边、出一条边，只用到 4 个邻居里的 2 个，通向另外 2 个邻居的链路闲着。要把 6 条都用上，就得同时跑好几条环，每条环叫一个 <b>channel</b>（通道），沿不同的链路走。</p>
+  <p>于是问题变成：在这张图上，<span class="k-teal">几条</span>环、每条以<span class="k-blue">多快</span>的速度，能同时放进链路的带宽里，并且总带宽最大？</p>
+  <details class="more"><summary>这张表从哪来，哪些是模型</summary><div class="body">
+    <p>DGX-1 的 8 块 GPU 连成 NVIDIA 所说的 hybrid cube-mesh：立方体的 8 个顶点，12 条棱全连，再加上两个相对面上的各两条对角线（共 16 条边）（<a href="https://images.nvidia.com/content/pdf/dgx1-v100-system-architecture-whitepaper.pdf">DGX-1 V100 白皮书</a>）。哪几对是双链，是按常见的 DGX-1V <code>nvidia-smi topo -m</code> 输出整理的，没有在一手文档里逐格核对。本课把它当作一张模型拓扑来用，结论只依赖这张表本身。</p>
+    <p>NCCL 读到的是 XML 拓扑：每块 GPU 的每组 NVLink 写成 <code>&lt;nvlink target=… count=2/&gt;</code>，建图时同一对设备的多条链路合成一条，带宽相加（<code>topo.cc</code> 的 <code>ncclTopoConnectNodes</code>，注释 “Aggregate links into higher bw for NVLink”）：</p>
+    <div class="tex display">c(u \to v) = n_{uv} \times 20\ \text{GB/s},\qquad 20 = \texttt{SM70\_NVLINK\_BW} = \texttt{SM80\_NVLINK\_BW}</div>
+    <p>每个方向各有一条链路记录，<code>u → v</code> 和 <code>v → u</code> 的余量分开记账。</p>
+  </div></details>
+  <details class="more"><summary>为什么要多个通道</summary><div class="body">
+    <p>一个 channel 在 kernel 里由一个 CUDA block 驱动。<code>src/device/common.h</code> 的 <code>ncclKernelMain</code> 开头把 block 号映射成 channel 号：第 n 个 block 负责 <code>channelMask</code> 里第 n 个置位的 channel。</p>
+<pre class="code">if (tid &lt; MAXCHANNELS &amp;&amp; (args-&gt;channelMask &amp; (1ull &lt;&lt; tid))) {
+  int n = __popcll(args-&gt;channelMask &amp; ((1ull &lt;&lt; tid) - 1));
+  if (blockIdx.x == n) ncclShmem.channelId = tid;
+}</pre>
+    <p>每条 channel 有自己的环顺序（<code>ncclTopoPostset</code> 为每个 channel 单独设置 <code>ring.prev</code> / <code>ring.next</code>），环上每一跳对应一条连接，就是“连接 FIFO：step 计数与 8 槽信用”里的那种 8 槽缓冲。各 block 并发推进各自的 channel，所以通道数决定了能同时用上多少条链路。NCCL 文档对 <code>NCCL_MIN_NCHANNELS</code> / <code>NCCL_MAX_NCHANNELS</code> 的说明也是这个口径：通道多，用的 CUDA block 就多，可能更快，但占用更多计算资源。</p>
+  </div></details>
+
+  <h2>来源：一个装环问题，用 DFS 加预算来解</h2>
+  <p>“拓扑图与路径分类”已经把机器建成图，并为每对 GPU 算好路径：路径带宽取沿途链路带宽的最小值，路径类型取最差的一段。这一课接着用这张图：在上面挑环。</p>
+  <p>GPU 课程的 “Ring AllReduce” 把一条环的传输时间写成 <span class="tex">2\tfrac{p-1}{p}\cdot\tfrac{S}{\beta}</span>：<span class="tex">p</span> 块 GPU，每块要归约 <span class="tex">S</span> 字节，<span class="tex">\beta</span> 是每块 GPU 的链路带宽。有了多个通道，数据按通道均分，每条通道以速度 <span class="tex">\color{#000001}{s}</span> 跑，于是</p>
+  <div class="tex display">\beta_{\text{有效}} = \color{#000003}{k}\cdot\color{#000001}{s}</div>
+  <p>要最大化 <span class="tex">\color{#000003}{k}\color{#000001}{s}</span>，就是在带容量的有向图上装尽量多的哈密顿回路（经过每个顶点恰好一次的回路）。单是“有没有一条哈密顿回路”就是 NP 完全问题（Karp 1972 年列出的 21 个 NP 完全问题之一），NCCL 不求最优证明，而是在固定的速度档上做有预算的深度优先搜索，取搜到的最好结果。</p>
+  <p>这套搜索出自 NVIDIA 的 NCCL，2015 年开始开发。早期 NCCL 只建环，控制通道数的环境变量叫 <code>NCCL_MAX_NRINGS</code>（2.0.5 起）。2019 年的 NCCL 2.4 加入 double binary tree（Sylvain Jeaugey 的 NVIDIA 博客 “Massively Scale Your Deep Learning Training with NCCL 2.4”），2.5.0 起变量改名 <code>NCCL_MAX_NCHANNELS</code>。今天同一组 channel 既承载 ring，也承载 tree，“channel” 这个名字更贴切。</p>
+  <details class="more"><summary>早期的名字：rings</summary><div class="body">
+    <p>改名后 <code>NCCL_MAX_NRINGS</code> 仍作别名，2.17 起两者都被 <code>NCCL_MAX_CTAS</code> 取代（环境变量文档）。ring 和 tree 共用 channel 体现在 <code>connect.cc</code>：它在同一批 channel 上连 ring 和 tree。<code>rings.cc</code> 里打印环的函数至今叫 <code>ncclBuildRings</code>，输出格式是 <code>"Channel %02d/%02d :"</code> 后跟各 rank。</p>
+  </div></details>
+
+  <h2>定义：速度档、剩余带宽与割界</h2>
+  <p>搜索只在一张固定的速度表上取值。表按 GPU 的计算能力分：计算能力 9.0（sm90）之前的 GPU，节点内（Intra）搜索用 <code>speedArrayIntra</code>（<code>search.cc</code>）：</p>
+  <div class="tex display">\color{#000001}{s} \in \{40,\ 30,\ 20,\ 18,\ 15,\ 12,\ 10,\ 9,\ 7,\ 6,\ 5,\ 4,\ 3\}\ \text{GB/s}</div>
+  <p>每条 NVLink 在 <span class="tex">u\to v</span>、<span class="tex">v\to u</span> 两个方向各记一份余量，所以图里的链路是有向的。一条速度为 <span class="tex">\color{#000001}{s}</span> 的环经过 N 条有向链路，在每一条上占用 <span class="tex">\color{#000001}{s}</span>。记链路的剩余带宽为 <span class="tex">r(u\to v)</span>，初值是容量 <span class="tex">c(u\to v)</span>。走 <span class="tex">u\to v</span> 的条件和动作是</p>
+  <div class="tex display">r(u\to v) \ge \color{#000001}{s}\quad\Longrightarrow\quad r(u\to v) \leftarrow r(u\to v) - \color{#000001}{s}</div>
+  <p>回溯时原样加回去。于是一条有向链路在速度 <span class="tex">\color{#000001}{s}</span> 下最多承载 <span class="tex">\lfloor c/\color{#000001}{s}\rfloor</span> 条通道：双链（40）在 20 档能走两条，在 30 档、40 档只能走一条。</p>
+  <p>上界也能直接算出来，下文叫它<b>割界</b>（在每块 GPU 处把出边切开计数）。记 <span class="tex">\mathrm{out}(u) = \sum_v c(u\to v)</span> 为 GPU <span class="tex">u</span> 的出向总容量。每条环离开每块 GPU 恰好一次，所以对任意 GPU <span class="tex">u</span>：</p>
+  <div class="tex display">\color{#000003}{k} \;\le\; \min_u \sum_v \left\lfloor \frac{c(u\to v)}{\color{#000001}{s}} \right\rfloor,\qquad \color{#000003}{k}\,\color{#000001}{s} \;\le\; \min_u \mathrm{out}(u) \;\le\; \texttt{totalBw} = \max_u \mathrm{out}(u)</div>
+  <p><code>totalBw</code> 是 <code>ncclTopoSearchInit</code> 算的单卡 NVLink 总带宽（各 GPU 取最大）。DGX-1V 式机器上 <span class="tex">\texttt{totalBw} = 6\times 20 = 120</span>。一旦 <span class="tex">\color{#000003}{k}\color{#000001}{s}</span> 碰到 <code>totalBw</code>，就不可能再好，搜索停止。</p>
+  <p>扣带宽的代码在 <code>followPath</code> 里，一条路径逐段检查、逐段扣减：</p>
+<pre class="code">if (link-&gt;bw &lt; fwBw || (revBw &amp;&amp; revLink-&gt;bw &lt; revBw)) {
+  *steps = step;          // 不够：调用方 rewind，用 -bw 把已扣的段加回去
+  return ncclSuccess;
+}
+SUB_ROUND(link-&gt;bw, fwBw);  // 够：link-&gt;bw -= bw（取整到 1/1000，避免浮点误差累积）</pre>
+  <details class="more"><summary>速度表按架构分</summary><div class="body">
+    <p><code>ncclTopoGetSpeedArray</code> 按 GPU 的最低计算能力选表，节点内（Intra）和跨节点（Inter）各一张：</p>
+    <ul class="plain">
+      <li>sm90：Intra 为 60, 50, 40, 30, 24, 20, 15, 12, 11, 6, 3。</li>
+      <li>sm100：Intra 为 90, 80, 70, 60, 50, 45, 40, 30, 24, 20, 19, 18。</li>
+      <li>Rubin：Intra 从 280.8 起，注释标着 4x、6x、8x……，即单卡总带宽的几分之一。</li>
+      <li>sm90 之前：Intra 为上面的 40 到 3；Inter 从 48 一直到 0.12。</li>
+    </ul>
+    <p>表的作用是把连续的带宽离散成几档，让 DFS 每档只回答一个是非问题：这一速度下能放几条环。</p>
+  </div></details>
+
+  <h2>机制：一档之内 DFS，档与档之间降速</h2>
+  <p><b>一档之内。</b>从 GPU 0 出发，每一步在当前 GPU 的候选里按固定顺序找第一个“未用过、且路径余量 ≥ <span class="tex">\color{#000001}{s}</span>”的 GPU，扣带宽，走过去。候选顺序由 <code>cmpScore</code> 决定，节点内搜索时网络相关的分数都是 0，起作用的是后三项：</p>
+<pre class="code">if ((d = (s2-&gt;intraBw - s1-&gt;intraBw))) return d;        // 路径带宽大的先
+if ((d = (s1-&gt;intraNhops - s2-&gt;intraNhops))) return d;  // 跳数少的先
+return s1-&gt;startIndex - s2-&gt;startIndex;                // 再按编号距离 (g − u) mod N</pre>
+  <p>注意 <code>intraBw</code> 是路径的<b>静态</b>带宽，不是剩余带宽。所以 GPU 0 永远先试 3（双链，距离 3），再试 4（双链，距离 4），再试 1、2。走满 N 块 GPU 后，检查最后一块回 GPU 0 的边，够就闭环，得到一条通道。</p>
+  <p>闭环之后并不结束，而是从 GPU 0 开始搜下一条通道。下一条无路可走时，回溯会退回上一条环里继续换路（<code>ncclTopoSearchRecGpu</code> 在 <code>step == ngpus</code> 时递归调用 <code>ncclTopoSearchRec</code>）：</p>
+<pre class="code">if (step == ngpus) {
+  graph-&gt;nChannels++;
+  NCCLCHECKGOTO(ncclTopoCompareGraphs(system, graph, saveGraph, &amp;copy), ret, exit);
+  if (copy) { memcpy(saveGraph, graph, ...); if (graph-&gt;nChannels == graph-&gt;maxChannels) *time = -1; }
+  if (graph-&gt;nChannels &lt; graph-&gt;maxChannels)
+    NCCLCHECKGOTO(ncclTopoSearchRec(system, graph, saveGraph, time), ret, exit);
+  graph-&gt;nChannels--;
+  ...</pre>
+  <p>所以一档之内是一次<b>跨通道的联合 DFS</b>：搜到的最多通道数 <span class="tex">\color{#000003}{k}(\color{#000001}{s})</span> 存进 <code>saveGraph</code>，比较标准是 <span class="tex">\color{#000003}{k}\color{#000001}{s}</span> 严格更大（相等时比跳数，模型里跳数都相同）。</p>
+  <p><b>档与档之间。</b>从不超过最大路径带宽 <code>maxBw</code> 的最高档开始（源码还要求速度乘以最忙 GPU 的负载不超过 <code>totalBw</code>，ring 的负载是 1，这一条不起作用；DGX-1V 式机器上最大路径带宽是双链的 40，于是从 40 开始）。每档搜完，记当前最好结果为 <span class="tex">\color{#000003}{k^*}\times\color{#000001}{s^*}</span>：</p>
+  <div class="tex display">\begin{aligned}&amp;\color{#000003}{k^*}\color{#000001}{s^*} \ge \texttt{totalBw} &amp;&amp;\Rightarrow\ \text{结束}\\ &amp;\color{#000003}{k^*} = 0\ \ \text{或}\ \ \color{#000001}{s_{\text{next}}}/\color{#000001}{s^*} &gt; 0.49 &amp;&amp;\Rightarrow\ \text{降到}\ \color{#000001}{s_{\text{next}}}\\ &amp;\text{否则} &amp;&amp;\Rightarrow\ \text{结束}\end{aligned}</div>
+<pre class="code">// Optimal solution, stop here
+if (time == -1) goto done;
+if (graph-&gt;nChannels * graph-&gt;bwInter &gt;= system-&gt;totalBw) goto done;
+...
+// Decrease bw until we find a solution
+if ((speedIndex &lt; nspeeds - 1) &amp;&amp; (graph-&gt;nChannels == 0 || (speedArray[speedIndex + 1] / graph-&gt;bwInter &gt; .49))) {
+  tmpGraph-&gt;bwInter = tmpGraph-&gt;bwIntra = speedArray[++speedIndex];
+  goto search;
+}</pre>
+  <p>源码没有解释 0.49。按 <span class="tex">\color{#000003}{k}\color{#000001}{s}</span> 的比较标准可以这样读：速度降到一半，通道数至少要翻倍才能持平，再往下就不值得试了；而 <span class="tex">\color{#000001}{s_{\text{next}}}/\color{#000001}{s^*} = 0.5</span> 恰好还在试的范围内。</p>
+  <p><b>实验台是一个模型</b>：它保留了上面的扣减、回溯、跨通道 DFS、比较标准和降档规则，并做了这些简化：</p>
+  <ul class="plain">
+    <li>只用直连 NVLink 路径。</li>
+    <li>每条环都从 GPU 0 出发。环经过所有 GPU，固定起点不丢解；真实 DFS 在一般搜索里把每块 GPU 都当一次起点，要多试 N−1 个起点。</li>
+    <li>没有一般搜索之前的几轮快速尝试（先按编号排环、先要求各通道照抄第一条、放宽允许的路径类型），也没有找到解之后的通道复制和升速重试。</li>
+    <li>调用预算按 NCCL 的 <span class="tex">2^{14}</span> 计，每走一步（含闭环）算一次调用；预算用完，这一档就以已找到的最多通道数收场。</li>
+    <li>提前停止：真实代码在一档的 DFS 跑完（穷尽或预算用完）之后才检查 <span class="tex">\color{#000003}{k}\color{#000001}{s} \ge \texttt{totalBw}</span>，模型在达到的那一刻就停。由割界，此时已不可能再多放一条，两者结果相同，模型只是少走了徒劳的回溯。</li>
+  </ul>
+  <details class="more"><summary>模型省掉了哪些步骤</summary><div class="body">
+    <ul class="plain">
+      <li><b>先试 PCI 顺序，再重放上一条。</b><code>ncclTopoSearchRec</code> 在第一条通道先按 GPU 编号顺序试一遍（<code>FORCED_ORDER_PCI</code>），之后的通道先试“照抄上一条的顺序”（<code>FORCED_ORDER_REPLAY</code>），再做一般搜索。</li>
+      <li><b>sameChannels。</b>每个速度档第一遍以 <code>sameChannels = 1</code> 搜：后续通道只能照抄第一条，预算只有 <span class="tex">2^8</span> 次调用。没达到结束条件才以 <code>sameChannels = 0</code> 重搜（<code>search.cc</code> “Try having different channels”）。</li>
+      <li><b>放宽路径类型先于降档。</b>还没有任何解时，先把允许的路径类型从 NVL 依次放宽（NVB、PIX、……，<code>tmpGraph-&gt;typeIntra += 1</code>），全都不行才降速。一旦在 NVL 上找到解，就不再放宽。</li>
+      <li><b>复制通道。</b>找到解后，在 <code>done:</code> 处先调用 <code>ncclTopoDupChannels</code>：<code>bwIntra ≥ 25</code> 时把通道数翻倍、每条速度减半。</li>
+      <li><b>第二遍升速。</b>复制通道之后再进入 pass 2：从解的速度往上逐档重试，要求通道数不少于复制后的通道数（<code>minChannels</code>，“See if we can increase bw”）。</li>
+      <li><b>再复制一份并夹住。</b>搜索结束后，<code>ncclTopoPostset</code> 再把 ring 通道复制一份（“The second tree is distinct, while the corresponding rings are copies”），最后还要被 <code>NCCL_MIN_NCHANNELS</code> / <code>NCCL_MAX_NCHANNELS</code> 夹住。</li>
+    </ul>
+  </div></details>
+  <details class="more"><summary>预算、超时与把结果钉死</summary><div class="body">
+    <p>每次调用 <code>ncclTopoSearchRecGpu</code> 先看 <code>time</code>：已经 ≤ 0 就直接返回，否则减 1（<code>if ((*time) &lt;= 0) return ncclSuccess; (*time)--;</code>）。预算一用完，整棵 DFS 迅速退栈。预算是常量：</p>
+<pre class="code">#define NCCL_SEARCH_GLOBAL_TIMEOUT (1ULL &lt;&lt; 19)
+#define NCCL_SEARCH_TIMEOUT (1 &lt;&lt; 14)
+#define NCCL_SEARCH_TIMEOUT_TREE (1 &lt;&lt; 14)
+#define NCCL_SEARCH_TIMEOUT_SAMECHANNELS (1 &lt;&lt; 8)</pre>
+    <p>超时后保存的是“到此为止最好的”，未必是这一档能放下的最多通道。结果因此可能随拓扑的微小差别而变。</p>
+    <p>要复现或固定搜索结果，<code>search.cc</code> 里有两个环境变量：<code>NCCL_GRAPH_DUMP_FILE</code> 把搜到的图写成 XML（<code>ncclTopoDumpGraphs</code>），<code>NCCL_GRAPH_FILE</code> 让 <code>ncclTopoCompute</code> 直接从 XML 读入通道、跳过搜索。这两个变量在源码里，不在用户文档的环境变量列表中。</p>
+  </div></details>
+
+  <h2>实验台</h2>
+  <p>默认例子是上面的 DGX-1V 式拓扑，从 40 档开始搜。问题是：每一档最终放得下几条环；档内几处关键位置，下一条闭合的环是哪条，还是 DFS 在这里放弃（重开上一条环，或本档搜完）；一档搜完，降档还是结束？</p>
+</div>
+
+<section class="stage" id="lab" aria-label="通道搜索实验台">
+  <div class="stage-head">
+    <div role="group" aria-label="预设" id="presets"></div>
+    <form id="custom"><input id="customInput" aria-label="自定义拓扑" spellcheck="false"><button class="chip" type="submit">载入</button></form>
+  </div>
+  <p class="err" id="err" hidden></p>
+  <div class="lab">
+    <div class="pane"><h3>速度档 · 环形节点 = GPU，线越粗 NVLink 越多 · 黄 = 正在搜的环 · 下表：行 → 列 的剩余带宽</h3>
+      <div class="ladder" id="ladder"></div>
+      <div id="graph"></div>
+      <div class="mx-wrap" id="mxwrap"></div>
+      <div class="ord" id="ord"></div>
+    </div>
+    <div class="pane"><h3 id="choicesTitle">下一步</h3><p class="who" id="who"></p>
+      <div class="guessline" id="guessline"></div>
+      <div class="choices" id="choices"></div>
+      <div class="ev" id="evline"></div>
+      <div class="facts" id="facts"></div>
+    </div>
+  </div>
+  <div class="controls">
+    <button class="btn" id="bReset" title="重置">⟲</button>
+    <button class="btn" id="bBack" title="上一步 (←)">← 上一步</button>
+    <button class="btn primary" id="bNext" title="下一步 (→)">下一步 →</button>
+    <button class="btn" id="bEnd">跳到结尾</button>
+    <label class="toggle"><input type="checkbox" id="predict" checked> 先预测</label>
+    <span class="status" id="status" aria-live="polite"></span>
+    <span class="score" id="score"></span>
+  </div>
+</section>
+
+<div class="col">
+  <p>默认例子一共 181 步，关键在这几处：</p>
+  <ul class="plain">
+    <li><b>40 档。</b>只有双链（40）够格。第 8 步闭合第一条环 <span class="mono k-teal">0 3 2 1 5 6 7 4</span>，它恰好全走双链。第 9 步 GPU 0 跳过 3（<span class="tex">r(0\to3) = 40-40 = 0</span>），第 16 步沿反方向闭合 <span class="mono k-teal">0 4 7 6 5 1 2 3</span>。第 17 步第三条环在 GPU 0 就无路可走：0→3、0→4 已扣到 0，0→1、0→2 只有 20 &lt; 40。</li>
+    <li><b>无用功。</b>接下来 DFS 回溯进前两条环换路，第 33 到 48 步以相反的次序把同样两条环又搜出来一遍，第 65 步才确认 40 档穷尽。DFS 不知道通道的先后无关紧要，这是它付出的代价。40 档的结果是 <span class="tex">\color{#000003}{2}\times\color{#000001}{40} = 80 &lt; 120</span>，第 66 步降档（<span class="tex">30/40 = 0.75 &gt; 0.49</span>）。40 档已经有解，所以模型省掉的“放宽路径类型”那一步（只在还没有解时才做）不改变这个例子的结果。</li>
+    <li><b>30 档。</b>双链 <span class="tex">\lfloor 40/30\rfloor = 1</span>，单链 <span class="tex">\lfloor 20/30 \rfloor = 0</span>，和 40 档一样只放下 2 条，<span class="tex">60 &lt; 80</span> 不更新最好结果。第 132 步仍然降档，因为比值看的是最好结果的速度：<span class="tex">20/40 = 0.5 &gt; 0.49</span>。</li>
+    <li><b>20 档。</b>双链 <span class="tex">\lfloor 40/20 \rfloor = 2</span>，同一条全双链环在第 140、148 步各闭合一次，反向环在第 156、164 步各一次。第 165 步 GPU 0 的双链都扣光了，跳过 3、4 走向 1；第 172、180 步两条走单链的环闭合。<span class="tex">\color{#000003}{6}\times\color{#000001}{20} = 120 = \texttt{totalBw}</span>，第 181 步结束。</li>
+  </ul>
+  <p>最后的 6 条环把每块 GPU 的 6 条 NVLink 全部用满：每条有向链路的剩余都是 0。总带宽 120 比 40 档的 80 高出一半，代价是通道数从 2 变成 6，每条只跑 20。</p>
+  <p>回头看三档的条数 2、2、6：它们都正好等于割界。40 档和 30 档每块 GPU 只有两条双链够格，<span class="tex">\lfloor 40/40\rfloor\cdot 2 = \lfloor 40/30\rfloor\cdot 2 = 2</span>；20 档是 <span class="tex">2\cdot 2 + 2\cdot 1 = 6</span>。割界只数每块 GPU 的出边，不管这些边能不能连成环，所以它只是上界，DFS 的工作是找出真能达到它的那组环。上界未必达得到：4 卡方环 <code>n=4; 0-1 0-2:2 1-3:2 2-3</code> 在 20 档割界是 3，可唯一的环 0→1→3→2→0 及其反向都要过单链，每个方向只放得下一条，DFS 穷尽后是 2，穷举也是 2。</p>
+  <details class="more"><summary>这之后 NCCL 还会做什么</summary><div class="body">
+    <p>按源码推下去：速度 20 &lt; 25，<code>ncclTopoDupChannels</code> 不复制；<code>ncclTopoPostset</code> 把 6 条 ring 通道再复制一份，得到 12 个 channel，每个 rank 在两份里的前驱、后继相同。打印出来的第一行按 <code>rings.cc</code> 的格式是 <code>Channel 00/12 : 0 3 2 1 5 6 7 4</code>。这是模型结果套进源码流程推出来的，实际机器上还取决于上面省掉的那几步。</p>
+  </div></details>
+
+  <h2>实验一：三链环</h2>
+  <p>4 块 GPU 连成一个环，每对相邻 GPU 之间 3 条 NVLink，<span class="tex">c = 60</span>，<span class="tex">\texttt{totalBw} = 120</span>。最大路径带宽 60 不在速度表里，从 40 开始。</p>
+  <p>40 档和 30 档各放得下几条？第一条环闭合后，第二条是哪条？最后停在哪一档？</p>
+  <div class="loadrow"><button class="chip" data-load="1">在实验台载入实验一</button></div>
+  <div class="tex display">\left\lfloor \tfrac{60}{\color{#000001}{40}} \right\rfloor = 1,\qquad \left\lfloor \tfrac{60}{\color{#000001}{30}} \right\rfloor = 2</div>
+  <p>40 档每个方向只能走一条，第 4 步和第 8 步闭合正反两条环，得 <span class="tex">\color{#000003}{2}\times\color{#000001}{40} = 80</span>；每条链路每个方向剩 20，用不上。第 34 步降到 30，每个方向能走两条，第 51 步以 <span class="tex">\color{#000003}{4}\times\color{#000001}{30} = 120</span> 结束。</p>
+  <p>结论：速度档是离散的，容量不是速度整数倍时，余数就浪费了。降一档、多开通道，可以把余数收回来；比较标准 <span class="tex">\color{#000003}{k}\color{#000001}{s}</span> 决定要不要换。</p>
+
+  <h2>实验二：单链环</h2>
+  <p>同样 4 块 GPU 连成环，这次每对之间只有 1 条 NVLink。直觉可能是：一条链路只能给一条通道用。20 档能放几条环？第一条闭合后，第二条是哪条？</p>
+  <div class="loadrow"><button class="chip" data-load="2">在实验台载入实验二</button></div>
+  <p>第 4 步闭合 <span class="mono k-teal">0 1 2 3</span> 之后，第二条环从 GPU 0 出发，跳过 1（<span class="tex">r(0\to1) = 0</span>），走向 3：<span class="tex">r(0\to 3) = 20</span>，因为第一条环用的是 <span class="tex">3\to 0</span>，不是 <span class="tex">0 \to 3</span>。第 8 步闭合 <span class="mono k-teal">0 3 2 1</span>，<span class="tex">\color{#000003}{2}\times\color{#000001}{20} = 40 = \texttt{totalBw}</span>。</p>
+  <p>结论：NCCL 把每个方向当成独立的链路记账，<code>followPath</code> 只扣正向。所以单条 NVLink 能同时承载两条通道，一个方向一条；默认例子 20 档里的双链则在<b>同一方向</b>上承载了两条。一般地，有向链路在速度 <span class="tex">\color{#000001}{s}</span> 下承载 <span class="tex">\lfloor c/\color{#000001}{s} \rfloor</span> 条。</p>
+
+  <h2>实验三：K<sub>3,3</sub> 上的第二条环</h2>
+  <p>6 块 GPU 连成完全二部图 <span class="tex">K_{3,3}</span>：0、1、2 各连 3、4、5，全是单链，<span class="tex">\texttt{totalBw} = 3\times 20 = 60</span>。第一条环闭合后，第二条环是哪条？</p>
+  <div class="loadrow"><button class="chip" data-load="3">在实验台载入实验三</button></div>
+  <p>第 6 步闭合 <span class="mono k-teal">0 3 1 4 2 5</span>。第二条环从 0 跳过 3（<span class="tex">r(0\to3)=0</span>）走 0 → 4 → 1 → 3 → 2，到 GPU 2 卡住：3、4 已在环里，<span class="tex">r(2\to5) = 0</span>，因为第一条环用过 <span class="tex">2\to5</span>。第 11、12 步退掉 2 和 3，退回 GPU 1 才找到新出路：第 13 步走 <span class="tex">1\to5</span>（第一条环用的是 <span class="tex">1\to4</span>），随后 <span class="tex">5\to2</span> 也是空的，因为第一条环走的是反方向。第 16 步闭合 <span class="mono k-teal">0 4 1 5 2 3</span>，第 22 步闭合第三条，第 23 步以 <span class="tex">\color{#000003}{3}\times\color{#000001}{20} = 60</span> 结束。</p>
+  <p>结论：默认例子里，每次回溯都一路退回 GPU 0；这里回溯只退两步，就在 GPU 1 找到新出路。回溯不只是“这一档不行”的证明过程，它也在一条环内部纠正贪心的选择。按候选顺序最先试的边未必是好边，DFS 靠退回去换一条，把三条环都装下。</p>
+
+  <h2>实验四：NVSwitch 星形拓扑</h2>
+  <p>8 块 GPU 各用 12 条 NVLink 连到 NVSwitch（A100 每卡 12 条 NVLink）。拓扑图里这是一颗星：每块 GPU 一条上行 <span class="tex">g\to S</span>、一条下行 <span class="tex">S\to g</span>，容量都是 <span class="tex">12\times 20 = 240</span>。GPU 到 GPU 的路径是 <span class="tex">u\to S\to v</span>，两段都要扣。</p>
+  <p>在 NVSwitch 上，NCCL 不再给所有 GPU 打分，只看编号相邻的两块（<code>ncclTopoSearchNextGpuSortNvl</code>，ring 时先 <span class="tex">u-1</span> 后 <span class="tex">u+1</span>），注释写的是 NVSwitch 喜欢只和少数对端通信。40 档放得下几条？第一条环闭合后，第二条是哪条？要不要降档？</p>
+  <div class="loadrow"><button class="chip" data-load="4">在实验台载入实验四</button></div>
+  <p>任何顺序的环都只占每块 GPU 的一份上行和一份下行，所以顺序无所谓。模型里每条环都是 <span class="mono k-teal">0 7 6 5 4 3 2 1</span>，6 条之后</p>
+  <div class="tex display">\color{#000003}{6} \times \color{#000001}{40} = 240 = \texttt{totalBw}</div>
+  <p>第 49 步在最高档直接结束，没有一次回溯。结论：交换机把“排环”从组合问题变成了算术，<span class="tex">\color{#000003}{k} = \lfloor \text{上行容量} / \color{#000001}{s} \rfloor</span>。</p>
+  <details class="more"><summary>真实 NCCL 在这里的结果</summary><div class="body">
+    <p>真实搜索第一条通道先试 PCI 顺序 0, 1, …, 7，在 NVSwitch 上必然成功，后续通道照抄，所以环的方向和模型相反，条数一样。之后按源码：A100 的计算能力是 8.0，速度 40 ≥ 25 且不满足 <code>ccMin &gt; 80</code> 的例外，<code>ncclTopoDupChannels</code> 把 6 条翻成 12 条、每条 20；随后 pass 2 要求至少 12 条，30 档、40 档都凑不出（<span class="tex">\lfloor 240/30\rfloor = 8</span>），结果不变；<code>ncclTopoPostset</code> 再复制一份，共 24 个 channel。</p>
+    <p>较新的 NVSwitch 还能在交换机里做归约，那是另一种搜索模式（<code>NCCL_TOPO_PATTERN_NVLS</code>，<code>ncclTopoCompute</code> 要求 GPU 计算能力至少 9.0 才搜它），“NVLink SHARP：在交换机里归约”专门讲。</p>
+  </div></details>
+
+  <h2>对比：tree 用的是另一套形状</h2>
+  <p>ring 之外，NCCL 还要为 tree 算法找通道。节点内的 tree 用同一个 DFS，只是链不闭合：<code>ncclTopoSearchParams</code> 只给 ring 设置 <code>backToFirstRank</code>，tree 搜的是一条 GPU 链。它的通道数被钉死成 ring 的结果（<code>init.cc</code>：<code>treeGraph-&gt;minChannels = treeGraph-&gt;maxChannels = ringGraph-&gt;nChannels</code>），找不满就算没找到。</p>
+  <p>跨节点的形状则不靠搜索，而是公式：<code>trees.cc</code> 的 <code>ncclGetDtree</code> 在节点之间建两棵二叉树，第二棵是第一棵的镜像（rank r 换成 n−1−r，节点数为偶数时）或平移一位（奇数时）。</p>
+  <details class="more"><summary>双二叉树：每个节点在一棵树里当叶子</summary><div class="body">
+    <p>第一棵树 <code>ncclGetBtree</code>：rank r 的最低置位 bit 决定层次，奇数 rank 是叶子。镜像树把 r 映射为 <span class="tex">n-1-r</span>。n 为偶数时 <span class="tex">n-1-r</span> 与 r 奇偶相反，于是</p>
+    <div class="tex display">r\ \text{在树 0 是叶子} \iff r\ \text{奇} \iff n-1-r\ \text{偶} \iff r\ \text{在树 1 是内部节点}</div>
+    <p>叶子只和父节点交换数据，内部节点要和两个子节点、一个父节点交换。两棵树各传一半数据，每个节点在一棵树里轻、在另一棵里重，负载就摊平了。对 n = 2 到 16 逐个检查，偶数 n 时每个 rank 都满足这一点；奇数 n 时 rank 0 在两棵树里都是内部节点。</p>
+    <p>和 GPU 课程 “Ring AllReduce” 的代价模型对照：ring 要走 <span class="tex">2(n-1)</span> 步，延迟项随节点数线性增长；二叉树从叶到根只有约 <span class="tex">\log_2 n</span> 层，延迟项按对数增长。节点多、消息小时，这一项决定了谁快。</p>
+  </div></details>
+
+  <h2>小结</h2>
+  <p class="takeaway">通道搜索 = 在离散速度档上做带宽扣减的联合 DFS：走一条边扣 s，走不通加回去并回溯；一档搜完比较 k·s，碰到 totalBw 就停，否则只要下一档不低于最好速度的 0.49 倍就降档。</p>
+  <p>四个实验各对应一条性质：容量不是速度整数倍时降档能收回余数；有向链路两个方向各自记账；回溯能在一条环内部纠正贪心的选择；交换机星形拓扑上通道数就是上行容量除以速度。默认例子还显示了这个 DFS 的代价：同一组环会按不同先后被重复搜到。</p>
+
+  <h2>接下来</h2>
+  <p>搜索给出的只是每条通道的环顺序。环上的每一跳在运行时变成一条连接，由“连接 FIFO：step 计数与 8 槽信用”里的 8 槽缓冲和 head / tail 计数驱动；通道数越多，这样的连接就越多。</p>
+  <p>本课只看了单节点。跨节点时搜索从网卡出发、最后回到网卡（<code>backToNet</code>），环上跨节点的那一跳由主机线程驱动，“Proxy 线程与网络插件”讲这一跳。NVSwitch 上除了排环，还可以让交换机直接做归约，“NVLink SHARP：在交换机里归约”讲那条路。</p>
+
+  <!-- generated by courses/build_nav.py from the course manifest; do not hand-edit -->
+  <nav class="dag" aria-label="课程图"><!--DAGNAV--><div class="row"><span class="lbl">前置</span><a href="https://claude.ai/artifact/MgjwDZN9ZCcxMoWU1c9191">拓扑图与路径分类</a></div><div class="row"><span class="lbl">后续</span><span class="none">暂无</span></div><div class="row"><span class="lbl">课程图</span><a href="https://claude.ai/artifact/B9k9pchXJe79NvPswMgE77">分布式通信课程</a></div><!--/DAGNAV--></nav>
+</div>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
+<script id="logic">
+// ---- pure logic: no DOM. Extract this block and run it with node. ----
+// Model of NCCL's ring-channel search (src/graph/search.cc: ncclTopoCompute + ncclTopoSearchRec*), single node.
+// Simplifications (labelled as a model on the page): direct NVLink paths only (typeIntra = NVL), every ring starts
+// at GPU 0, no PCI-order / replay / sameChannels passes, no pass-2 speed raise, no ncclTopoDupChannels.
+const SPEEDS = [40, 30, 20, 18, 15, 12, 10, 9, 7, 6, 5, 4, 3];   // speedArrayIntra (sm < 90), GB/s per channel
+const MAXCH = 32;                                                  // ringGraph->maxChannels = MAXCHANNELS / 2
+const LINK_BW = 20;                                                // SM70/SM80_NVLINK_BW, GB/s per NVLink
+const DEF_BUDGET = 16384;                                          // NCCL_SEARCH_TIMEOUT = 1 << 14 calls
+const MAX_STATES = 4000;
+
+// samples: states where a ring question is asked inside a tier (everything between question points auto-plays).
+// Default: 8 = ring #2 at 40 (reverse direction), 16 = ring #3 at 40 (gives up: reopen), 140 = ring #2 at 20 (same ring
+// again on the double links), 164 = ring #5 at 20 (forced onto single links). Expected answers are asserted in selfTest().
+const PRESETS = [
+  {name: '默认：DGX-1V 式 8 卡', src: 'n=8; 0-1:1 0-2:1 0-3:2 0-4:2 1-2:2 1-3:1 1-5:2 2-3:2 2-6:1 3-7:1 4-5:1 4-6:1 4-7:2 5-6:2 5-7:1 6-7:2', samples: [8, 16, 140, 164]},
+  {name: '实验一：三链环', src: 'n=4; 0-1:3 1-2:3 2-3:3 3-0:3', samples: [4, 38]},
+  {name: '实验二：单链环', src: 'n=4; 0-1:1 1-2:1 2-3:1 3-0:1', samples: [4]},
+  {name: '实验三：K3,3', src: 'n=6; 0-3 0-4 0-5 1-3 1-4 1-5 2-3 2-4 2-5', perRing: true, samples: []},   // asks ring by ring: the repair inside ring #2 is the point
+  {name: '实验四：NVSwitch 8 卡', src: 'n=8; nvs=12', samples: [8]},
+];
+const SAMPLE_ANS = {0: {8: '0,4,7,6,5,1,2,3', 16: 'reopen', 140: '0,3,2,1,5,6,7,4', 164: '0,1,3,7,5,4,6,2'},
+                    1: {4: '0,3,2,1', 38: '0,1,2,3'}, 2: {4: '0,3,2,1'}, 4: {8: '0,7,6,5,4,3,2,1'}};
+
+function parseInput(src){
+  const toks = String(src).split(/[\s;,，；]+/).filter(Boolean);
+  if(!toks.length) throw new Error('输入为空：例如 “n=4; 0-1:2 1-2:1 2-3:2 3-0:1”，或 NVSwitch 写 “n=8; nvs=12”');
+  let N = null, nvs = null, budget = DEF_BUDGET; const edges = [];
+  for(const t of toks){
+    let m;
+    if((m = /^n=(\d+)$/i.exec(t))){ N = +m[1]; continue; }
+    if((m = /^nvs=(\d+)$/i.exec(t))){ nvs = +m[1]; continue; }
+    if((m = /^budget=(\d+)$/i.exec(t))){ budget = +m[1]; continue; }
+    if((m = /^(\d+)-(\d+)(?::(\d+))?$/.exec(t))){ edges.push([+m[1], +m[2], m[3] === undefined ? 1 : +m[3]]); continue; }
+    throw new Error('不认识 “' + t + '”：只认 n=GPU 数、u-v:链路数（如 0-3:2）、nvs=每卡链路数、budget=调用预算');
+  }
+  if(N === null) throw new Error('缺 GPU 数：在开头写 n=4 这样的项');
+  if(N < 3 || N > 8) throw new Error('GPU 数要在 3 到 8 之间（你写的是 ' + N + '）');
+  if(budget < 1 || budget > DEF_BUDGET) throw new Error('budget 要在 1 到 ' + DEF_BUDGET + ' 之间（NCCL 每次搜索的上限是 1<<14 = 16384 次调用）');
+  if(nvs !== null){
+    if(edges.length) throw new Error('nvs= 表示所有 GPU 只连 NVSwitch，不能再写 u-v 直连链路');
+    if(nvs < 1 || nvs > 18) throw new Error('nvs= 每卡链路数要在 1 到 18 之间');
+    return {N, nvs: true, up: Array(N).fill(nvs), b: LINK_BW, budget};
+  }
+  if(!edges.length) throw new Error('至少写一条链路，例如 0-1:2');
+  const cnt = Array.from({length: N}, () => Array(N).fill(0));
+  for(const [u, v, c] of edges){
+    if(u >= N || v >= N) throw new Error('链路 ' + u + '-' + v + ' 引用了不存在的 GPU：编号只能是 0 到 ' + (N - 1));
+    if(u === v) throw new Error('链路 ' + u + '-' + v + ' 两端相同');
+    if(c < 1 || c > 6) throw new Error('链路 ' + u + '-' + v + ' 的条数要在 1 到 6 之间');
+    if(cnt[u][v]) throw new Error('链路 ' + u + '-' + v + ' 写了两次');
+    cnt[u][v] = cnt[v][u] = c;
+  }
+  return {N, nvs: false, cnt, b: LINK_BW, budget};
+}
+
+// Directed links and paths. Mesh: path u->v is the single link u>v. NVSwitch: u>S then S>v.
+function buildGraph(t){
+  const links = [], idx = {};
+  const add = (a, b, cap) => { idx[a + '>' + b] = links.length; links.push({a, b, cap}); };
+  if(t.nvs) for(let g = 0; g < t.N; g++){ add(g, 'S', t.up[g] * t.b); add('S', g, t.up[g] * t.b); }
+  else for(let u = 0; u < t.N; u++) for(let v = 0; v < t.N; v++) if(u !== v && t.cnt[u][v] > 0) add(u, v, t.cnt[u][v] * t.b);
+  const P = Array.from({length: t.N}, (_, u) => Array.from({length: t.N}, (_, v) => {
+    if(u === v) return null;
+    if(t.nvs) return [idx[u + '>S'], idx['S>' + v]];
+    const i = idx[u + '>' + v]; return i === undefined ? null : [i];
+  }));
+  const pathBw = (u, v) => P[u][v] ? Math.min(...P[u][v].map(i => links[i].cap)) : 0;
+  // candidate order: ncclTopoSearchNextGpuSort (bw desc, then distance (g-u) mod N) / ...SortNvl (prev, next)
+  const ORD = Array.from({length: t.N}, (_, u) => {
+    if(t.nvs){ const p = (u - 1 + t.N) % t.N, n = (u + 1) % t.N; return p === n ? [p] : [p, n]; }
+    const c = [];
+    for(let i = 1; i < t.N; i++){ const g = (u + i) % t.N; if(P[u][g]) c.push({g, i, bw: pathBw(u, g)}); }
+    c.sort((x, y) => y.bw - x.bw || x.i - y.i);
+    return c.map(x => x.g);
+  });
+  let maxBw = 0, totalBw = 0;
+  for(let u = 0; u < t.N; u++) for(let v = 0; v < t.N; v++) maxBw = Math.max(maxBw, pathBw(u, v));
+  for(let u = 0; u < t.N; u++) totalBw = Math.max(totalBw, t.nvs ? t.up[u] * t.b : t.cnt[u].reduce((s, c) => s + c * t.b, 0));
+  return {links, P, ORD, maxBw, totalBw, pathBw};
+}
+
+// trace(t): states[k] = snapshot before event k; states[k].ev = the event that moves k -> k+1.
+// Events: ext (u->v, with candidates skipped for lack of bandwidth), close (last->0, a ring is done),
+// back (pop a GPU, give its edge's bandwidth back), reopen (channel c has no start left: undo ring c-1's closing edge),
+// exhaust (channel 0 has nothing left: this speed is fully searched), timeout (call budget used up),
+// lower / finish (speed-loop decision after a speed is done).
+function trace(t){
+  const G = buildGraph(t), N = t.N;
+  const states = [];
+  let si = 0;
+  while((SPEEDS[si] > G.maxBw || SPEEDS[si] > G.totalBw) && si < SPEEDS.length - 1) si++;
+  let best = {k: 0, s: 0, rings: []};
+  const tiers = [];
+  let s, rem, rings, cur, ptr, stackR, calls, kmax, kmaxRings, tierEnd = null, tierStart;
+  const newTier = () => { s = SPEEDS[si]; rem = G.links.map(l => l.cap); rings = []; cur = [0]; ptr = [0]; stackR = []; calls = 0; kmax = 0; kmaxRings = []; tierStart = true; };
+  newTier();
+  const snap = () => ({s, rem: rem.slice(), rings: rings.map(r => r.slice()), cur: cur.slice(), calls, kmax,
+                       best: {k: best.k, s: best.s, rings: best.rings.map(r => r.slice())},
+                       tiers: tiers.map(x => ({...x})), tierEnd: tierEnd ? {...tierEnd} : null, tierStart});
+  const fits = (u, v) => !!G.P[u][v] && G.P[u][v].every(i => rem[i] >= s);
+  const take = (u, v, d) => { for(const i of G.P[u][v]) rem[i] -= d * s; };
+  const endTier = end => { tierEnd = {s, k: kmax, end, calls}; };
+  while(true){
+    if(states.length > MAX_STATES) throw new Error('搜索太长（超过 ' + MAX_STATES + ' 步）：图里能放很多条环却始终碰不到 totalBw，DFS 要穷举所有通道排列。加一项 budget=200 之类的预算，或减少 GPU / 链路');
+    const st = snap(); tierStart = false;
+    if(tierEnd){
+      const te = tierEnd; let better = false;
+      if(te.k >= 1 && te.k * te.s > best.k * best.s){ best = {k: te.k, s: te.s, rings: kmaxRings.map(r => r.slice())}; better = true; }
+      tiers.push({...te, better});
+      let ev;
+      if(te.k >= MAXCH) ev = {kind: 'finish', why: 'perfect'};
+      else if(best.k * best.s >= G.totalBw) ev = {kind: 'finish', why: 'saturated'};
+      else if(si < SPEEDS.length - 1 && (best.k === 0 || SPEEDS[si + 1] / best.s > 0.49)) ev = {kind: 'lower', to: SPEEDS[si + 1]};
+      else ev = {kind: 'finish', why: si < SPEEDS.length - 1 ? 'ratio' : 'bottom', next: SPEEDS[si + 1]};
+      ev.better = better; ev.te = {...te};
+      st.ev = ev; states.push(st); tierEnd = null;
+      if(ev.kind === 'finish'){ const fin = snap(); fin.done = true; fin.ev = null; states.push(fin); return {states, G, t}; }
+      si++; newTier(); continue;
+    }
+    if(calls >= t.budget){ st.ev = {kind: 'timeout'}; states.push(st); endTier('budget'); continue; }
+    const d = cur.length - 1, u = cur[d];
+    if(cur.length === N){
+      if(ptr[d] === 0 && fits(u, 0)){
+        ptr[d] = 1; take(u, 0, 1); calls++; rings.push(cur.slice());
+        st.ev = {kind: 'close', from: u, ring: cur.slice()}; states.push(st);
+        if(rings.length > kmax){ kmax = rings.length; kmaxRings = rings.map(r => r.slice()); }
+        if(rings.length * s >= G.totalBw || rings.length >= MAXCH){ cur = [0]; ptr = [0]; endTier(rings.length >= MAXCH ? 'perfect' : 'saturated'); continue; }
+        stackR.push({cur, ptr}); cur = [0]; ptr = [0];
+        continue;
+      }
+      const closeFail = ptr[d] === 0 ? 'nobw' : 'tried';
+      ptr[d] = 1;
+      const v = cur.pop(); ptr.pop(); take(cur[cur.length - 1], v, -1);
+      st.ev = {kind: 'back', pop: v, closeFail, skipped: []}; states.push(st);
+      continue;
+    }
+    const C = G.ORD[u]; let j = ptr[d], v = -1; const skipped = [];
+    while(j < C.length){
+      const g = C[j]; j++;
+      if(cur.includes(g)) continue;
+      if(fits(u, g)){ v = g; break; }
+      skipped.push(g);
+    }
+    ptr[d] = j;
+    if(v >= 0){ take(u, v, 1); calls++; cur.push(v); ptr.push(0); st.ev = {kind: 'ext', from: u, to: v, skipped}; states.push(st); continue; }
+    if(cur.length === 1){
+      if(!stackR.length){ st.ev = {kind: 'exhaust', skipped}; states.push(st); endTier('exhausted'); continue; }
+      const fr = stackR.pop(), r = rings.pop();
+      cur = fr.cur; ptr = fr.ptr; take(cur[cur.length - 1], 0, -1);
+      st.ev = {kind: 'reopen', ring: r, skipped}; states.push(st);
+      continue;
+    }
+    const pv = cur.pop(); ptr.pop(); take(cur[cur.length - 1], pv, -1);
+    st.ev = {kind: 'back', pop: pv, skipped}; states.push(st);
+  }
+}
+
+// ---- prediction grouping (pure): what is asked at state k ----
+// tier: at the start of a speed, "how many rings will this speed hold?"  (soloTier = learner asked to go ring by ring)
+// ring: "what is the next ring that closes?" -> the ring, or reopen / exhaust / timeout if the DFS gives up first
+// decide: after a speed is done, "lower or finish?"
+const RING_END = new Set(['close', 'reopen', 'exhaust', 'timeout']);
+function question(T, k, soloTier){
+  const S = T.states, s = S[k];
+  if(!s || !s.ev) return null;
+  const e = s.ev;
+  if(e.kind === 'lower' || e.kind === 'finish') return {type: 'decide', ans: e.kind, to: k + 1};
+  if(s.tierStart && !soloTier){
+    let j = k; while(!(S[j].ev.kind === 'lower' || S[j].ev.kind === 'finish')) j++;
+    return {type: 'tier', ans: S[j].ev.te.k, to: j};
+  }
+  let j = k; while(!RING_END.has(S[j].ev.kind)) j++;
+  const ej = S[j].ev;
+  return {type: 'ring', ans: ej.kind === 'close' ? ej.ring.join(',') : ej.kind, to: j + 1, end: j};
+}
+// Question points (pure). Asked only here: every tier start (tier question, or ring by ring when that tier is in `solo`),
+// every speed decision, every ring boundary inside a solo tier, and the sampled ring questions. Between two question
+// points the stepper auto-plays, so every DFS step is shown but only the informative ones are predicted.
+function autoSamples(T){   // custom input: in each tier, ask about the ring right after the first one closes
+  const S = T.states, out = []; let seen = false;
+  for(let k = 0; k < S.length - 1; k++){
+    if(S[k].tierStart) seen = false;
+    if(S[k].ev.kind === 'close' && !seen){ seen = true; const n = S[k + 1];
+      if(n.ev && n.ev.kind !== 'lower' && n.ev.kind !== 'finish' && !n.tierStart) out.push(k + 1); }
+  }
+  return out;
+}
+function stopsOf(T, samples, solo){
+  const S = T.states, L = S.length - 1, out = new Set();
+  for(let k = 0; k < L; k++){
+    const e = S[k].ev;
+    if(e.kind === 'lower' || e.kind === 'finish') out.add(k);
+    if(S[k].tierStart){ out.add(k);
+      if(solo.has(k)){ let c = k, q = question(T, c, true); while(q.type === 'ring'){ c = q.to; out.add(c); q = question(T, c, false); } } }
+  }
+  for(const j of samples) if(j > 0 && j < L) out.add(j);
+  return [...out].sort((a, b) => a - b);
+}
+
+// ---- self-test against an independent oracle ----
+// Oracle: enumerate directed Hamiltonian cycles through 0 by permutations, then pack them by brute force
+// (multisets in non-decreasing cycle order) under integer per-arc capacities floor(cap / s). Shares no code with trace().
+function oracleCycles(t){
+  const N = t.N, out = [], rest = [];
+  for(let g = 1; g < N; g++) rest.push(g);
+  const arcOk = (u, v) => t.nvs ? true : t.cnt[u][v] > 0;
+  (function perm(pre, left){
+    if(!left.length){ const c = [0, ...pre]; for(let i = 0; i < N; i++) if(!arcOk(c[i], c[(i + 1) % N])) return; out.push(c); return; }
+    for(let i = 0; i < left.length; i++) perm([...pre, left[i]], left.slice(0, i).concat(left.slice(i + 1)));
+  })([], rest);
+  return out;
+}
+function arcsOf(t, c){   // resource keys a ring consumes, each once
+  const keys = [];
+  for(let i = 0; i < c.length; i++){
+    const u = c[i], v = c[(i + 1) % c.length];
+    if(t.nvs){ keys.push('up' + u, 'dn' + v); } else keys.push(u + '>' + v);
+  }
+  return keys;
+}
+function capUnits(t, key, s){
+  if(t.nvs) return Math.floor(t.up[+key.slice(2)] * t.b / s);
+  const [u, v] = key.split('>').map(Number); return Math.floor(t.cnt[u][v] * t.b / s);
+}
+function oracleMax(t, s, limit){
+  const cyc = oracleCycles(t).map(c => arcsOf(t, c));
+  const use = {}; let bestK = 0;
+  (function rec(start, k){
+    if(k > bestK) bestK = k;
+    if(bestK >= limit) return;
+    for(let i = start; i < cyc.length; i++){
+      if(cyc[i].every(key => (use[key] || 0) + 1 <= capUnits(t, key, s))){
+        cyc[i].forEach(key => use[key] = (use[key] || 0) + 1);
+        rec(i, k + 1);
+        cyc[i].forEach(key => use[key]--);
+        if(bestK >= limit) return;
+      }
+    }
+  })(0, 0);
+  return bestK;
+}
+function cutBound(t, s){   // every ring leaves every GPU once: k <= floor(out(u)/s) per link, summed, min over u
+  let m = Infinity;
+  for(let u = 0; u < t.N; u++){
+    let units = 0;
+    if(t.nvs) units = Math.floor(t.up[u] * t.b / s);
+    else for(let v = 0; v < t.N; v++) if(t.cnt[u][v]) units += Math.floor(t.cnt[u][v] * t.b / s);
+    m = Math.min(m, units);
+  }
+  return m;
+}
+function checkTrace(t, label, exactLimit){
+  const T = trace(t), S = T.states;
+  const totalBw = (() => { let m = 0; for(let u = 0; u < t.N; u++) m = Math.max(m, t.nvs ? t.up[u] * t.b : t.cnt[u].reduce((a, c) => a + c * t.b, 0)); return m; })();
+  // 1. residuals at every state equal capacity minus s * (uses by finished rings + partial path), recomputed independently
+  for(let k = 0; k < S.length; k++){
+    const st = S[k], used = {};
+    const addRing = (c, closed) => { const n = closed ? c.length : c.length - 1;
+      for(let i = 0; i < n; i++){ const u = c[i], v = c[(i + 1) % c.length];
+        const keys = t.nvs ? [u + '>S', 'S>' + v] : [u + '>' + v];
+        keys.forEach(x => used[x] = (used[x] || 0) + 1); } };
+    st.rings.forEach(r => addRing(r, true)); addRing(st.cur, false);
+    T.G.links.forEach((l, i) => {
+      const exp = l.cap - st.s * (used[l.a + '>' + l.b] || 0);
+      if(exp !== st.rem[i]) throw new Error(label + ' 第 ' + k + ' 步: 链路 ' + l.a + '>' + l.b + ' 剩余 ' + st.rem[i] + '，应为 ' + exp);
+      if(st.rem[i] < 0) throw new Error(label + ' 第 ' + k + ' 步: 剩余带宽为负');
+    });
+    if(new Set(st.cur).size !== st.cur.length) throw new Error(label + ': 部分环里有重复 GPU');
+  }
+  // 1b. each forward move: the chosen GPU fits, every skipped one does not, and on a fresh visit (not right after a
+  //     backtrack) every free GPU ahead of it in NCCL's order was skipped. Order recomputed here independently.
+  const resid = (st, u, v) => { const keys = t.nvs ? [u + '>S', 'S>' + v] : [u + '>' + v];
+    return Math.min(...keys.map(x => { const i = T.G.links.findIndex(l => l.a + '>' + l.b === x); return i < 0 ? -1 : st.rem[i]; })); };
+  for(let k = 0; k < S.length; k++){
+    const st = S[k], e = st.ev; if(!e || e.kind !== 'ext') continue;
+    const u = e.from;
+    const cand = t.nvs ? [(u + t.N - 1) % t.N, (u + 1) % t.N].filter((g, i, a) => a.indexOf(g) === i)
+      : Array.from({length: t.N}, (_, g) => g).filter(g => g !== u && t.cnt[u][g] > 0)
+          .sort((x, y) => t.cnt[u][y] - t.cnt[u][x] || ((x - u + t.N) % t.N) - ((y - u + t.N) % t.N));
+    const free = cand.filter(g => !st.cur.includes(g)), pos = free.indexOf(e.to);
+    if(pos < 0 || resid(st, u, e.to) < st.s) throw new Error(label + ' 第 ' + k + ' 步: 选了不合法的 ' + e.to);
+    for(const g of e.skipped) if(resid(st, u, g) >= st.s) throw new Error(label + ' 第 ' + k + ' 步: 跳过了够带宽的 ' + g);
+    const fresh = !(k > 0 && (S[k - 1].ev.kind === 'back' || S[k - 1].ev.kind === 'reopen'));
+    if(fresh) for(const g of free.slice(0, pos)) if(!e.skipped.includes(g))
+      throw new Error(label + ' 第 ' + k + ' 步: 候选顺序错误，' + g + ' 应在 ' + e.to + ' 之前');
+  }
+  // 2. per speed: found k vs brute force
+  const fin = S[S.length - 1];
+  const oracleTiers = [];
+  let cut = false;
+  for(const te of fin.tiers){
+    const bound = cutBound(t, te.s);
+    if(te.k > bound) throw new Error(label + ' ' + te.s + ' 档: k=' + te.k + ' 超过割界 ' + bound);
+    let mx = null;
+    if(te.end === 'saturated'){ if(te.k * te.s < totalBw) throw new Error(label + ': 饱和判定错误'); mx = te.k; }
+    else { mx = oracleMax(t, te.s, Math.min(bound, exactLimit)); if(te.k > mx) throw new Error(label + ' ' + te.s + ' 档: 找到 ' + te.k + ' 条，穷举最多 ' + mx); }
+    if(te.end === 'exhausted' && te.k !== mx) throw new Error(label + ' ' + te.s + ' 档: 穷尽却只找到 ' + te.k + ' 条，穷举有 ' + mx);
+    if(te.end === 'budget') cut = true;
+    oracleTiers.push({s: te.s, k: mx});
+  }
+  // 3. speed loop re-derived from the oracle's per-speed maxima (only when no tier was cut by the budget)
+  if(!cut){
+    let i = 0; while((SPEEDS[i] > T.G.maxBw || SPEEDS[i] > totalBw) && i < SPEEDS.length - 1) i++;
+    let bk = 0, bs = 0; const seq = [];
+    for(;;){
+      const s = SPEEDS[i], k = Math.min(oracleMax(t, s, cutBound(t, s)), MAXCH);
+      seq.push(s + ':' + k);
+      if(k >= 1 && k * s > bk * bs){ bk = k; bs = s; }
+      if(k >= MAXCH || bk * bs >= totalBw) break;
+      if(i < SPEEDS.length - 1 && (bk === 0 || SPEEDS[i + 1] / bs > 0.49)){ i++; continue; }
+      break;
+    }
+    const got = fin.tiers.map(x => x.s + ':' + x.k).join(' ');
+    if(seq.join(' ') !== got) throw new Error(label + ': 档位序列 ' + got + '，oracle ' + seq.join(' '));
+    if(bk !== fin.best.k || bs !== fin.best.s) throw new Error(label + ': 最终结果不同');
+  }
+  // 4. every saved best ring set is feasible at its speed
+  if(fin.best.k){
+    const use = {};
+    for(const r of fin.best.rings){
+      if(r.length !== t.N || new Set(r).size !== t.N || r[0] !== 0) throw new Error(label + ': 结果里有非法环');
+      arcsOf(t, r).forEach(key => use[key] = (use[key] || 0) + 1);
+    }
+    for(const key in use) if(use[key] > capUnits(t, key, fin.best.s)) throw new Error(label + ': 结果超出链路容量 ' + key);
+  }
+  // 5. every question is well-formed and lands on a later state
+  for(let k = 0; k < S.length - 1; k++) for(const solo of [false, true]){
+    const q = question(T, k, solo); if(!q || !(q.to > k) || q.to >= S.length) throw new Error(label + ': 第 ' + k + ' 步问题越界');
+  }
+  return {T, steps: S.length - 1, tiers: fin.tiers.map(x => x.s + ':' + x.k + '(' + x.end + ')').join(' '), best: fin.best.k + '×' + fin.best.s, cut};
+}
+function mulberry32(a){ return function(){ a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+function selfTest(){
+  const lines = [];
+  PRESETS.forEach(p => { const r = checkTrace(parseInput(p.src), p.name, 64); lines.push(p.name + ': ' + r.steps + ' 步，' + r.tiers + ' → ' + r.best); });
+  // sampled ring questions: each is a ring question inside a tier (not a tier start or decision) with the expected answer;
+  // walking the question points with correct answers asks each point once and ends at the last state
+  PRESETS.forEach((p, pi) => {
+    const t = parseInput(p.src), T = trace(t), S = T.states, L = S.length - 1;
+    for(const j of p.samples){
+      const q = question(T, j, false);
+      if(!(j > 0 && j < L) || S[j].tierStart || q.type !== 'ring') throw new Error(p.name + ': 采样点 ' + j + ' 不是档内的环问题');
+      if((SAMPLE_ANS[pi] || {})[j] !== undefined && q.ans !== SAMPLE_ANS[pi][j]) throw new Error(p.name + ': 采样点 ' + j + ' 答案 ' + q.ans + '，应为 ' + SAMPLE_ANS[pi][j]);
+    }
+    for(const j in (SAMPLE_ANS[pi] || {})) if(!p.samples.includes(+j)) throw new Error(p.name + ': 缺采样点 ' + j);
+    const solo = new Set(p.perRing ? S.map((s, i) => s.tierStart ? i : -1).filter(i => i >= 0) : []);
+    const stops = stopsOf(T, p.samples, solo); let asked = [];
+    for(const k of stops){ const q = question(T, k, solo.has(k)); if(!q) throw new Error(p.name + ': 问题点 ' + k + ' 没有问题'); asked.push(q.type[0]); }
+    if(new Set(stops).size !== stops.length || stops[stops.length - 1] !== L - 1) throw new Error(p.name + ': 问题点序列错误');
+    // the prose says every tier count of the presets equals the cut bound
+    for(const te of S[L].tiers) if(te.k !== cutBound(t, te.s)) throw new Error(p.name + ' ' + te.s + ' 档: k=' + te.k + ' 不等于割界 ' + cutBound(t, te.s));
+    lines.push(p.name + ': 问题点 ' + stops.join(',') + '（' + asked.join('') + '）');
+  });
+  // the prose's gap example: at 20 the cut bound is 3, the DFS exhausts with 2, and brute force also gives 2
+  { const t = parseInput('n=4; 0-1 0-2:2 1-3:2 2-3'), S = trace(t).states, te = S[S.length - 1].tiers.find(x => x.s === 20);
+    if(cutBound(t, 20) !== 3 || te.k !== 2 || te.end !== 'exhausted' || oracleMax(t, 20, 3) !== 2) throw new Error('割界反例不成立');
+    lines.push('割界反例：20 档割界 3，DFS 2，穷举 2'); }
+  // experiment 3 must show a dead end repaired inside one ring: back, then a forward move from a GPU other than 0, then close
+  { const S = trace(parseInput(PRESETS[3].src)).states; let rec = 0;
+    for(let k = 0; k + 1 < S.length; k++) if(S[k].ev && S[k].ev.kind === 'back' && S[k + 1].ev && S[k + 1].ev.kind === 'ext' && S[k + 1].cur.length > 1){
+      let j = k + 1; while(S[j].ev.kind === 'ext') j++; if(S[j].ev.kind === 'close') rec++; }
+    if(!rec) throw new Error('实验三应当包含环内回溯后闭环');
+    lines.push('实验三：环内回溯后闭环 ' + rec + ' 次'); }
+  const rnd = mulberry32(20261111); let n = 0, cutRuns = 0, skipped = 0;
+  for(let it = 0; it < 400; it++){
+    const N = 3 + Math.floor(rnd() * 4), nvs = rnd() < 0.15;
+    let src = 'n=' + N + ';';
+    if(nvs) src += ' nvs=' + (1 + Math.floor(rnd() * 8));
+    else for(let u = 0; u < N; u++) for(let v = u + 1; v < N; v++){ const r = rnd(); const c = r < 0.3 ? 0 : r < 0.65 ? 1 : r < 0.9 ? 2 : 3; if(c) src += ' ' + u + '-' + v + ':' + c; }
+    if(!/-/.test(src) && !nvs) continue;
+    if(rnd() < 0.3) src += ' budget=' + (5 + Math.floor(rnd() * 60));
+    let r; try{ r = checkTrace(parseInput(src), 'random#' + it + ' [' + src + ']', 64); }
+    catch(e){ if(/搜索太长/.test(e.message)){ skipped++; continue; } throw e; }
+    { const T = r.T, L = T.states.length - 1, sm = autoSamples(T);
+      for(const solo of [new Set(), new Set(T.states.map((s, i) => s.tierStart ? i : -1).filter(i => i >= 0))]){
+        const st = stopsOf(T, sm, solo);
+        if(st[st.length - 1] !== L - 1) throw new Error('random#' + it + ': 最后一个问题点不是最后的决定');
+        for(const k of st){ const q = question(T, k, solo.has(k)); if(!q || q.to <= k) throw new Error('random#' + it + ': 问题点 ' + k + ' 无效'); }
+      }
+      for(const j of sm) if(T.states[j].tierStart || question(T, j, false).type !== 'ring') throw new Error('random#' + it + ': 自动采样点 ' + j + ' 无效'); }
+    n++; if(r.cut) cutRuns++;
+  }
+  const bad = ['', '0-1:2', 'n=2; 0-1', 'n=4; 0-5', 'n=4; 0-0', 'n=4; 0-1:9', 'n=4; 0-1 0-1', 'n=4; nvs=4 0-1', 'n=4; x', 'n=4; 0-1 budget=0'];
+  for(const b of bad){ let threw = false; try{ parseInput(b); }catch(e){ threw = true; } if(!threw) throw new Error('parser accepted ' + b); }
+  lines.push('SELFTEST PASS: ' + PRESETS.length + ' presets + ' + n + ' random graphs agree with the brute-force packing oracle (' + cutRuns + ' cut by budget, ' + skipped + ' too long, skipped)');
+  return lines;
+}
+if(typeof window === 'undefined' && typeof module !== 'undefined'){
+  for(const l of selfTest()) console.log(l);
+}
+</script>
+<script>
+const $=s=>document.querySelector(s);
+// KaTeX renders to native MathML; placeholder colors are remapped to theme tokens so both themes work.
+const TEXCOL={'#000001':'var(--blue)','#000002':'var(--yellow)','#000003':'var(--teal)','#000004':'var(--red)'};
+function renderTex(){
+  document.querySelectorAll('.tex').forEach(el=>{
+    const tex=el.dataset.src||el.textContent; el.dataset.src=tex;
+    if(window.katex){ try{ katex.render(tex,el,{output:'mathml',colorIsTextColor:true,displayMode:el.classList.contains('display'),throwOnError:false});
+      el.querySelectorAll('[mathcolor]').forEach(n=>{const c=TEXCOL[n.getAttribute('mathcolor').toLowerCase()]; if(c){n.removeAttribute('mathcolor'); n.style.color=c;}}); return; }catch(e){} }
+    el.textContent=tex;
+  });
+}
+$('#openAll').addEventListener('click',()=>document.querySelectorAll('details.more').forEach(d=>d.open=true));
+$('#closeAll').addEventListener('click',()=>document.querySelectorAll('details.more').forEach(d=>d.open=false));
+
+// k = shown state; frontier = first state not yet reached. Questions are asked only at question points at or past the
+// frontier, so stepping back reviews revealed steps and an answered question is never asked (or scored) twice.
+let T,k=0,frontier=0,score={ok:0,n:0},flash=null,solo=new Set(),guess=[0],stops=new Set(),timer=null;
+const presetBox=$('#presets'), choiceBox=$('#choices');
+PRESETS.forEach((p,j)=>{const b=document.createElement('button');b.type='button';b.className='chip';b.textContent=p.name;b.dataset.p=j;b.addEventListener('click',()=>load(p.src));presetBox.append(b)});
+document.querySelectorAll('[data-load]').forEach(b=>b.addEventListener('click',()=>{load(PRESETS[+b.dataset.load].src);$('#lab').scrollIntoView({behavior:'smooth',block:'start'})}));
+$('#custom').addEventListener('submit',e=>{e.preventDefault();load($('#customInput').value)});
+
+function load(src){
+  let inp,tr; try{ inp=parseInput(src); tr=trace(inp); }catch(err){ const e=$('#err'); e.textContent=err.message; e.hidden=false; return; }
+  stopPlay(); $('#err').hidden=true; $('#customInput').value=src; T=tr; T.src=src; k=0; frontier=0; score={ok:0,n:0}; flash=null; solo=initSolo(src); stops=stopSet(); guess=[0];
+  presetBox.querySelectorAll('.chip').forEach(b=>b.setAttribute('aria-pressed',String(PRESETS[+b.dataset.p].src===src)));
+  render();
+}
+const presetOf=src=>PRESETS.find(p=>p.src===src);
+function initSolo(src){ const p=presetOf(src); return new Set(p&&p.perRing?T.states.map((s,i)=>s.tierStart?i:-1).filter(i=>i>=0):[]); }
+function stopSet(){ const p=presetOf(T.src); return new Set(stopsOf(T,p?p.samples:autoSamples(T),solo)); }
+const last=()=>T.states.length-1;
+const predicting=()=>$('#predict').checked&&k<last();
+const curQ=()=>predicting()&&k>=frontier&&stops.has(k)?question(T,k,solo.has(k)):null;
+function nextStop(){ for(let j=k+1;j<last();j++) if(j>=frontier&&stops.has(j)) return j; return last(); }
+const AUTO_MAX=60, AUTO_MS=70;   // auto-play at most this many steps; longer runs (and reduced motion) jump
+const reduced=()=>!!(window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+function stopPlay(){ if(timer){ clearInterval(timer); timer=null; } }
+function playTo(target){
+  stopPlay();
+  if(target-k>AUTO_MAX||reduced()){ k=target; frontier=Math.max(frontier,k); render(); return; }
+  timer=setInterval(()=>{ k++; frontier=Math.max(frontier,k); if(k>=target) stopPlay(); render(); },AUTO_MS);
+  render();
+}
+const esc=t=>String(t).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+const ringTxt=r=>r.join(' ');
+
+// ---- layout ----
+function positions(t){
+  const P=[];
+  if(!t.nvs&&t.N===8){ // cube projection: front face 0-3, back face 4-7, depth edges i <-> i+4
+    const F=[[40,130],[190,130],[190,270],[40,270]], B=[[130,40],[290,30],[300,175],[150,200]];
+    return F.concat(B);
+  }
+  const cx=170,cy=158,R=t.nvs?122:118;
+  for(let g=0;g<t.N;g++){const a=-Math.PI/2+2*Math.PI*g/t.N;P.push([cx+R*Math.cos(a),cy+R*Math.sin(a)]);}
+  return P;
+}
+const SW=[170,158];
+function arrowPath(a,b,r1,r2,bend){
+  const dx=b[0]-a[0],dy=b[1]-a[1],L=Math.hypot(dx,dy)||1,ux=dx/L,uy=dy/L;
+  const p=[a[0]+ux*r1,a[1]+uy*r1],q=[b[0]-ux*r2,b[1]-uy*r2];
+  const mx=(p[0]+q[0])/2-uy*bend,my=(p[1]+q[1])/2+ux*bend;
+  return `M${p[0].toFixed(1)},${p[1].toFixed(1)} Q${mx.toFixed(1)},${my.toFixed(1)} ${q[0].toFixed(1)},${q[1].toFixed(1)}`;
+}
+function hopSegs(t,P,u,v){ // list of [from,to,r1,r2] for path u->v
+  if(t.nvs) return [[P[u],SW,18,16],[SW,P[v],16,18]];
+  return [[P[u],P[v],18,18]];
+}
+
+function describe(ev,st){
+  if(!ev) return '';
+  const s=st.s, G=T.G, rr=(u,v)=>Math.min(...G.P[u][v].map(i=>st.rem[i]));
+  const sk=ev.skipped&&ev.skipped.length?`（跳过 ${ev.skipped.map(g=>`${g}：剩 ${rr(ev.from!==undefined?ev.from:st.cur[st.cur.length-1],g)}`).join('，')}，都 < ${s}）`:'';
+  switch(ev.kind){
+    case 'ext': return `GPU ${ev.from} → ${ev.to}：剩 ${rr(ev.from,ev.to)} ≥ ${s}，扣掉 ${s}${sk}`;
+    case 'close': return `GPU ${ev.from} → 0 闭环（剩 ${rr(ev.from,0)} ≥ ${s}）：第 ${st.rings.length+1} 条通道 ${ringTxt(ev.ring)}`;
+    case 'back': {const u=st.cur[st.cur.length-2], v=ev.pop;
+      const why=ev.closeFail==='nobw'?`${v} → 0 只剩 ${rr(v,0)} < ${s}，闭不上`:ev.closeFail==='tried'?`这条环之后的通道都已试过`:`GPU ${v} 没有可走的候选${sk}`;
+      return `回溯：${why}；退回 ${u}，把 ${u} → ${v} 的 ${s} 加回去`;}
+    case 'reopen': return `第 ${st.rings.length+1} 条通道在 GPU 0 无路可走${sk}：重开第 ${st.rings.length} 条环 ${ringTxt(ev.ring)}，加回它闭环边的 ${s}`;
+    case 'exhaust': return `GPU 0 的候选都试过${sk}：${s} 档搜完，最多 ${st.kmax} 条`;
+    case 'timeout': return `调用预算 ${T.t.budget} 用完：${s} 档到此为止，最多 ${st.kmax} 条`;
+    case 'lower': case 'finish': {
+      const te=ev.te, b=st.best, nb=ev.better?{k:te.k,s:te.s}:b, prod=`${te.k}×${te.s} = ${te.k*te.s}`;
+      const upd=ev.better?`${prod} > ${b.k*b.s}，成为最好结果`:`${prod}，不比最好的 ${b.k}×${b.s} = ${b.k*b.s} 大`;
+      if(ev.kind==='lower') return `${upd}；${nb.k?`${nb.k*nb.s} < totalBw = ${G.totalBw}，${ev.to}/${nb.s} = ${(ev.to/nb.s).toFixed(2)} > 0.49`:'还没有任何解'} → 降到 ${ev.to}`;
+      if(ev.why==='saturated') return `${upd}；${nb.k*nb.s} ≥ totalBw = ${G.totalBw} → 结束`;
+      if(ev.why==='ratio') return `${upd}；${ev.next}/${nb.s} = ${(ev.next/nb.s).toFixed(2)} ≤ 0.49 → 结束`;
+      if(ev.why==='perfect') return `${upd}；通道数达到上限 ${MAXCH} → 结束`;
+      return `${upd}；速度表到底 → 结束`;
+    }
+  }
+  return '';
+}
+
+function render(){
+  const s=T.states[k], prev=k>0?T.states[k-1]:null, q=curQ(), pred=!!q, t=T.t, G=T.G;
+  $('#lab').classList.toggle('predicting',pred);
+  // ladder
+  const done={}; s.tiers.forEach(x=>done[x.s]=x);
+  const lad=$('#ladder'); lad.innerHTML='';
+  let first=SPEEDS.findIndex(v=>v<=G.maxBw&&v<=G.totalBw); if(first<0) first=SPEEDS.length-1;
+  SPEEDS.slice(first).forEach(v=>{ const d=done[v], el=document.createElement('span');
+    el.className='rung'+(v===s.s&&!s.done?' cur':'')+(d?' doneR':'')+(s.best.k&&v===s.best.s?' bestR':'');
+    el.innerHTML=d?`${v} <span class="kk">×${d.k}</span>`:String(v); lad.append(el); });
+  // graph
+  const P=positions(t); let svg=`<svg class="topo" viewBox="0 0 340 310" role="img" aria-label="GPU 拓扑">`;
+  svg+=`<defs>${['path','ring','back','guess'].map(c=>`<marker id="m-${c}" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="mk-${c}"/></marker>`).join('')}</defs>`;
+  if(t.nvs){ for(let g=0;g<t.N;g++) svg+=`<line class="lnk" x1="${P[g][0]}" y1="${P[g][1]}" x2="${SW[0]}" y2="${SW[1]}" stroke-width="${Math.min(10,1+t.up[g]*0.6)}"/>`;
+    svg+=`<g class="sw"><rect x="${SW[0]-30}" y="${SW[1]-13}" width="60" height="26" rx="6"/><text x="${SW[0]}" y="${SW[1]}">NVSwitch</text></g>`; }
+  else for(let u=0;u<t.N;u++) for(let v=u+1;v<t.N;v++) if(t.cnt[u][v]) svg+=`<line class="lnk" x1="${P[u][0]}" y1="${P[u][1]}" x2="${P[v][0]}" y2="${P[v][1]}" stroke-width="${2.5*t.cnt[u][v]}"/>`;
+  const arrows=(seq,cls,closed)=>{ let o=''; const n=closed?seq.length:seq.length-1;
+    for(let i=0;i<n;i++){ const u=seq[i],v=seq[(i+1)%seq.length]; for(const [a,b,r1,r2] of hopSegs(t,P,u,v)) o+=`<path class="arr ${cls}" d="${arrowPath(a,b,r1,r2,cls==='guess'?-10:10)}" marker-end="url(#m-${cls})"/>`; }
+    return o; };
+  const lastEv=prev?prev.ev:null;
+  if(!pred&&lastEv&&lastEv.kind==='close') svg+=arrows(lastEv.ring,'ring',true);
+  else svg+=arrows(s.cur,'path',false);
+  if(!pred&&lastEv&&lastEv.kind==='back'){ const u=s.cur[s.cur.length-1]; for(const [a,b,r1,r2] of hopSegs(t,P,u,lastEv.pop)) svg+=`<path class="arr back" d="${arrowPath(a,b,r1,r2,10)}" marker-end="url(#m-back)"/>`; }
+  if(q&&q.type==='ring'&&guess.length>1) svg+=arrows(guess,'guess',guess.length===t.N);
+  const skipSet=new Set(!pred&&lastEv&&lastEv.skipped?lastEv.skipped:[]);
+  const inPath=new Set((!pred&&lastEv&&lastEv.kind==='close')?[]:s.cur), head=s.cur[s.cur.length-1];
+  const ringLive=q&&q.type==='ring';
+  for(let g=0;g<t.N;g++){
+    const cls=['gpu']; if(inPath.has(g)) cls.push('inpath'); if(inPath.has(g)&&g===head&&s.cur.length>0) cls.push('head');
+    if(skipSet.has(g)) cls.push('skip'); if(ringLive&&guess.includes(g)&&g!==0) cls.push('guess'); if(ringLive&&!guess.includes(g)) cls.push('live');
+    svg+=`<g class="${cls.join(' ')}" data-g="${g}" ${ringLive&&!guess.includes(g)?'tabindex="0" role="button"':''} aria-label="GPU ${g}"><circle cx="${P[g][0]}" cy="${P[g][1]}" r="17"/><text x="${P[g][0]}" y="${P[g][1]}">${g}</text></g>`;
+  }
+  svg+='</svg>';
+  $('#graph').innerHTML=svg;
+  $('#graph').querySelectorAll('.gpu').forEach(el=>{ const g=+el.dataset.g;
+    el.addEventListener('click',()=>pickGpu(g)); el.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();pickGpu(g);}}); });
+  // residual matrix
+  const hit=new Set(), ret=new Set();
+  if(!pred&&lastEv){ const mark=(u,v,set)=>{ if(G.P[u]&&G.P[u][v]) G.P[u][v].forEach(i=>set.add(i)); };
+    if(lastEv.kind==='ext') mark(lastEv.from,lastEv.to,hit);
+    if(lastEv.kind==='close') mark(lastEv.from,0,hit);
+    if(lastEv.kind==='back') mark(s.cur[s.cur.length-1],lastEv.pop,ret);
+    if(lastEv.kind==='reopen') mark(prev.ev.ring[prev.ev.ring.length-1],0,ret); }
+  const cell=i=>{ if(i===undefined) return '<td class="nil">·</td>'; const r=s.rem[i], c=G.links[i].cap;
+    const used=c?(c-r)/c:0, low=!pred&&r<s.s;
+    return `<td class="${low?'low':''}${hit.has(i)?' hit':''}${ret.has(i)?' ret':''}" style="background:color-mix(in oklab, var(--teal) ${Math.round(used*45)}%, var(--panel))" title="剩余 ${r} / 容量 ${c}">${r}</td>`; };
+  const idx={}; G.links.forEach((l,i)=>idx[l.a+'>'+l.b]=i);
+  let mx='<table class="mx"><tr><th></th>';
+  if(t.nvs){ for(let g=0;g<t.N;g++) mx+=`<th>${g}</th>`; mx+='</tr><tr><th>g→S</th>'; for(let g=0;g<t.N;g++) mx+=cell(idx[g+'>S']); mx+='</tr><tr><th>S→g</th>'; for(let g=0;g<t.N;g++) mx+=cell(idx['S>'+g]); mx+='</tr>'; }
+  else { for(let v=0;v<t.N;v++) mx+=`<th>${v}</th>`; mx+='</tr>';
+    for(let u=0;u<t.N;u++){ mx+=`<tr><th>${u}</th>`; for(let v=0;v<t.N;v++) mx+=u===v?'<td class="nil"></td>':cell(idx[u+'>'+v]); mx+='</tr>'; } }
+  $('#mxwrap').innerHTML=mx+'</table>';
+  $('#ord').innerHTML='<span>候选顺序</span>'+G.ORD.map((o,u)=>`<span><b>${u}</b>: ${o.join(' ')}</span>`).join('');
+  // question pane
+  choiceBox.innerHTML=''; $('#guessline').innerHTML='';
+  const mk=(label,fn,cls,flashId)=>{ const b=document.createElement('button'); b.type='button'; b.className='choice'+(cls?' '+cls:''); b.textContent=label; b.tabIndex=pred?0:-1;
+    if(flash&&flashId!==undefined){ if(flash.g===flashId) b.classList.add(flash.ok?'good':'bad'); if(!flash.ok&&flash.ans===flashId) b.classList.add('good'); }
+    b.addEventListener('click',fn); choiceBox.append(b); return b; };
+  let title, who;
+  if(q&&q.type==='tier'){
+    title=`${s.s} 档最终能放下几条环？`; who=`现在从头搜 <b class="k-blue">${s.s}</b> GB/s 一档。每条有向链路在这一档能承载 ⌊剩余 / ${s.s}⌋ 条。`;
+    const M=Math.max(8,Math.floor(G.totalBw/s.s));
+    for(let n=0;n<=M;n++) mk(String(n),()=>answer(n),'num');
+    mk('逐环预测',()=>{stopPlay();solo.add(k);stops=stopSet();flash=null;render();});
+  } else if(q&&q.type==='ring'){
+    title='下一条闭合的环是哪条？'; who=`按候选顺序和剩余带宽（≥ <b class="k-blue">${s.s}</b>）走，必要时回溯。依次选 GPU 拼出整条环，或者判断它放不下。`;
+    $('#guessline').innerHTML='<span class="g0">0</span> '+guess.slice(1).map(g=>'→ '+g).join(' ')+(guess.length<t.N?' → ?':' → 0');
+    for(let g=0;g<t.N;g++) if(!guess.includes(g)) mk('GPU '+g,()=>pickGpu(g),'num');
+    if(guess.length>1) mk('撤销',()=>{guess.pop();render();});
+    if(s.rings.length) mk('与上一条相同',()=>answer(s.rings[s.rings.length-1].join(',')));
+    mk('放不下：重开上一条环',()=>answer('reopen'));
+    mk('放不下：本档搜完',()=>answer('exhaust'));
+    mk('预算用完',()=>answer('timeout'));
+  } else if(q&&q.type==='decide'){
+    const te=s.tierEnd;
+    title=`${te.s} 档搜完：降档还是结束？`; who=`这一档最多 <b class="k-teal">${te.k}</b> 条，${te.k}×${te.s} = ${te.k*te.s}；此前最好 ${s.best.k}×${s.best.s} = ${s.best.k*s.best.s}；totalBw = ${G.totalBw}。`;
+    const nx=SPEEDS[SPEEDS.indexOf(te.s)+1];
+    if(nx!==undefined) mk(`降到 ${nx}`,()=>answer('lower'),'','lower');
+    mk('结束',()=>answer('finish'),'','finish');
+  } else {
+    title=s.done?'搜索结束':(prev?'刚才这一步':'起点'); who='';
+    if(flash&&flash.q){ // show what the prediction was about
+      const fq=flash.q; who=(flash.ok?'<span class="k-teal">✓</span> ':'<span class="k-red">✗</span> ')+(fq.type==='tier'?`你答 ${flash.g} 条，实际 ${flash.ans} 条。`:fq.type==='ring'?`你答：${fmtAns(flash.g)}；实际：${fmtAns(flash.ans)}。`:`你答：${flash.g==='lower'?'降档':'结束'}；实际：${flash.ans==='lower'?'降档':'结束'}。`);
+    }
+    if($('#predict').checked&&!s.done&&!timer){ const b=document.createElement('button'); b.type='button'; b.className='btn'; b.textContent='播放到下一问';
+      b.addEventListener('click',()=>{flash=null;guess=[0];playTo(nextStop());}); choiceBox.append(b); }
+  }
+  if(flash&&pred&&flash.q){ who=(flash.ok?'<span class="k-teal">✓</span> ':'<span class="k-red">✗</span> ')+(flash.q.type==='tier'?`上一问：你答 ${flash.g} 条，实际 ${flash.ans} 条。`:flash.q.type==='ring'?`上一问：你答 ${fmtAns(flash.g)}，实际 ${fmtAns(flash.ans)}。`:`上一问：实际 ${flash.ans==='lower'?'降档':'结束'}。`)+'<br>'+who; }
+  $('#choicesTitle').textContent=title; $('#who').innerHTML=who;
+  $('#evline').innerHTML=(!pred&&lastEv)?`<b>第 ${k} 步</b>：<span class="${/回溯|无路|搜完|用完/.test(describe(lastEv,prev))?'no':''}">${esc(describe(lastEv,prev))}</span>`:(pred&&flash&&lastEv?`<b>第 ${k} 步</b>：${esc(describe(lastEv,prev))}`:'');
+  // facts
+  const bestTxt=s.best.k?`<span class="k-teal">${s.best.k}</span> × <span class="k-blue">${s.best.s}</span> = ${s.best.k*s.best.s}`:'暂无';
+  $('#facts').innerHTML=
+    `<div class="row"><span class="lbl">当前档 s</span><span class="mono k-blue">${s.done?'—':s.s}</span></div>`+
+    `<div class="row"><span class="lbl">totalBw</span><span class="mono">${G.totalBw}</span><span class="lbl" style="min-width:auto">maxBw</span><span class="mono">${G.maxBw}</span></div>`+
+    `<div class="row"><span class="lbl">本档调用</span><span class="mono">${s.calls} / ${t.budget}</span></div>`+
+    `<div class="row"><span class="lbl">最好结果</span><span class="mono">${bestTxt}</span></div>`+
+    `<div class="row"><span class="lbl">本档已闭合</span><span class="rings">${s.rings.length?s.rings.map((r,i)=>`#${i+1} ${ringTxt(r)}`).join('<br>'):'—'}</span></div>`;
+  // controls
+  $('#bBack').disabled=k===0; $('#bNext').disabled=k>=last(); $('#bEnd').disabled=k>=last();
+  $('#bNext').textContent=pred?'跳过，看下一步 →':'下一步 →';
+  const st=$('#status');
+  if(s.done) st.textContent=`结束：${s.best.k} 条通道 × ${s.best.s} GB/s = ${s.best.k*s.best.s} · 共 ${last()} 步`;
+  else st.textContent=$('#predict').checked?`已执行 ${k} 步`:`已执行 ${k}/${last()} 步`;   // the total would give away counts while predicting
+  $('#score').textContent=score.n?`预测 ${score.ok}/${score.n}`:'';
+}
+function fmtAns(a){ if(typeof a==='number') return a+' 条'; if(a==='reopen') return '放不下，重开上一条'; if(a==='exhaust') return '放不下，本档搜完'; if(a==='timeout') return '预算用完'; if(a==='lower') return '降档'; if(a==='finish') return '结束'; return String(a).split(',').join(' '); }
+function pickGpu(g){
+  const q=curQ(); if(!q||q.type!=='ring'||guess.includes(g)) return;
+  guess.push(g);
+  if(guess.length===T.t.N){ const g2=guess.join(','); answer(g2); return; }
+  render();
+}
+function answer(a){
+  const q=curQ(); if(!q) return;
+  const ok=String(a)===String(q.ans);
+  score.n++; if(ok) score.ok++;
+  flash={q,g:a,ans:q.ans,ok}; guess=[0]; frontier=Math.max(frontier,k+1);
+  playTo(nextStop());   // reveal by playing the DFS up to the next question point
+}
+function step(d){ stopPlay(); flash=null; guess=[0]; k=Math.max(0,Math.min(last(),k+d)); frontier=Math.max(frontier,k); render(); }
+$('#bNext').addEventListener('click',()=>step(1));
+$('#bBack').addEventListener('click',()=>step(-1));
+$('#bReset').addEventListener('click',()=>{stopPlay();k=0;frontier=0;flash=null;guess=[0];solo=initSolo(T.src);stops=stopSet();score={ok:0,n:0};render()});
+$('#bEnd').addEventListener('click',()=>{stopPlay();flash=null;guess=[0];k=last();frontier=k;render()});
+$('#predict').addEventListener('change',()=>{stopPlay();flash=null;guess=[0];render()});
+document.addEventListener('keydown',e=>{ if(e.target.closest('input,textarea'))return; if(e.key==='ArrowRight')step(1); if(e.key==='ArrowLeft')step(-1); });
+renderTex();
+load(PRESETS[0].src);
+</script>

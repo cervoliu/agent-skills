@@ -1,0 +1,706 @@
+<meta charset="utf-8">
+<title>Global memory 合并访问</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Noto+Sans+SC:wght@400;500;700&family=Noto+Serif+SC:wght@600;900&display=swap">
+<style>
+/* Layout: one reading column (≤720px) interleaved with wide "stage" widgets (≤1080px); sticky top bar */
+/* Semantic colors: blue = thread / address, yellow = sector (32 B, the unit of cost), teal = 128 B line, red = fetched but unused bytes,
+   brown dashed = sector fetched by the previous load,
+   green = correct, red = wrong */
+:root{
+  --bg:#f3f5f6; --panel:#ffffff; --stage:#e9eef1; --ink:#1a1e23; --muted:#5a6570; --line:#d3dae0;
+  --blue:#1b7aa0; --yellow:#a07400; --teal:#0d7c66; --red:#c0392b; --green:#3b8226; --brown:#985a1c;
+  --f-body:"Noto Sans SC", -apple-system, "PingFang SC", system-ui, sans-serif;
+  --f-head:"Noto Serif SC", "Songti SC", serif;
+  --f-mono:"JetBrains Mono", ui-monospace, Menlo, monospace;
+}
+@media (prefers-color-scheme: dark){ :root:not([data-theme="light"]){
+  --bg:#101317; --panel:#171b21; --stage:#0b0e11; --ink:#e7e5e0; --muted:#97a1ab; --line:#29303a;
+  --blue:#58c4dd; --yellow:#f0d25a; --teal:#5cd0b3; --red:#fc6255; --green:#83c167; --brown:#d1955b; color-scheme:dark } }
+:root[data-theme="dark"]{
+  --bg:#101317; --panel:#171b21; --stage:#0b0e11; --ink:#e7e5e0; --muted:#97a1ab; --line:#29303a;
+  --blue:#58c4dd; --yellow:#f0d25a; --teal:#5cd0b3; --red:#fc6255; --green:#83c167; --brown:#d1955b; color-scheme:dark }
+
+body{background:var(--bg);color:var(--ink);font-family:var(--f-body);font-size:16px;line-height:1.75;
+  padding-left:max(16px, env(safe-area-inset-left, 0px));padding-right:max(16px, env(safe-area-inset-right, 0px))}
+body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top, 0px);z-index:10;background:var(--bg)}
+.top{position:sticky;top:env(safe-area-inset-top, 0px);z-index:5;background:var(--bg);border-bottom:1px solid var(--line);
+  display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;justify-content:space-between;padding-block:10px;max-width:1080px;margin:0 auto}
+.crumb{font-size:13px;color:var(--muted);letter-spacing:.04em}
+.crumb b{color:var(--ink);font-weight:500}
+main{max-width:1080px;margin:0 auto;padding-block:8px 80px}
+.col{max-width:720px;margin:0 auto}
+.kicker{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--blue);margin:40px 0 4px}
+h1{font-family:var(--f-head);font-weight:900;font-size:clamp(30px,5vw,44px);line-height:1.2;margin:0 0 12px;text-wrap:balance}
+h2{font-family:var(--f-head);font-weight:600;font-size:22px;margin:48px 0 8px;text-wrap:balance}
+h3{font-size:12px;font-weight:500;letter-spacing:.1em;color:var(--muted);margin:0 0 8px}
+p{margin:10px 0}
+.lede{font-size:18px;color:var(--muted)}
+code,.mono{font-family:var(--f-mono);font-size:.9em}
+.tex.display{display:block;overflow-x:auto;padding:6px 0;margin:6px 0;font-size:1.12em}
+math{font-family:"STIX Two Math","Cambria Math","Latin Modern Math",math}
+.k-blue{color:var(--blue)} .k-yellow{color:var(--yellow)} .k-teal{color:var(--teal)} .k-red{color:var(--red)}
+.takeaway{border-top:2px solid var(--ink);border-bottom:1px solid var(--line);padding:10px 0;margin:24px 0;font-weight:500}
+pre.code{font-family:var(--f-mono);font-size:13px;line-height:1.6;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 12px;overflow-x:auto}
+ul.plain{padding-left:1.2em;margin:8px 0} ul.plain li{margin:4px 0}
+.loadrow{margin:12px 0 4px}
+table.tbl{border-collapse:collapse;font-family:var(--f-mono);font-size:13px;margin:10px 0;font-variant-numeric:tabular-nums}
+table.tbl th,table.tbl td{border-bottom:1px solid var(--line);padding:3px 12px;text-align:right}
+table.tbl th{font-family:var(--f-body);font-weight:500;color:var(--muted)}
+.tblwrap{overflow-x:auto}
+
+/* content tree: expandable nodes sit right under the paragraph they deepen; nesting draws the tree */
+details.more{margin:10px 0;border-left:1px solid var(--line);padding-left:14px}
+details.more>summary{cursor:pointer;list-style:none;color:var(--blue);font-weight:500;font-size:15px;padding:2px 0;display:flex;gap:8px;align-items:baseline}
+details.more>summary::-webkit-details-marker{display:none}
+details.more>summary::before{content:"+";font-family:var(--f-mono);color:var(--muted);width:1ch;flex:none}
+details.more[open]>summary::before{content:"−"}
+details.more>summary:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+details.more>.body{padding:2px 0 6px}
+details.more>.body>p:first-child{margin-top:4px}
+details.more details.more>summary{font-size:14.5px}
+.treebtns{display:flex;gap:6px}
+
+/* stage widget (stepper) */
+.stage{background:var(--stage);border:1px solid var(--line);border-radius:14px;padding:18px;margin:24px 0;position:relative}
+.stage-head{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:14px}
+#presets{display:flex;flex-wrap:wrap;gap:6px}
+.chip{font:inherit;font-size:13px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:4px 10px;cursor:pointer}
+.chip[aria-pressed="true"]{border-color:var(--blue);color:var(--blue)}
+.chip:focus-visible,.btn:focus-visible,.choice:focus-visible,input:focus-visible,.sec:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+#custom{display:flex;gap:6px;flex:1 1 260px;min-width:0}
+#custom input{flex:1;min-width:0;font-family:var(--f-mono);font-size:13px;padding:4px 8px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--ink)}
+.err{color:var(--red);font-size:13px;margin:0 0 10px}
+.pane{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px;min-width:0}
+.lab{display:grid;grid-template-columns:minmax(0,auto) minmax(0,1fr);gap:14px;align-items:start}
+@media (max-width:760px){.lab{grid-template-columns:minmax(0,1fr)}}
+.scroll{overflow-x:auto}
+.expr{font-family:var(--f-mono);font-size:15px;margin:0 0 10px;color:var(--ink)}
+.lanes{display:grid;grid-template-columns:repeat(8,32px);gap:3px;width:max-content}
+.lane{height:38px;border:1px solid var(--line);border-radius:6px;display:flex;flex-direction:column;align-items:center;justify-content:center;
+  font-family:var(--f-mono);line-height:1.15;background:var(--panel)}
+.lane .tid{font-size:9px;color:var(--muted)}
+.lane .ad{font-size:11px;font-weight:600;color:var(--blue);min-height:13px}
+.lane.placed{background:color-mix(in oklab, var(--blue) 12%, var(--panel))}
+.lane.now{outline:2px solid var(--ink);outline-offset:1px}
+.lane.target{outline:2px dashed var(--blue);outline-offset:1px;animation:pulse 1.2s ease-in-out infinite}
+@keyframes pulse{50%{outline-color:transparent}}
+.calc{font-family:var(--f-mono);font-size:14px;line-height:1.9}
+.calc .row{display:flex;gap:10px;flex-wrap:wrap}
+.calc .lbl{color:var(--muted);min-width:5.5em;font-family:var(--f-body);font-size:13px}
+.calc .ans{font-weight:600}
+.calc .note{font-family:var(--f-body);font-size:13px}
+.countbox{margin-top:10px;border-top:1px solid var(--line);padding-top:10px}
+.choices{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:4px}
+.choice{font:inherit;font-family:var(--f-mono);font-size:13px;text-align:center;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:6px;padding:3px 0;cursor:default}
+.predicting .choice{cursor:pointer}
+.predicting .choice:hover{border-color:var(--yellow)}
+.choice.good{border-color:var(--green);box-shadow:0 0 0 2px var(--green)}
+.choice.bad{border-color:var(--red);box-shadow:0 0 0 2px var(--red)}
+.mem-wrap{margin-top:14px}
+.legend{display:inline-flex;gap:4px;align-items:center;margin-right:10px;white-space:nowrap}
+.sw{display:inline-block;width:12px;height:9px;border-radius:2px;vertical-align:middle}
+.strip{display:grid;grid-template-columns:auto repeat(4, auto);gap:4px 8px;width:max-content;align-items:center}
+.strip .ax{font-family:var(--f-mono);font-size:10px;color:var(--muted);text-align:right;padding-right:2px}
+.lineblk{display:flex;gap:2px;border-left:3px solid var(--teal);padding-left:2px;border-radius:2px}
+.sec{width:36px;border:1px solid var(--line);border-radius:5px;background:var(--panel);color:var(--ink);padding:3px 2px 1px;font:inherit;cursor:default;
+  display:flex;flex-direction:column;align-items:stretch;gap:2px}
+.predicting-sec .sec{cursor:pointer}
+.predicting-sec .sec:hover{border-color:var(--yellow)}
+.sec .words{display:flex;gap:1px;height:9px}
+.sec .w{flex:1;background:color-mix(in oklab, var(--line) 70%, var(--panel));border-radius:1px}
+.sec .w.req{background:var(--blue)}
+.sec .w.waste{background:repeating-linear-gradient(45deg,var(--red) 0 2px,transparent 2px 4px)}
+.sec .cnt{font-family:var(--f-mono);font-size:10px;line-height:1.1;text-align:center;min-height:11px;color:var(--blue);font-weight:600}
+.sec .sn{font-family:var(--f-mono);font-size:9px;line-height:1.1;text-align:center;color:var(--muted)}
+.sec.got{background:color-mix(in oklab, var(--yellow) 26%, var(--panel));border-color:var(--yellow)}
+.sec.fresh{outline:2px solid var(--ink);outline-offset:1px}
+.sec.ghost{border-style:dashed;border-color:var(--brown)}
+.legend[hidden]{display:none}
+@media (max-width:520px){.sec{width:28px}}
+.sec.good{border-color:var(--green);box-shadow:0 0 0 2px var(--green)}
+.sec.bad{border-color:var(--red);box-shadow:0 0 0 2px var(--red)}
+.tally{font-size:13px;color:var(--muted);margin-top:8px;font-variant-numeric:tabular-nums}
+.tally b{color:var(--yellow);font-weight:600}
+.controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:16px}
+.btn{font:inherit;font-size:14px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:5px 12px;cursor:pointer}
+.btn.primary{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.btn:disabled{opacity:.4;cursor:default}
+.toggle{display:flex;gap:6px;align-items:center;font-size:14px;margin-left:4px}
+.status{flex:1 1 220px;font-size:14px;color:var(--muted);min-width:0}
+.status .good{color:var(--green)} .status .bad{color:var(--red)}
+.score{font-family:var(--f-mono);font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
+.prereq{font-size:13px;color:var(--muted);margin:-2px 0 0}
+.prereq:empty{display:none}
+.prereq a,.dag a{color:var(--blue)}
+.dag{margin-top:56px;border-top:1px solid var(--line);padding-top:14px;display:grid;gap:6px;font-size:13px;color:var(--muted)}
+.dag .row{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline}
+.dag .lbl{min-width:3.5em}
+.dag .none{opacity:.7}
+@media (prefers-reduced-motion: reduce){*{animation:none!important;transition:none!important}}
+p code,li code,.body code{overflow-wrap:anywhere}
+</style>
+
+<div class="top">
+  <div class="crumb">GPU 课程 · <b>Global memory 合并访问</b></div>
+  <div class="treebtns"><button class="chip" id="openAll">全部展开</button><button class="chip" id="closeAll">全部收起</button></div>
+</div>
+
+<main>
+<div class="col">
+  <p class="kicker">Memory</p>
+  <h1>合并访问：一条 load 碰到几个 sector</h1>
+  <p class="lede">一个 warp 执行一条 load，32 个线程各报一个地址。内存系统不按线程收费，而按这些地址落进了多少个 32 字节的 sector 收费：数的是 sector，不是线程。</p>
+  <p class="prereq"><!--PREREQ-->前置：<a href="https://claude.ai/artifact/6LDEwziUoiLKb6gUCdJG6N">SIMT 分支发散与重汇聚</a><!--/PREREQ--></p>
+
+  <h2>问题：同一个 kernel，读比写贵</h2>
+  <p>粒子模拟里常见这样的数据结构：每个粒子一个结构体，三个坐标挨着放（Array of Structures，AoS）。下面的 kernel 只用到 x：</p>
+<pre class="code">struct Particle { float x, y, z; };          // 12 字节
+
+__global__ void scale_x(const Particle* p, float* out, float s) {
+  int i = blockIdx.x * blockDim.x + threadIdx.x;
+  out[i] = p[i].x * s;                        // 读：线程 i 的地址 = 12·i
+}                                             // 写：线程 i 的地址 =  4·i</pre>
+  <p>一个 warp 读进来 32 个 float，写出去 32 个 float，有用的字节一样多，都是 128 字节。但两侧从内存系统搬运的字节并不一样多：写的那一侧恰好是一条 128 字节的连续区间，读的那一侧，32 个地址每隔 12 字节一个，铺得更开。</p>
+  <p>差别不在数据量，而在 32 个地址彼此隔多远。给定地址表达式，就能算出 32 个地址触及几个 sector、效率多少，以及怎样改写才能回到 100%。</p>
+  <details class="more"><summary>为什么浪费的字节会直接变成时间</summary><div class="body">
+    <p>像 <code>scale_x</code> 这样每个元素只做一次乘法的 kernel，瓶颈在显存带宽，不在算力。在这种带宽受限的区间里，一个粗略的<b>模型</b>是：</p>
+    <div class="tex display">t_{\text{kernel}} \approx \frac{\text{实际搬运的字节}}{\text{带宽}} = \frac{\text{有用字节}}{\eta\cdot\text{带宽}}</div>
+    <p>效率 <span class="tex">\eta</span> 掉到 1/k，这一侧的耗时就涨到 k 倍。这个模型忽略了缓存命中、延迟隐藏和 DRAM 的页面效应，只在“带宽是唯一瓶颈”时成立。什么时候带宽是瓶颈，由“Roofline 模型”判定。</p>
+  </div></details>
+
+  <h2>出发点：一条指令，32 个地址</h2>
+  <p>“SIMT 分支发散与重汇聚”讲过，一个 warp 的 32 个线程共享一个 PC，同一时刻执行同一条指令，只是每个 lane 用自己的寄存器。<code>ld.global</code> 也不例外：它被发射<b>一次</b>，带着 32 个地址一起交给内存系统。</p>
+  <p>于是内存系统看到的不是“32 次独立的读”，而是一个地址集合。它可以把落在同一块里的地址合成一次传输，这就是<b>合并</b>（coalescing）。这个词出现在 2007 年 CUDA 1.0 的 Programming Guide 里（面向 2006 年底发布的 G80）。当时的规则很苛刻：half-warp 的 16 个线程必须按顺序访问一段对齐的连续内存，否则退化成 16 次独立访问。之后几代 GPU 不断放宽规则，到今天只剩下一条：<b>数 sector</b>。</p>
+  <details class="more"><summary>从 half-warp 规则到 sector 计数</summary><div class="body">
+    <p>按 compute capability 粗分，各代 Programming Guide 描述过三个阶段：</p>
+    <ul class="plain">
+      <li><b>1.0 / 1.1（G80 及其衍生）</b>：以 half-warp 为单位，第 k 个线程必须访问第 k 个字，起点对齐到段大小，满足才合成一次传输。差一点就是 16 次。</li>
+      <li><b>1.2 / 1.3（GT21x / GT200）</b>：不再要求顺序，按 32 / 64 / 128 字节的段计数，访问几段就传几次。</li>
+      <li><b>2.x 之后</b>：global load 经过 L1/L2 缓存，按缓存行和 sector 计数，单位逐步收敛到今天的 32 字节。</li>
+    </ul>
+    <p>当前的 CUDA Programming Guide 把 global memory 描述为通过 32 字节的内存事务访问：一个 warp 的请求被合并成“满足这些地址所需的事务数”。这里的模型就是这句话的直接形式化。</p>
+  </div></details>
+  <details class="more"><summary>分支里被屏蔽的 lane 怎么算</summary><div class="body">
+    <p>active mask 之外的 lane 不执行这条 load，也就不报地址。下文公式里的“32 个线程”严格说是“active 的线程”。一条在发散分支里执行的 load，地址集合更小，sector 数可能更少，但每个 sector 里有用的字节也更少。</p>
+  </div></details>
+
+  <h2>定义：sector、代价与效率</h2>
+  <p>把字节地址空间切成 32 字节一格，每格叫一个 <span class="k-yellow">sector</span>。线程 t 访问 w 字节，起点是 <span class="tex">{\color{#000001}{a(t)}}</span>，它落在第</p>
+  <div class="tex display">{\color{#000002}{\sigma(t)}} = \left\lfloor \frac{\color{#000001}{a(t)}}{32} \right\rfloor</div>
+  <p>个 sector。4 个相邻 sector 组成一条 128 字节的 <span class="k-teal">line</span>，即缓存的一行；早期 GPU 按 line 计费，今天按 sector。</p>
+  <p>这条 load 的<b>代价</b>是触及的不同 sector 个数；<b>效率</b>是真正被请求的字节占搬运字节的比例：</p>
+  <div class="tex display">{\color{#000002}{N}} = \big|\{\, {\color{#000002}{\sigma(t)}} : 0 \le t &lt; 32 \,\}\big|,\qquad \eta = \frac{w\cdot\big|\{{\color{#000001}{a(t)}}\}\big|}{32\,{\color{#000002}{N}}}</div>
+  <p>分子数的是<b>不同</b>地址，所以多个线程读同一个地址不会让效率超过 1。两个式子里出现的都是集合，所以 N 只取决于地址集合，与哪个线程拿哪个地址无关。</p>
+  <p>模型有三条假设。第一，数组基址按 128 字节对齐。第二，每次访问<b>自然对齐</b>：w 字节的访问起点是 w 的倍数，这是 PTX 对所有内存指令的要求，于是一次访问不会跨越 sector 边界。第三，只看<b>一条指令</b>，不考虑这条指令之前缓存里已经有什么。</p>
+  <details class="more"><summary>在真实 GPU 上量这个数</summary><div class="body">
+    <p>Nsight Compute 的 Memory Workload Analysis 按指令报告 global load 的请求数和 sector 数。指标 <code>l1tex__t_sectors_pipe_lsu_mem_global_op_ld.sum</code> 除以 <code>l1tex__t_requests_pipe_lsu_mem_global_op_ld.sum</code>，也就是 <code>l1tex__average_t_sectors_per_request_pipe_lsu_mem_global_op_ld.ratio</code>，就是这里的 N：每个请求对应一条 warp 级 load。store 一侧把 <code>op_ld</code> 换成 <code>op_st</code>。对 <code>scale_x</code> 的读和写分别量一次，可以和后面算出的数对照。</p>
+  </div></details>
+  <details class="more"><summary>sector 与 128 字节 cache line：L1 缓存不缓存，计数会变吗</summary><div class="body">
+    <p>L1 和 L2 以 128 字节为一行（<span class="k-teal">line</span>）组织数据，一行由 4 个 sector 组成，每个 sector 有自己的有效位，未命中时按 sector 补齐。所以哪怕 load 在 L1 里分配，从 L2 搬到 L1 的单位仍是 sector，而不是整行。这是按 sector 计数的依据。L2 向显存取数的粒度由硬件决定，可能大于一个 sector（运行时提供 <code>cudaLimitMaxL2FetchGranularity</code> 作为提示，取值 0–128 字节），这里不建模。（line = 4 个 sector 是常见的架构描述，NVIDIA 没有把它写成编程接口的保证，这里当作模型。）</p>
+    <p>PTX 的 cache operator 可以控制 L1 是否分配：<code>ld.global.ca</code> 在 L1 和 L2 都分配，<code>ld.global.cg</code> 只在 L2 缓存。L1 是否参与会影响<b>后续</b>指令能否命中，不改变单条指令触及哪些 sector。</p>
+    <details class="more"><summary>按 line 数和按 sector 数，差别能有多大</summary><div class="body">
+      <p>在较早的架构上（Fermi 一代，开启 L1 缓存时），一次 L1 未命中会取回整行 128 字节，那时的正确计数单位是 line。两种计数对同一个访问可能给出很不一样的效率。</p>
+      <p>例：线程块是 (16, 16)，矩阵行宽 1024 个 float，线程 (x, y) 读 <code>M[y][x]</code>。线性线程号 0–31 组成 warp 0，覆盖第 0、1 两行各 16 个 float，是两段相隔 4096 字节、各 64 字节的连续区间：</p>
+      <div class="tex display">{\color{#000002}{N_{\text{sector}}}} = 2 + 2 = 4\ (\eta = 100\%),\qquad {\color{#000003}{N_{\text{line}}}} = 1 + 1 = 2\ (\eta = 128/256 = 50\%)</div>
+      <p>按 sector 计数，这个访问是完美合并的；按 line 计数则浪费一半。这正是 32 字节粒度带来的放宽。</p>
+    </div></details>
+  </div></details>
+
+  <h2>实验台</h2>
+  <p>先看开头的 AoS 读：<span class="tex">{\color{#000001}{a(t)}} = 12t</span>，每个线程读 4 字节。这条 load 触及几个 sector？每个线程又落在哪一个？</p>
+</div>
+
+<section class="stage" id="lab" aria-label="合并访问实验台">
+  <div class="stage-head">
+    <div role="group" aria-label="预设" id="presets"></div>
+    <form id="custom"><input id="customInput" aria-label="自定义地址表达式：stride·t + offset, 宽度" spellcheck="false"><button class="chip" type="submit">载入</button></form>
+  </div>
+  <p class="err" id="err" hidden></p>
+  <div class="lab">
+    <div class="pane"><h3>warp 的 32 个线程 · 格中：tid 与<span class="k-blue">字节地址</span> · 虚框：待预测的线程</h3>
+      <p class="expr" id="expr"></p>
+      <div class="scroll"><div class="lanes" id="lanes"></div></div>
+    </div>
+    <div class="pane"><h3>这一步怎么算 · <span class="k-blue">地址</span> <span class="k-yellow">sector</span></h3><div class="calc" id="calc"></div>
+      <div class="countbox" id="countBox" hidden><h3 id="countTitle">这条 load 触及几个 sector？</h3><div class="choices" id="choices"></div></div>
+    </div>
+  </div>
+  <div class="pane mem-wrap"><h3>地址空间 0–4095 · 每格一个 32 B sector（上方 8 小格 = 8 个 4 B 字，按字节比例着色），<span class="k-teal">青色竖线</span>隔开 128 B line · 格中数字：落在这里的线程数</h3>
+    <p class="tally" style="margin:0 0 8px"><span class="legend"><span class="sw" style="background:var(--blue)"></span>被请求的字</span><span class="legend"><span class="sw" style="background:color-mix(in oklab, var(--yellow) 26%, var(--panel));border:1px solid var(--yellow)"></span>已取的 sector</span><span class="legend"><span class="sw" style="background:repeating-linear-gradient(45deg,var(--red) 0 2px,transparent 2px 4px)"></span>取了没用的字节（结束时标出）</span><span class="legend" id="ghostLegend" hidden><span class="sw" style="border:1px dashed var(--brown)"></span>虚框：上一条 load（.x）已取的 sector</span></p>
+    <div class="scroll"><div class="strip" id="strip"></div></div>
+    <p class="tally" id="tally"></p>
+  </div>
+  <div class="controls">
+    <button class="btn" id="bReset" title="重置">⟲</button>
+    <button class="btn" id="bBack" title="上一步 (←)">← 上一步</button>
+    <button class="btn primary" id="bNext" title="下一步 (→)">下一步 →</button>
+    <button class="btn" id="bEnd">到结尾</button>
+    <label class="toggle"><input type="checkbox" id="predict" checked> 先预测</label>
+    <span class="status" id="status" aria-live="polite"></span>
+    <span class="score" id="score"></span>
+  </div>
+</section>
+
+<div class="col">
+  <p>第 2 步的线程 5（地址 60）落在已经被线程 3（地址 36）取过的 sector 1，不增加流量；第 3 步的线程 8（地址 96）打开新的 sector 3。走完默认例子，地址空间里只有开头 384 字节亮起来：12 个 sector、3 条 line。每个 sector 里 8 个字只有 2 到 3 个被请求，其余 5–6 个字是取了没用的。规律以 8 个线程为周期：线程 0–7 的地址是 0, 12, …, 84，落在 sector 0, 0, 0, 1, 1, 1, 2, 2，恰好用掉 3 个 sector（96 字节），其中 32 字节有用。</p>
+  <div class="tex display">\eta = \frac{4\cdot 32}{32\cdot {\color{#000002}{12}}} = \frac{1}{3}\approx 33.3\%</div>
+
+  <h2>实验一：连续的 float</h2>
+  <p><code>a[t]</code>，<span class="tex">{\color{#000001}{a(t)}} = 4t</span>。开头 kernel 的写 <code>out[i]</code> 就是这个模式。</p>
+  <div class="loadrow"><button class="chip" data-src="4t + 0, 4B">在实验台载入连续访问</button></div>
+  <p>32 个地址是 0, 4, …, 124，正好铺满一条 128 字节的 line，触及 4 个 sector，每个 sector 的 8 个字全被用上，<span class="tex">\eta = 100\%</span>。读的 12 个 sector 对写的 4 个：读搬的字节是写的 3 倍（384 B 对 128 B）。这和 Programming Guide 对 4 字节元素“完美合并”（4 个事务）给出的数字一致。</p>
+  <p>这是合并的基准：每个 sector 恰好被 8 个线程分享。之后的每个实验都可以看成在问：是什么让某些 sector 里的线程少于 8 个。</p>
+  <details class="more"><summary>地址不必按线程号递增</summary><div class="body">
+    <p>N 只看地址<b>集合</b>。例如把相邻两个线程的地址互换，<span class="tex">{\color{#000001}{a(t)}} = 4\,(t \oplus 1)</span>：</p>
+    <div class="loadrow"><button class="chip" data-src="4(t^1) + 0, 4B">在实验台载入置换访问</button></div>
+    <p>集合与 <span class="tex">4t</span> 相同，所以仍然是 4 个 sector、100%。Programming Guide 也明确说，连续线程访问连续元素只是实现合并的最常见方式，不是必要条件。硬件只看到一个地址集合，没有先后。</p>
+  </div></details>
+
+  <h2>实验二：错位一个元素</h2>
+  <p>模板计算里常见 <code>out[i] = a[i-1] + a[i] + a[i+1]</code>。看其中的 <code>a[i+1]</code>：<span class="tex">{\color{#000001}{a(t)}} = 4t + 4</span>，区间长度仍是 128 字节，只是整体右移了 4 字节。</p>
+  <div class="loadrow"><button class="chip" data-src="4t + 4, 4B">在实验台载入错位访问</button></div>
+  <p>地址区间是 [4, 131]，它跨过了 128 这条边界，首尾各有一个只用了一部分的 sector。区间从 sector 0（字节 0–31）一直覆盖到 sector 4（字节 128–159），连续区间不会跳过 sector，共 5 个：</p>
+  <div class="tex display">{\color{#000002}{N}} = 5,\qquad \eta = \frac{128}{5\cdot 32} = 80\%</div>
+  <p>sector 0 只用了后 7 个字，sector 4 只用了第 1 个字。数据量一个字节没变，只是错位了 4 字节，就多出一个 sector。如果按 128 字节的 line 计数，这次访问会碰到 2 条 line，效率只剩 50%；sector 粒度把错位的惩罚从一整行缩小到一个 sector。</p>
+  <details class="more"><summary>相邻 warp 会把多取的 sector 用掉吗</summary><div class="body">
+    <p>会有一部分。warp 1 读的是 [132, 259]，它的第一个 sector 正是 warp 0 多取的 sector 4。如果那时 sector 4 还在 L2 里，warp 1 的这次请求在 L2 命中，不必再去显存。所以错位造成的<b>显存</b>流量增加通常远小于 25%，但<b>请求的 sector 数</b>（L1 到 L2 的流量）确实是 5 而不是 4。这里的模型只数后者。</p>
+    <p>真正彻底的修法是让每个 warp 读的区间对齐：比如先把 <code>a[blockStart-1 .. blockEnd]</code> 这一段对齐地读进 shared memory，再从 shared memory 里取三个邻居。</p>
+  </div></details>
+
+  <h2>实验三：stride 与 sector 数的公式</h2>
+  <p><code>a[2*t]</code> 是 <span class="tex">{\color{#000001}{a(t)}} = 8t</span>。</p>
+  <div class="loadrow"><button class="chip" data-src="8t + 0, 4B">在实验台载入 stride 2</button></div>
+  <p>地址 0, 8, …, 248，触及 8 个 sector，效率 50%。默认例子的 stride 是 12，得到 12 个 sector。这不是巧合，可以推出来。</p>
+  <p>设 <span class="tex">{\color{#000001}{a(t)}} = s\,t + c</span>，<span class="tex">0 &lt; s \le 32</span>。相邻两个线程的地址差 s 不超过一个 sector 的宽度，所以从第一个地址到最后一个地址，中间<b>不会漏掉</b>任何 sector：</p>
+  <div class="tex display">{\color{#000001}{a}} \in [32k,\ 32k+31] \;\Rightarrow\; {\color{#000001}{a}}+s \le 32k+63 \;\Rightarrow\; {\color{#000002}{\sigma}}(t+1) \le {\color{#000002}{\sigma}}(t) + 1</div>
+  <p><span class="tex">\sigma</span> 单调不减、每步至多加 1，所以从 <span class="tex">\sigma(0)</span> 到 <span class="tex">\sigma(31)</span> 每一格都被碰到：</p>
+  <div class="tex display">{\color{#000002}{N}} = {\color{#000002}{\sigma}}(31) - {\color{#000002}{\sigma}}(0) + 1 = \left\lfloor \frac{31s + c}{32} \right\rfloor - \left\lfloor \frac{c}{32} \right\rfloor + 1</div>
+  <p>把 c 写成 <span class="tex">32\lfloor c/32\rfloor + c'</span>（<span class="tex">c' = c \bmod 32</span>），整数部分相消：</p>
+  <div class="tex display">{\color{#000002}{N}} = \left\lfloor \frac{31s + c'}{32} \right\rfloor + 1 \qquad (0 &lt; s \le 32)</div>
+  <p>偏移 c 是 32 的倍数时（<span class="tex">c' = 0</span>，例如从数组开头读 <code>a[k*t]</code>），由 <span class="tex">31s/32 = s - s/32</span> 且 <span class="tex">0 &lt; s/32 \le 1</span> 得 <span class="tex">\lfloor 31s/32\rfloor = s-1</span>。直观地：32 个线程铺开 32s 字节，每个 sector 32 字节，所以 N ≈ 32s/32 = s。公式化简成</p>
+  <div class="tex display">{\color{#000002}{N}} = \min(s,\ 32),\qquad \eta = \frac{w}{\min(s,\,32)}</div>
+  <p>s ≥ 32 时相邻地址相差至少 32 字节，32 个地址落在 32 个不同的 sector，<span class="tex">N = 32 = \min(s,32)</span>，<span class="tex">\eta = 32w/(32\cdot 32) = w/32</span>，两个式子仍成立。<span class="tex">c' \ne 0</span> 时，<span class="tex">\lfloor (31s + c')/32 \rfloor \le \lfloor (31s+31)/32 \rfloor \le s</span>，至多多一个 sector：例如 <code>a[2*t+7]</code> 是 <span class="tex">{\color{#000001}{a(t)}} = 8t + 28</span>，<span class="tex">N = \lfloor 276/32 \rfloor + 1 = 9</span>，而不是 8。</p>
+  <p>对 4 字节元素、<span class="tex">c' = 0</span>，效率就是 4/s：</p>
+  <div class="tblwrap"><table class="tbl">
+    <tr><th>stride s（字节）</th><td>4</td><td>8</td><td>12</td><td>16</td><td>32</td></tr>
+    <tr><th>sector 数 N</th><td>4</td><td>8</td><td>12</td><td>16</td><td>32</td></tr>
+    <tr><th>效率 η</th><td>100%</td><td>50%</td><td>33.3%</td><td>25%</td><td>12.5%</td></tr>
+  </table></div>
+  <p>sector 数随 stride 线性增长，到 s = 32 时每个线程已经独占一个 sector。</p>
+
+  <h2>实验四：按列读行主序矩阵</h2>
+  <p>行主序的 <code>float M[32][32]</code>，让线程 t 读第 0 列 <code>M[t][0]</code>：<span class="tex">{\color{#000001}{a(t)}} = 128\,t</span>。</p>
+  <div class="loadrow"><button class="chip" data-src="128t + 0, 4B">在实验台载入按列读</button></div>
+  <p>stride 是一整行 128 字节，远超 32，32 个线程各占一个 sector，散落在 32 条不同的 line 上：</p>
+  <div class="tex display">{\color{#000002}{N}} = 32,\qquad 32 \times 32 = 1024\ \text{字节搬运},\qquad \eta = \frac{128}{1024} = 12.5\%</div>
+  <p>这就是 Programming Guide 里的最坏情形。行宽只要不小于 32 字节（8 个 float），结果都一样。矩阵转置、GEMM 读 B 的某些排布、卷积的某些维度，都会撞上它。</p>
+  <p>通常的修法是两步走：warp 先按行读一个 tile 进 shared memory（读 global 时合并），再在 shared memory 里按列取。“GEMM 分层分块”就是这样搬 tile 的；按列取 shared memory 时会撞上另一种冲突，由“Bank 冲突与 Swizzle”处理。</p>
+
+  <h2>实验五：SoA 改写，以及“三个字段都读”</h2>
+  <p>把开头的结构体拆成三个数组（Structure of Arrays，SoA）：</p>
+<pre class="code">struct Particles { float *x, *y, *z; };      // 三个独立数组
+out[i] = P.x[i] * s;                          // 线程 i 的地址 = x + 4·i</pre>
+  <p><code>P.x[i]</code> 的地址模式就是实验一：4 个 sector，100%。只读 x 的 kernel 从 12 个 sector 降到 4 个。改的是<b>数据布局</b>，不是线程分工：线程 i 仍然处理粒子 i。</p>
+  <p>但要小心把结论推过头。如果 kernel 三个字段都读，AoS 下 <code>p[i].x</code>、<code>p[i].y</code>、<code>p[i].z</code> 是三条 load，地址分别是 <span class="tex">{\color{#000001}{a(t)}} = 12t,\ 12t+4,\ 12t+8</span>。先预测：紧接在 .x 之后执行的 .y，会带来几个 .x 没取过的 sector？</p>
+  <div class="loadrow"><button class="chip" data-src="12t + 4, 4B" data-prev="12t + 0, 4B">在实验台载入 .x 之后的 .y</button></div>
+  <p>答案是 0。这三组地址的 stride 都是 12 ≤ 32，由实验三的引理，中间不漏 sector；首地址 0、4、8 都在 sector 0，末地址 372、376、380 都在 sector 11，所以三条 load 触及的都是 sector 0–11，是<b>同一组</b> 12 个 sector。</p>
+  <div class="tex display">\text{AoS：}\ 3 \times {\color{#000002}{12}} = 36\ \text{次 sector 请求，其中不同的只有 } {\color{#000002}{12}}\qquad \text{SoA：}\ 3\times {\color{#000002}{4}} = 12</div>
+  <p>后两条 load 如果在缓存里命中，显存流量与 SoA 一样都是 384 字节，差别只在缓存层面的请求数。所以 AoS 的浪费是<b>每条指令</b>意义上的：只用一部分字段时它是真实的显存浪费，所有字段都用时它主要是缓存带宽和命中率的问题。这里的模型只看单条指令，给不出后者的答案。</p>
+  <details class="more"><summary>float4：不同 sector 一样多，请求次数和指令少了</summary><div class="body">
+    <p>如果每个线程要读自己的连续 4 个 float，可以用一条 16 字节的 load（<code>float4</code>，PTX 里是 <code>ld.global.v4.f32</code>）代替 4 条标量 load：<span class="tex">{\color{#000001}{a(t)}} = 16t,\ w = 16</span>。</p>
+    <div class="loadrow"><button class="chip" data-src="16t + 0, 16B">在实验台载入 float4</button></div>
+    <p>一条指令触及 16 个 sector，效率 100%。标量写法里第 j 条 load 的地址是 <span class="tex">16t + 4j</span>，stride 16，按实验三每条触及 16 个 sector、效率 25%：</p>
+    <div class="tex display">\text{标量（每线程自己的 4 个连续 float）：}\ 4\ \text{条指令} \times {\color{#000002}{16}} = 64\ \text{次 sector 请求（不同的只有 16 个）}\qquad \text{float4：}\ 1 \times {\color{#000002}{16}} = 16</div>
+    <p>不同的 sector 一样多（16 个），但 float4 把 64 次 sector 请求压到 16 次，还省下 3/4 的 load 指令，以及随之而来的发射槽和地址计算。若改成第 j 条 load 读 <code>a[32j+t]</code> 的标量写法，也能做到 4 × 4 = 16 次请求，代价是线程分工变了。前提是自然对齐：16 字节访问的地址必须是 16 的倍数，否则 PTX 的行为未定义。12 字节的 <code>Particle</code> 不满足这一点，常见的做法是补成 16 字节的 <code>float4</code>（多一个 w 分量或 padding），用 33% 的空间换一条对齐的向量 load。</p>
+  </div></details>
+
+  <h2>小结</h2>
+  <p class="takeaway">一条 warp 级 load 的代价 = 32 个地址触及的不同 32 字节 sector 数；效率 = 被请求的字节 / (sector 数 × 32)。</p>
+  <p>五个实验对应地址集合的几种形状：</p>
+  <div class="tex display">\begin{cases} \text{铺满对齐的完整 sector} &amp; {\color{#000002}{N}} = w,\ \eta = 1 \quad(\text{连续、SoA})\\ \text{连续但错位} &amp; {\color{#000002}{N}} = w + 1\ \text{（首尾两个不满的 sector 代替一个满的）}\\ \text{stride } s \le 32\text{，偏移 } c \equiv 0 \pmod{32} &amp; {\color{#000002}{N}} = s,\ \eta = w/s\ \ (c \not\equiv 0\text{ 时至多 } s+1)\\ \text{stride } s \ge 32 &amp; {\color{#000002}{N}} = 32,\ \eta = w/32\end{cases}</div>
+  <details class="more"><summary>用 Layout 的语言说：warp 维 stride 为 1 且起点对齐，是合并的充分条件，不是必要条件</summary><div class="body">
+    <p>按“Layout 函数”的写法，“线程号 → 元素下标”本身就是一个 layout。以 4 字节元素为单位：</p>
+    <div class="tex display">\text{连续：}\ 32:1 \qquad \text{AoS 取 .x：}\ 32:3 \qquad \text{按列：}\ 32:32 \qquad \text{块 (16,16)：}\ (16,2):(1,1024)</div>
+    <p>对自然对齐、基址对齐的访问，32 个地址互不相同时，sector 数的下界是 <span class="tex">32w/32 = w</span>，达到下界当且仅当地址集合恰好铺满若干个完整的 sector。stride 为 1 个元素的 32:1 是最直接的做法，但单靠 stride 不够：<code>a[t+1]</code> 同样是 32:1，却要 5 个 sector，因为错位藏在 layout 之外的 offset 里。反过来，(16,2):(1,1024) 说明 stride 也不必处处为 1，只要每一段连续区间是 32 字节的整数倍并且对齐。</p>
+    <p>写出 warp 维的 layout，检查三件事：最内层 stride 是否为 1，那一层的长度乘 w 是否为 32 的倍数，以及每段起点是否对齐到 32 字节。</p>
+  </div></details>
+  <p>合并与否是地址集合的性质，与线程以什么顺序拿地址无关；它也只是单条指令的性质，跨指令的复用要交给缓存。</p>
+
+  <h2>接下来</h2>
+  <p>这个模型只回答一个问题：一条指令要搬多少 sector。它不管缓存里已经有什么，不管 DRAM 的分区和页面，也不管搬运能否和计算重叠。真实 kernel 的读写模式往往由算法决定，没法简单地改成连续访问。</p>
+  <p>“GEMM 分层分块”面对的正是这种情况：A 和 B 的 tile 要从 global memory 搬进 shared memory，搬运本身必须合并，而计算需要的访问顺序（例如沿 K 维按列取）与合并的顺序不同。做法是把“合并地读”和“按需要的顺序用”拆成两步，中间经过 shared memory，那里的访问冲突由“Bank 冲突与 Swizzle”解决。</p>
+
+  <!-- generated by courses/build_nav.py from the course manifest; do not hand-edit -->
+  <nav class="dag" aria-label="课程图"><!--DAGNAV--><div class="row"><span class="lbl">前置</span><a href="https://claude.ai/artifact/6LDEwziUoiLKb6gUCdJG6N">SIMT 分支发散与重汇聚</a></div><div class="row"><span class="lbl">后续</span><a href="https://claude.ai/artifact/995WzWyViCywTyXBA2LsTb">GEMM 分层分块</a></div><div class="row"><span class="lbl">课程图</span><a href="https://claude.ai/artifact/FxDeziXqgbNXEhuMeZNNKV">GPU 课程</a></div><!--/DAGNAV--></nav>
+</div>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
+<script id="logic">
+// ---- pure logic: no DOM. Extract this block and run it in node; selfTest() checks it against an independent oracle. ----
+// Model: one warp-level load, 32 active threads, thread t accesses W bytes at byte address a(t) = S*f(t) + C,
+// f(t) = t xor X. Sector = 32 B, line = 128 B, array base aligned to 128 B (address 0), accesses naturally aligned.
+// Cost N = number of distinct sectors touched; efficiency = W * |distinct addresses| / (32 N).
+const NT = 32, SECTOR = 32, LINE = 128, WINDOW = 4096, NSEC = WINDOW / SECTOR, WIDTHS = [1, 2, 4, 8, 16];
+
+function fmtCfg(c){ return `${c.S}${c.X ? `(t^${c.X})` : 't'} + ${c.C}, ${c.W}B`; }
+function parseConfig(src){
+  const s = String(src).replace(/\s+/g, '').replace(/[·×]/g, '*').replace(/⊕/g, '^');
+  const m = /^(\d+)\*?(t|\(t\^(\d+)\))(?:\+(\d+))?(?:,(\d+)B?)?$/i.exec(s);
+  if(!m) throw new Error('格式是“stride·t + offset, 宽度B”，单位是字节，例如 12t + 0, 4B；线程号可以写成 (t^m) 表示与 m 异或，例如 4(t^1) + 0, 4B');
+  const S = +m[1], X = m[3] === undefined ? 0 : +m[3], C = m[4] === undefined ? 0 : +m[4], W = m[5] === undefined ? 4 : +m[5];
+  if(!WIDTHS.includes(W)) throw new Error('每个线程的访问宽度只能是 1、2、4、8 或 16 字节');
+  if(X > 31) throw new Error('异或常数 m 要在 0..31 之间：线程号只有 5 位');
+  if(S % W || C % W) throw new Error(`访问必须自然对齐（PTX 的要求）：${W} 字节访问的地址要是 ${W} 的倍数，所以 stride ${S} 和 offset ${C} 都要能被 ${W} 整除`);
+  const maxA = S * 31 + C;
+  if(maxA + W > WINDOW) throw new Error(`最大地址 ${maxA} 超出实验台的 4 KB 窗口：需要 31·stride + offset + 宽度 ≤ 4096`);
+  const cfg = {S, X, C, W}; cfg.text = fmtCfg(cfg); return cfg;
+}
+const addrOf = (cfg, t) => cfg.S * (t ^ cfg.X) + cfg.C;
+
+// Sampled threads the learner predicts; the threads between two samples are placed automatically.
+// Fixed (independent of the configuration) so that the choice of samples cannot leak the answer.
+// Four threads: the first reuse inside a sector (5), the first new sector after a reuse (8) and one far down the warp (21).
+const CHECK = [3, 5, 8, 21];   // threads 0..2 are placed automatically by the first step
+const LAST = CHECK.length + 1;   // index of the final (done) state
+// trace: states[0] asks for N (nothing placed); states[i] (1..CHECK.length) asks for the sector of thread CHECK[i-1],
+// with threads 0..CHECK[i-1]-1 already placed; the step places CHECK[i-1] .. upto-1. states[LAST]: all 32 placed.
+function trace(cfg){
+  const threads = [], seen = new Set();
+  for(let t = 0; t < NT; t++){
+    const a = addrOf(cfg, t), sec = Math.floor(a / SECTOR);
+    threads.push({t, a, sec, line: Math.floor(a / LINE), isNew: !seen.has(sec)}); seen.add(sec);
+  }
+  const fetchedAfter = p => new Set(threads.slice(0, p).map(th => th.sec)).size;
+  const N = seen.size, lines = new Set(threads.map(th => th.line)).size;
+  const useful = cfg.W * new Set(threads.map(th => th.a)).size, eta = useful / (SECTOR * N);
+  const states = [{k: 0, placed: 0, fetched: 0, rule: {kind: 'count', ans: N}}];
+  CHECK.forEach((t, i) => {
+    const upto = i + 1 < CHECK.length ? CHECK[i + 1] : NT;
+    states.push({k: states.length, placed: t, fetched: fetchedAfter(t), rule: {kind: 'sector', t, upto, ans: threads[t].sec, isNew: threads[t].isNew}});
+  });
+  states.push({k: states.length, placed: NT, fetched: N, done: true});
+  return {cfg, threads, states, N, lines, useful, eta};
+}
+// requested bytes per 4-byte word: word index -> 4-bit mask (bit j = byte 4*word + j), first p threads
+function reqBytes(T, p){ const m = new Map(); for(let t = 0; t < p; t++){ const th = T.threads[t]; for(let b = th.a; b < th.a + T.cfg.W; b++) m.set(b >> 2, (m.get(b >> 2) || 0) | (1 << (b & 3))); } return m; }
+// sectors this load shares with a previous load (experiment five: .y right after .x)
+function overlap(prevT, T){ const p = new Set(prevT.threads.map(th => th.sec)), cur = new Set(T.threads.map(th => th.sec)); const shared = [...cur].filter(x => p.has(x)).length; return {shared, added: cur.size - shared, union: new Set([...p, ...cur]).size}; }
+// 4-byte word slots (8 per sector) covered by the first p threads
+function reqSlots(T, p){ const s = new Set(); for(let t = 0; t < p; t++){ const th = T.threads[t]; for(let b = th.a; b < th.a + T.cfg.W; b += 1) s.add(b >> 2); } return s; }
+// always 1..32 (or 0..32 when the question is "how many sectors beyond the previous load"), independent of the answer
+function countChoices(withZero){ return Array.from({length: withZero ? NT + 1 : NT}, (_, i) => withZero ? i : i + 1); }
+// a load executed right after a previous load (experiment five): state 0 asks how many sectors it adds beyond the previous one
+function traceAfter(cfg, prevCfg){
+  const T = trace(cfg); if(!prevCfg) return T;
+  const P = trace(prevCfg), ov = overlap(P, T);
+  T.prev = {T: P, secs: new Set(P.threads.map(th => th.sec)), ov};
+  T.states[0].rule = {kind: 'count', vs: 'prev', ans: ov.added};
+  return T;
+}
+const pct = x => (Math.round(x * 1000) / 10) + '%';
+
+const PRESETS = [
+  {name: 'AoS 取 .x', src: '12t + 0, 4B'},
+  {name: '连续 float', src: '4t + 0, 4B'},
+  {name: '错位 a[t+1]', src: '4t + 4, 4B'},
+  {name: 'stride 2', src: '8t + 0, 4B'},
+  {name: '按列读', src: '128t + 0, 4B'},
+  {name: '.x 之后的 .y', src: '12t + 4, 4B', prev: '12t + 0, 4B'},
+  {name: 'float4', src: '16t + 0, 16B'},
+  {name: '置换', src: '4(t^1) + 0, 4B'},
+];
+// every configuration the prose quotes: [N, lines, efficiency]
+const EXPECT = {
+  '12t + 0, 4B': [12, 3, 1 / 3], '4t + 0, 4B': [4, 1, 1], '4t + 4, 4B': [5, 2, 0.8], '8t + 0, 4B': [8, 2, 0.5],
+  '128t + 0, 4B': [32, 32, 0.125], '12t + 4, 4B': [12, 3, 1 / 3], '12t + 8, 4B': [12, 3, 1 / 3],
+  '16t + 0, 16B': [16, 4, 1], '4(t^1) + 0, 4B': [4, 1, 1], '16t + 0, 4B': [16, 4, 0.25], '32t + 0, 4B': [32, 8, 0.125],
+};
+
+// ---- independent oracle: byte-level, no assumption that an access stays inside one sector ----
+function oracle(addrs, W){
+  const bytes = new Set(), secs = new Set(), lines = new Set();
+  for(const a of addrs) for(let b = a; b < a + W; b++){ bytes.add(b); secs.add(Math.floor(b / 32)); lines.add(Math.floor(b / 128)); }
+  return {N: secs.size, lines: lines.size, useful: bytes.size, eta: bytes.size / (32 * secs.size), secs};
+}
+function oracleAddrs(cfg){ const out = []; for(let t = 0; t < 32; t++){ let f = 0; for(let i = 0; i < 5; i++) f |= (((t >> i) & 1) ^ ((cfg.X >> i) & 1)) << i; out.push(cfg.S * f + cfg.C); } return out; }
+function closedForm(S, C){ if(S === 0) return 1; if(S >= 32) return 32; const c = C % 32; return Math.floor((31 * S + c) / 32) + 1; }
+function mulberry32(a){ return function(){ a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+function check(cond, msg){ if(!cond) throw new Error('selfTest: ' + msg); }
+const near = (x, y) => Math.abs(x - y) < 1e-9;
+
+function verifyConfig(cfg){
+  const T = trace(cfg), addrs = oracleAddrs(cfg), o = oracle(addrs, cfg.W);
+  T.threads.forEach((th, t) => check(th.a === addrs[t] && th.sec === Math.floor(addrs[t] / 32), `${cfg.text}: thread ${t}`));
+  check(T.N === o.N && T.lines === o.lines && T.useful === o.useful && near(T.eta, o.eta), `${cfg.text}: N/lines/eta vs oracle`);
+  check(T.eta > 0 && T.eta <= 1 + 1e-12, `${cfg.text}: 0 < eta <= 1`);
+  check(T.N >= 1 && T.N <= 32, `${cfg.text}: N in 1..32 (natural alignment, no straddling)`);
+  // incremental accumulation in tid order ends at the same set size; every state's count is the oracle's prefix count
+  T.states.forEach((s, k) => {
+    check(s.k === k, 'state index');
+    check(s.fetched === oracle(addrs.slice(0, s.placed), cfg.W).N, `${cfg.text}: fetched count at state ${k}`);
+  });
+  check(T.states[0].rule.kind === 'count' && T.states[0].rule.ans === o.N && T.states[0].placed === 0, `${cfg.text}: N asked first`);
+  CHECK.forEach((t, i) => {
+    const s = T.states[i + 1];
+    check(s.rule.kind === 'sector' && s.rule.t === t && s.placed === t && s.rule.ans === Math.floor(addrs[t] / 32), `${cfg.text}: sector state ${i + 1}`);
+    check(s.rule.upto === T.states[i + 2].placed, `${cfg.text}: step ${i + 1} places up to the next state`);
+    check(s.rule.isNew === !oracle(addrs.slice(0, t), cfg.W).secs.has(s.rule.ans), `${cfg.text}: new/reused flag at state ${i + 1}`);
+  });
+  check(T.states.length === LAST + 1 && T.states[LAST].done && T.states[LAST].placed === NT && T.states[LAST].fetched === o.N, `${cfg.text}: trace end`);
+  check(T.N === new Set(T.threads.map(th => th.sec)).size && T.threads.filter(th => th.isNew).length === T.N, `${cfg.text}: new flags sum to N`);
+  const sl = reqSlots(T, NT); check(sl.size * 4 >= T.useful && [...sl].every(w => o.secs.has(w >> 3)), `${cfg.text}: requested slots inside fetched sectors`);
+  const ch = countChoices(); check(ch.length === 32 && ch.includes(T.N) && ch.every((n, i) => n === i + 1), 'choices 1..32, independent of N');
+  return T;
+}
+
+function selfTest(){
+  let n = 0;
+  // 1. every preset and every quoted configuration, with the numbers the prose states
+  for(const p of PRESETS){ const c = parseConfig(p.src); check(c.text === p.src, 'canonical preset text ' + p.src); check(p.src in EXPECT, 'preset quoted ' + p.src); verifyConfig(c); n++; }
+  for(const [src, [N, L, e]] of Object.entries(EXPECT)){
+    const T = verifyConfig(parseConfig(src)); n++;
+    check(T.N === N && T.lines === L && near(T.eta, e), `prose: ${src} -> N=${N}, lines=${L}, eta=${e}; got ${T.N}, ${T.lines}, ${T.eta}`);
+  }
+  // 2. randomized configurations from the valid input domain (deterministic PRNG)
+  const rnd = mulberry32(20261110), ri = (lo, hi) => lo + Math.floor(rnd() * (hi - lo + 1));
+  let nr = 0, nlaw = 0;
+  for(let i = 0; i < 3000; i++){
+    const W = WIDTHS[ri(0, WIDTHS.length - 1)], X = rnd() < 0.3 ? ri(1, 31) : 0;
+    const S = W * ri(0, Math.floor(130 / W)), C = W * ri(0, Math.floor(200 / W));
+    if(S * 31 + C + W > WINDOW) continue;
+    const cfg = parseConfig(`${S}${X ? `(t^${X})` : 't'} + ${C}, ${W}B`);
+    const T = verifyConfig(cfg); nr++;
+    // 3. closed form (prose, experiment three): N = floor((31s + c mod 32)/32) + 1 for 0 < s <= 32, 32 for s >= 32; xor does not change N
+    check(T.N === closedForm(S, C), `closed form s=${S} c=${C} W=${W} X=${X}: ${T.N} vs ${closedForm(S, C)}`); nlaw++;
+    if(C % 32 === 0 && S > 0) check(T.N === Math.min(S, 32) && near(T.eta, W / Math.min(S, 32)), `N = min(s,32), eta = w/min(s,32) for s=${S} W=${W}`);
+  }
+  // parser rejects bad input with a Chinese message
+  ['', '12t', '3t + 0, 4B', '4t + 2, 4B', '4t + 0, 3B', '4(t^40) + 0, 4B', '200t + 0, 4B', 'x + 1'].forEach(bad => {
+    if(bad === '12t'){ check(parseConfig(bad).text === '12t + 0, 4B', 'defaults: offset 0, width 4'); return; }
+    let ok = false; try { parseConfig(bad); } catch(e){ ok = /[一-鿿]/.test(e.message); } check(ok, 'parser rejects with Chinese message: ' + JSON.stringify(bad));
+  });
+  // 4. numbers quoted in the prose
+  const D = trace(parseConfig(PRESETS[0].src));
+  check(LAST === 5 && CHECK.length === 4, 'default: 4 sampled threads, last step 5');
+  check(D.states[2].rule.t === 5 && D.threads[5].a === 60 && D.states[2].rule.ans === 1 && !D.states[2].rule.isNew && D.threads[3].sec === 1 && D.threads[3].isNew && D.threads[3].a === 36, 'step 2: thread 5 -> 60 -> sector 1, already fetched by thread 3 (36)');
+  check(D.states[3].rule.t === 8 && D.threads[8].a === 96 && D.states[3].rule.ans === 3 && D.states[3].rule.isNew, 'step 3: thread 8 -> 96 -> new sector 3');
+  check(!CHECK.includes(0) && D.states[1].placed === 3, 'threads 0-2 are placed automatically, not predicted');
+  // experiment five: AoS .x/.y/.z first addresses 0,4,8 in sector 0, last addresses 372,376,380 in sector 11
+  check([0, 4, 8].every(c => { const T = trace(parseConfig(`12t + ${c}, 4B`)); return T.threads[0].a === c && T.threads[0].sec === 0 && T.threads[31].a === 372 + c && T.threads[31].sec === 11; }), 'AoS fields: first/last addresses and sectors');
+  check(D.states.slice(1, LAST).some(s => s.rule.isNew) && D.states.slice(1, LAST).some(s => !s.rule.isNew), 'default samples include new and reused sectors');
+  check(JSON.stringify(D.threads.slice(0, 8).map(th => th.sec)) === '[0,0,0,1,1,1,2,2]' && D.threads[7].a === 84, 'threads 0-7: sectors 0,0,0,1,1,1,2,2, last address 84');
+  check(D.threads.every(th => th.sec === 3 * Math.floor(th.t / 8) + [0, 0, 0, 1, 1, 1, 2, 2][th.t % 8]), 'period: 8 threads per 3 sectors');
+  check(D.threads[31].a + 4 === 376 && Math.max(...D.threads.map(th => th.sec)) === 11 && D.N * 32 === 384, 'default: 384 bytes, 12 sectors, 3 lines');
+  check(near(D.useful / (32 * D.N), 1 / 3) && pct(D.eta) === '33.3%', 'default eta 1/3 = 33.3%');
+  const counts = Array(12).fill(0); D.threads.forEach(th => counts[th.sec]++); check(counts.every(c => c === 2 || c === 3), 'every sector holds 2 or 3 threads');
+  const store = trace(parseConfig('4t + 0, 4B')); check(store.N === 4 && store.N * 32 === 128 && D.N / store.N === 3, 'opening: read 12 sectors vs write 4 (3x)');
+  const off = trace(parseConfig('4t + 4, 4B'));
+  check(off.threads[0].a === 4 && off.threads[31].a + 3 === 131 && closedForm(4, 4) === 5 && off.threads[0].sec === 0 && off.threads[31].sec === 4, 'offset: interval [4,131], sectors 0..4, formula gives 5');
+  // experiment three: c' != 0 adds at most one sector; a[2t+7] = 8t + 28 -> 9
+  const a27 = trace(parseConfig('8t + 28, 4B')); check(a27.N === 9 && Math.floor((31 * 8 + 28) / 32) + 1 === 9 && 31 * 8 + 28 === 276, 'a[2t+7]: 9 sectors');
+  for(let s2 = 1; s2 <= 32; s2++) for(let c2 = 0; c2 < 32; c2++) check(closedForm(s2, c2) <= s2 + 1 && (c2 !== 0 || closedForm(s2, c2) === s2), `c' bound s=${s2} c'=${c2}`);
+  check(reqSlots(off, NT).size === 32 && [...reqSlots(off, NT)].filter(w => (w >> 3) === 0).length === 7 && [...reqSlots(off, NT)].filter(w => (w >> 3) === 4).length === 1, 'offset: sector 0 uses 7 words, sector 4 uses 1');
+  check(near(128 / (2 * 128), 0.5), 'offset under line counting: 2 lines -> 50%');
+  const w1 = trace(parseConfig('4t + 132, 4B')); check(w1.threads[0].a === 132 && w1.threads[31].a + 3 === 259 && w1.threads[0].sec === 4, 'warp 1 of a[t+1] starts in sector 4');
+  check(trace(parseConfig('8t + 0, 4B')).threads[31].a === 248, 'stride 2: last address 248');
+  [[4, 4], [8, 8], [12, 12], [16, 16], [32, 32]].forEach(([s, N]) => { const T = trace(parseConfig(`${s}t + 0, 4B`)); check(T.N === N && near(T.eta, 4 / N), 'table s=' + s); });
+  check(['100%', '50%', '33.3%', '25%', '12.5%'].join() === [4, 8, 12, 16, 32].map(N => pct(4 / N)).join(), 'table percentages');
+  const col = trace(parseConfig('128t + 0, 4B')); check(col.N * 32 === 1024 && col.lines === 32, 'column: 1024 bytes, 32 lines');
+  for(let rowBytes = 32; rowBytes <= 128; rowBytes += 4) check(trace(parseConfig(`${rowBytes}t + 0, 4B`)).N === 32, 'row width >= 32 bytes -> 32 sectors: ' + rowBytes);
+  check(trace(parseConfig('28t + 0, 4B')).N < 32, 'row width < 32 bytes -> fewer sectors');
+  // experiment five: .x, .y, .z touch the same 12 sectors; AoS 3 loads = 36 requests, 12 distinct; SoA 3 x 4 = 12
+  const sx = trace(parseConfig('12t + 0, 4B')), sy = trace(parseConfig('12t + 4, 4B')), sz = trace(parseConfig('12t + 8, 4B'));
+  const setOf = T => JSON.stringify([...new Set(T.threads.map(th => th.sec))].sort((a, b) => a - b));
+  check(setOf(sx) === setOf(sy) && setOf(sy) === setOf(sz), 'AoS .x/.y/.z: same sector set');
+  check(sx.N + sy.N + sz.N === 36 && new Set([...sx.threads, ...sy.threads, ...sz.threads].map(th => th.sec)).size === 12 && 3 * store.N === 12, 'AoS 36 requests / 12 distinct; SoA 12');
+  check(12 * 32 === 384, 'AoS all fields: 384 bytes of distinct sectors');
+  const ov = overlap(sx, sy); check(ov.shared === 12 && ov.added === 0 && ov.union === 12, '.y after .x adds 0 new sectors');
+  const ya = traceAfter(parseConfig('12t + 4, 4B'), parseConfig('12t + 0, 4B'));
+  check(ya.states[0].rule.kind === 'count' && ya.states[0].rule.vs === 'prev' && ya.states[0].rule.ans === 0 && D.states[0].rule.ans === 12 && !D.states[0].rule.vs, '.y preset asks for added sectors (0), the default asks for N (12)');
+  check(countChoices(true).includes(0) && countChoices(true).length === 33 && !countChoices(false).includes(0), 'added-sector choices 0..32');
+  check(JSON.stringify(ya.states.slice(1, LAST).map(s => s.rule.ans)) !== JSON.stringify(D.states.slice(1, LAST).map(s => s.rule.ans)), '.y sector predictions differ from the default');
+  check(traceAfter(parseConfig('4t + 0, 4B'), parseConfig('12t + 0, 4B')).states[0].rule.ans === 0 && traceAfter(parseConfig('4t + 128, 4B'), parseConfig('4t + 0, 4B')).states[0].rule.ans === 4, 'added count vs oracle cases');
+  const yp = PRESETS.find(p => p.prev); check(yp && yp.src === '12t + 4, 4B' && parseConfig(yp.prev).text === '12t + 0, 4B', '.y preset carries .x as previous load');
+  // sub-word widths: requested bytes per word sum to the useful bytes, and partly used words exist when eta < 1
+  for(const src of ['2t + 0, 1B', '4t + 0, 2B', '4t + 0, 1B', '12t + 0, 4B', '4t + 4, 4B']){
+    const T = trace(parseConfig(src)), m = reqBytes(T, NT); let bytes = 0, part = 0;
+    for(const v of m.values()){ let c = 0; for(let j = 0; j < 4; j++) c += (v >> j) & 1; bytes += c; if(c < 4) part++; }
+    check(bytes === T.useful && [...m.keys()].every(w => T.threads.some(th => th.sec === w >> 3)), 'reqBytes sums to useful bytes: ' + src);
+    if(T.cfg.W < 4) check(part > 0 && T.eta < 1, 'sub-word access shows partly used words: ' + src);
+  }
+  // float4: 16 sectors, 100%; scalar version (load j at 16t + 4j): 16 sectors, 25% each, 64 requests, 16 distinct
+  const f4 = trace(parseConfig('16t + 0, 16B')); check(f4.N === 16 && near(f4.eta, 1), 'float4 16 sectors, 100%');
+  const sc = [0, 4, 8, 12].map(j => trace(parseConfig(`16t + ${j}, 4B`)));
+  check(sc.every(T => T.N === 16 && near(T.eta, 0.25)) && sc.reduce((s, T) => s + T.N, 0) === 64, 'scalar: 4 loads x 16 sectors = 64 requests, 25% each');
+  check(new Set(sc.flatMap(T => T.threads.map(th => th.sec))).size === 16 && setOf(f4) === JSON.stringify([...new Set(sc.flatMap(T => T.threads.map(th => th.sec)))].sort((a, b) => a - b)), 'scalar: 16 distinct sectors, same as float4');
+  check(4 * store.N === 16, 'remapped scalar a[32j+t]: 4 x 4 = 16 requests');
+  // layout node: lower bound w needs distinct addresses; stride-1 checklist needs alignment
+  check(trace(parseConfig('0t + 0, 4B')).N === 1 && trace(parseConfig('4t + 4, 4B')).N === 5, 'repeated addresses go below w; misaligned stride 1 exceeds w');
+  check(near(4 / 12, 1 / 3), 'padding Particle 12 -> 16 bytes = +33%');
+  // permutation does not change N
+  check(trace(parseConfig('4(t^1) + 0, 4B')).N === 4, 'xor-permuted: 4 sectors');
+  // 2D block (16,16), row width 1024 floats: warp 0 covers rows 0,1 x 16 floats -> 4 sectors, 2 lines
+  const blk = []; for(let l = 0; l < 32; l++){ const x = l % 16, y = Math.floor(l / 16); blk.push(4 * (y * 1024 + x)); }
+  const ob = oracle(blk, 4); check(ob.N === 4 && ob.lines === 2 && near(ob.eta, 1) && near(128 / (ob.lines * 128), 0.5) && blk[16] - blk[0] === 4096, '2D block: 4 sectors 100%, 2 lines 50%, rows 4096 B apart');
+  // summary: contiguous but misaligned -> N = w + 1, for every width
+  for(const W of WIDTHS) for(let C = W; C < 32; C += W) check(trace(parseConfig(`${W}t + ${C}, ${W}B`)).N === W + 1, `misaligned contiguous W=${W} C=${C}: N = w+1`);
+  // Programming Guide cross-checks quoted after experiments one and four
+  check(near(128 / 1024, 0.125) && 128 / 32 === 4, 'extremes: 4 sectors / 12.5%');
+  return `selfTest OK: ${n} quoted configs, ${nr} random configs, closed form on ${nlaw}, prose numbers`;
+}
+</script>
+<script>
+const $=s=>document.querySelector(s);
+// KaTeX renders to native MathML; placeholder colors are remapped to theme tokens so both themes work.
+const TEXCOL={'#000001':'var(--blue)','#000002':'var(--yellow)','#000003':'var(--teal)','#000004':'var(--red)'};
+function renderTex(){
+  document.querySelectorAll('.tex').forEach(el=>{
+    const tex=el.dataset.src||el.textContent; el.dataset.src=tex;
+    if(window.katex){ try{ katex.render(tex,el,{output:'mathml',colorIsTextColor:true,displayMode:el.classList.contains('display'),throwOnError:false});
+      el.querySelectorAll('[mathcolor]').forEach(n=>{const c=TEXCOL[n.getAttribute('mathcolor').toLowerCase()]; if(c){n.removeAttribute('mathcolor'); n.style.color=c;}}); return; }catch(e){} }
+    el.textContent=tex;
+  });
+}
+$('#openAll').addEventListener('click',()=>document.querySelectorAll('details.more').forEach(d=>d.open=true));
+$('#closeAll').addEventListener('click',()=>document.querySelectorAll('details.more').forEach(d=>d.open=false));
+
+let T,k=0,answers={},nGuess=null,flash=null,laneEls=[],secEls=[],ghost=null;
+const presetBox=$('#presets'), choiceBox=$('#choices');
+PRESETS.forEach(p=>{const b=document.createElement('button');b.className='chip';b.textContent=p.name;b.dataset.src=p.src;if(p.prev)b.dataset.prev=p.prev;b.addEventListener('click',()=>load(p.src,p.prev));presetBox.append(b)});
+document.querySelectorAll('[data-src]').forEach(b=>{ if(b.closest('#presets')) return; b.addEventListener('click',()=>{load(b.dataset.src,b.dataset.prev);$('#lab').scrollIntoView({behavior:'smooth',block:'start'})}); });
+$('#custom').addEventListener('submit',e=>{e.preventDefault();load($('#customInput').value)});
+
+// static structure: 32 lanes, 128 sector cells (rows of 4 lines × 4 sectors; 2 lines per row on a phone), count choices 1..32
+const narrowMQ=window.matchMedia('(max-width:520px)');
+function buildStrip(){
+  const strip=$('#strip'), lpr=narrowMQ.matches?2:4, rowB=lpr*LINE; strip.innerHTML=''; secEls=[];
+  strip.style.gridTemplateColumns=`auto repeat(${lpr}, auto)`;
+  for(let r=0;r<WINDOW/rowB;r++){
+    const ax=document.createElement('span');ax.className='ax';ax.textContent=r*rowB;strip.append(ax);
+    for(let l=0;l<lpr;l++){
+      const blk=document.createElement('div');blk.className='lineblk';
+      for(let j=0;j<4;j++){
+        const i=(r*lpr+l)*4+j, b=document.createElement('button'); b.type='button'; b.className='sec';
+        b.setAttribute('aria-label','sector '+i); b.title=`sector ${i} · 字节 ${i*32}–${i*32+31}`;
+        b.innerHTML=`<span class="words">${'<span class="w"></span>'.repeat(8)}</span><span class="cnt"></span><span class="sn">${i}</span>`;
+        b.addEventListener('click',()=>guessSector(i)); blk.append(b); secEls.push(b);
+      }
+      strip.append(blk);
+    }
+  }
+}
+narrowMQ.addEventListener('change',()=>{buildStrip(); if(T) render();});
+(function build(){
+  const lanes=$('#lanes');
+  for(let t=0;t<NT;t++){const d=document.createElement('div');d.className='lane';d.innerHTML=`<span class="tid">t${t}</span><span class="ad"></span>`;lanes.append(d);laneEls.push(d)}
+  buildStrip();
+  countChoices(true).forEach(n=>{const b=document.createElement('button');b.type='button';b.className='choice';b.dataset.n=n;b.textContent=n;b.addEventListener('click',()=>guessCount(n));choiceBox.append(b)});
+})();
+
+function resetRun(){ k=0; answers={}; nGuess=null; flash=null; }
+function load(src,prev){
+  let cfg; try{ cfg=parseConfig(src); }catch(err){ const e=$('#err'); e.textContent=err.message; e.hidden=false; return; }
+  $('#err').hidden=true; $('#customInput').value=cfg.text; T=traceAfter(cfg,prev?parseConfig(prev):null); resetRun();
+  ghost=T.prev||null;
+  $('#ghostLegend').hidden=!ghost;
+  presetBox.querySelectorAll('.chip').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.src===cfg.text&&(b.dataset.prev||'')===(prev||''))));
+  render();
+}
+const predicting=()=>$('#predict').checked&&k<LAST;
+const fArg=t=>T.cfg.X?`(${t}⊕${T.cfg.X})`:String(t);
+const exprHTML=()=>`<span class="k-blue">a(t)</span> = ${T.cfg.S}·${T.cfg.X?`(t⊕${T.cfg.X})`:'t'} + ${T.cfg.C}　<span style="color:var(--muted);font-size:13px">每线程 ${T.cfg.W} 字节${ghost?`；上一条 load：${ghost.T.cfg.S}·t + ${ghost.T.cfg.C}`:''}</span>`;
+function threadCalc(t,hide){
+  const th=T.threads[t], q='<span class="k-yellow">?</span>';
+  return `<div class="row"><span class="lbl">线程</span><span>t = ${t}</span></div>`+
+    `<div class="row"><span class="lbl">地址</span><span>${T.cfg.S}·${fArg(t)} + ${T.cfg.C} = <span class="k-blue">${hide?q:th.a}</span></span></div>`+
+    `<div class="row"><span class="lbl">sector</span><span>⌊a / 32⌋ = <span class="ans k-yellow">${hide?'?':th.sec}</span></span></div>`+
+    (hide?'':`<div class="row"><span class="lbl">流量</span><span class="note">${th.isNew?(ghost&&ghost.secs.has(th.sec)?'这条 load 里是新 sector，但上一条 load 已经取过它':'新 sector，+32 B'):'这个 sector 已经取过，不增加流量'}</span></div>`);
+}
+function render(){
+  const s=T.states[k], pred=predicting(), placed=s.placed, done=!!s.done;
+  const secPred=pred&&s.rule&&s.rule.kind==='sector', cntPred=pred&&s.rule&&s.rule.kind==='count';
+  const q0=T.states[0].rule, vsPrev=q0.vs==='prev';
+  const prevPlaced=k>0?T.states[k-1].placed:0, batch=new Set(); for(let t=prevPlaced;t<placed;t++) batch.add(t);
+  $('#lab').classList.toggle('predicting',cntPred);
+  $('#lab').classList.toggle('predicting-sec',secPred);
+  $('#expr').innerHTML=exprHTML();
+  // lanes
+  laneEls.forEach((el,t)=>{
+    el.className='lane'+(t<placed?' placed':'')+(batch.has(t)?' now':'')+(secPred&&t===s.rule.t?' target':'');
+    el.lastChild.textContent=t<placed?T.threads[t].a:'';
+  });
+  // sectors
+  const before=new Set(T.threads.slice(0,prevPlaced).map(th=>th.sec));
+  const got=new Set(T.threads.slice(0,placed).map(th=>th.sec));
+  const fresh=new Set([...batch].map(t=>T.threads[t].sec).filter(x=>!before.has(x)));
+  const rb=reqBytes(T,placed), cnt=Array(NSEC).fill(0); for(let t=0;t<placed;t++) cnt[T.threads[t].sec]++;
+  secEls.forEach((el,i)=>{
+    el.className='sec'+(got.has(i)?' got':'')+(fresh.has(i)&&!flash?' fresh':'')+(ghost&&ghost.secs.has(i)?' ghost':'');
+    el.tabIndex=secPred?0:-1;
+    [...el.firstChild.children].forEach((w,j)=>{ const m=rb.get(i*8+j)||0, waste=done&&got.has(i); w.style.background='';
+      if(m===15) w.className='w req'; else if(!m) w.className='w'+(waste?' waste':'');
+      else { w.className='w'; const off=waste?'var(--red)':'color-mix(in oklab, var(--line) 70%, var(--panel))';
+        w.style.background='linear-gradient(to right,'+[0,1,2,3].map(b=>`${(m>>b)&1?'var(--blue)':off} ${b*25}% ${b*25+25}%`).join(',')+')'; } });
+    el.children[1].textContent=cnt[i]||'';
+    if(flash&&flash.kind==='sector'){ if(i===flash.guess) el.classList.add(flash.ok?'good':'bad'); if(!flash.ok&&i===flash.ans) el.classList.add('good'); }
+  });
+  const usefulNow=T.cfg.W*new Set(T.threads.slice(0,placed).map(th=>th.a)).size;
+  $('#tally').innerHTML=`已取 <b>${got.size}</b> 个 sector（${got.size*32} B）· 被请求 ${usefulNow} B`+(done?` · 涉及 <span class="k-teal">${T.lines}</span> 条 128 B line`:'')+(done&&ghost?` · 与上一条 load 共有 ${ghost.ov.shared} 个 sector，新增 <b>${ghost.ov.added}</b> 个`:'');
+  // calc
+  const calc=$('#calc');
+  if(secPred) calc.innerHTML=threadCalc(s.rule.t,true)+`<div class="row"><span class="lbl">已取</span><span>${s.fetched} 个 sector</span></div>`;
+  else if(done){
+    calc.innerHTML=`<div class="row"><span class="lbl">sector 数 N</span><span class="ans k-yellow">${T.N}</span></div>`+
+      `<div class="row"><span class="lbl">被请求</span><span>${T.cfg.W} B × ${T.useful/T.cfg.W} 个不同地址 = ${T.useful} B</span></div>`+
+      `<div class="row"><span class="lbl">效率 η</span><span>${T.useful} / (32 × ${T.N}) = <span class="ans">${pct(T.eta)}</span></span></div>`+
+      `<div class="row"><span class="lbl">128 B line</span><span class="k-teal">${T.lines}</span></div>`+
+      (vsPrev?`<div class="row"><span class="lbl">比上一条新增</span><span><span class="ans k-yellow">${q0.ans}</span> 个 sector（共有 ${ghost.ov.shared} 个）</span></div>`:'')+
+      (nGuess!==null?`<div class="row"><span class="lbl">开头的估计</span><span>${nGuess} ${nGuess===q0.ans?'<span style="color:var(--green)">✓</span>':'<span style="color:var(--red)">✗</span>'}</span></div>`:'');
+  }
+  else if(placed>0){
+    const prev=T.states[k-1], t=prev.rule&&prev.rule.kind==='sector'?prev.rule.t:placed-1;
+    calc.innerHTML=threadCalc(t,false)+(placed-prevPlaced>1?`<div class="row"><span class="lbl">这一步</span><span class="note">线程 ${prevPlaced}–${placed-1} 一起落位${fresh.size?`，新 sector：${[...fresh].join(', ')}`:'，没有新 sector'}</span></div>`:'');
+  }
+  else calc.innerHTML=`<div class="row"><span class="lbl">指令</span><span class="note">一条 warp 级 load，32 个线程全部 active</span></div>`+
+    `<div class="row"><span class="lbl">地址</span><span>${exprHTML()}</span></div>`+
+    `<div class="row"><span class="lbl">sector</span><span>⌊a / 32⌋</span></div>`+
+    (ghost?`<div class="row"><span class="lbl">上一条已取</span><span class="note">a(t) = ${ghost.T.cfg.S}·t + ${ghost.T.cfg.C} 的 ${ghost.T.N} 个 sector（虚框）</span></div>`:'');
+  // count question: asked at state 0, revealed at the end
+  $('#countBox').hidden=!(cntPred||done);
+  $('#countTitle').textContent=vsPrev?(cntPred?'这条 load 带来几个上一条 load 没取过的 sector？':'比上一条新增的 sector 数'):(cntPred?'这条 load 一共触及几个 sector？':'sector 数');
+  choiceBox.querySelectorAll('.choice').forEach(b=>{ b.className='choice'; b.tabIndex=cntPred?0:-1; const n=+b.dataset.n; b.hidden=n===0&&!vsPrev;
+    if(done){ if(n===q0.ans) b.classList.add('good'); else if(n===nGuess) b.classList.add('bad'); } });
+  // controls + status
+  $('#bBack').disabled=k===0; $('#bNext').disabled=k>=LAST; $('#bEnd').disabled=k>=LAST;
+  $('#bNext').textContent=cntPred?'先不估计 →':(pred?'直接看答案 →':'下一步 →');
+  const st=$('#status'), where=`第 ${k}/${LAST} 步`;
+  const flashTxt=flash&&flash.kind==='sector'?(flash.ok===null?`线程 ${flash.t} → 地址 ${T.threads[flash.t].a} → sector ${flash.ans}（未作答）`:flash.ok?`<span class="good">✓ 线程 ${flash.t} → 地址 ${T.threads[flash.t].a} → sector ${flash.ans}</span>`:`<span class="bad">✗ 你选了 sector ${flash.guess}</span>，线程 ${flash.t} 的地址 ${T.threads[flash.t].a} 在 sector ${flash.ans}`)+(T.threads[flash.t].isNew?'，新 sector':'，已取过'):'';
+  const endTxt=`结束：${T.N} 个 sector，效率 ${pct(T.eta)}`+(vsPrev?`，比上一条新增 ${q0.ans} 个`:'')+(nGuess!==null?`；开头估计 ${nGuess}${nGuess===q0.ans?' ✓':' ✗'}`:'');
+  if(done) st.innerHTML=(flashTxt?flashTxt+' · ':'')+endTxt;
+  else if(flashTxt) st.innerHTML=flashTxt+` · ${where}`;
+  else if(flash&&flash.kind==='count') st.textContent=`已记下：${vsPrev?'新增 ':''}${nGuess} 个 sector（以第一次的估计为准），32 个线程落位后揭晓 · ${where}`;
+  else if(secPred) st.textContent=`${where} · 线程 ${s.rule.t} 落在哪个 sector？`;
+  else if(cntPred) st.textContent=`${where} · 先不放线程：${vsPrev?'这条 load 带来几个上一条没取过的 sector？':'这条 load 触及几个 sector？'}`;
+  else st.textContent=where;
+  // score: first attempt per state counts; the N estimate counts once it is revealed
+  const keys=Object.keys(answers).filter(key=>key!=='0'||answers.revealed!==undefined).filter(key=>key!=='revealed');
+  const vals=keys.map(key=>answers[key]);
+  $('#score').textContent=vals.length?`预测 ${vals.filter(Boolean).length}/${vals.length}`:'';
+}
+function markRevealed(){ if(T.states[k].done&&(0 in answers)) answers.revealed=true; }
+function guessSector(i){ const s=T.states[k]; if(!predicting()||!s.rule||s.rule.kind!=='sector') return; const ok=i===s.rule.ans; if(!(k in answers)) answers[k]=ok; flash={kind:'sector',t:s.rule.t,guess:i,ans:s.rule.ans,ok}; k++; markRevealed(); render(); }
+function guessCount(n){ const s=T.states[k]; if(!predicting()||!s.rule||s.rule.kind!=='count') return; if(!(k in answers)){ answers[k]=n===s.rule.ans; nGuess=n; } flash={kind:'count',guess:n}; k++; render(); }
+function step(d){ const s=T.states[k]; flash=d===1&&predicting()&&s.rule&&s.rule.kind==='sector'?{kind:'sector',t:s.rule.t,guess:null,ans:s.rule.ans,ok:null}:null; k=Math.max(0,Math.min(LAST,k+d)); markRevealed(); render(); }
+$('#bNext').addEventListener('click',()=>step(1));
+$('#bBack').addEventListener('click',()=>step(-1));
+$('#bReset').addEventListener('click',()=>{resetRun();render()});
+$('#bEnd').addEventListener('click',()=>step(LAST));
+$('#predict').addEventListener('change',()=>{flash=null;render()});
+document.addEventListener('keydown',e=>{ if(e.target.closest('input,textarea'))return; if(e.key==='ArrowRight')step(1); if(e.key==='ArrowLeft')step(-1); });
+renderTex();
+load(PRESETS[0].src);
+</script>

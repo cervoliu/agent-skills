@@ -1,0 +1,281 @@
+{
+  "course": "tileir",
+  "title": "Tile IR 课程",
+  "dir": "tileir",
+  "map": {
+    "file": "index.html",
+    "url": "https://claude.ai/artifact/P6bRuZv252BbRi3M7QFpPj"
+  },
+  "lessons": [
+    {
+      "id": "pointer-tiles",
+      "file": "pointer-tiles.html",
+      "title": "指针 tile 与地址算术",
+      "prereqs": [],
+      "status": "published",
+      "blurb": "iota、reshape、broadcast、offset 怎样拼出一整块地址",
+      "design": {
+        "mechanism": "Tile IR 没有隐式广播：地址 tile = offset(broadcast(reshape(base)), idx)。idx 由 iota 生成，经 reshape（行主序重新解释，元素数不变；rank-0 可变成任意单元素形状）和 broadcast（只扩展大小为 1 的维，秩不变）对齐形状，再用 muli/addi 乘 stride、加块偏移；offset 逐元素相加，单位是 pointee 元素。",
+        "state": "语句清单；每个 SSA 值的 tile（形状 + 元素网格）；最终指针 tile 指向的内存条",
+        "prediction": "每条形状/算术语句先选结果形状（选项含 reshape 与转置等易混答案），再对一个抽样格子填值；最后点出指针 tile 某格指向的地址",
+        "default_example": "16×16 行主序矩阵 A，tile 4×4，块 (bx,by)=(2,1)：m = bx·4 + iota，k = by·4 + iota（k 加块偏移是本课对 Programming Model 3.2.3 的推广），A[m,k] = m·16 + k",
+        "experiments": [
+          "默认：块偏移 + stride 得到二维地址 tile",
+          "列主序：块 (bx,by) 的地址 tile 等于行主序块 (by,bx) 的转置（足迹关于内存图对角线镜像）",
+          "reshape 2×4→4×2 与 permute 的区别：reshape 不是转置",
+          "形状不匹配：broadcast 4→8 非法、offset 形状必须一致（无隐式广播）"
+        ],
+        "deep_nodes": [
+          "reshape 的行主序定义与 rank-0 例外",
+          "tile 维度必须是 2 的幂",
+          "offset 以元素计、溢出为 UB",
+          "为什么规范不做隐式广播"
+        ],
+        "doc_checks": [
+          "operations.html reshape/broadcast/offset/iota 描述",
+          "prog_model.html 3.1.2、3.2.3"
+        ],
+        "oracle": "闭式公式 base + (bx·T+r)·N + (by·T+c)（或列主序）与逐语句模拟逐格比较；reshape 用独立的 flatten-unflatten 实现比较"
+      },
+      "url": "https://claude.ai/artifact/6aXsi46PfgX8oZLTWQ7BxB"
+    },
+    {
+      "id": "views",
+      "file": "views.html",
+      "title": "Tensor View 与 Partition View",
+      "prereqs": [
+        "pointer-tiles"
+      ],
+      "status": "published",
+      "blurb": "张量视图的地址公式、tile 下标空间与边界 tile 的 padding/mask",
+      "design": {
+        "mechanism": "tensor_view 地址 = base + Σ i_m s_m；partition_view 下标空间每维 = ceil(shape[dimMap[i]] / tile[i])，下标 j 的 tile 覆盖张量坐标 j_i·tile_i + t_i；边界 tile 部分越界：load 时有 padding_value 则填该值、否则未指定，store 时越界元素被屏蔽；下标超出下标空间为 UB；非默认 dim_map 等价于默认 load 后 permute。",
+        "state": "张量逻辑网格（每格标地址）、partition 叠加网格、当前 tile 下标、加载出的 tile（padding 格单独标记）、内存条",
+        "prediction": "先答下标空间形状；每次 load 前点出该 tile 某抽样元素在内存条中的地址，或判定它是 padding",
+        "default_example": "6×10 行主序张量 strides [10,1]，tile 4×4（下标空间 2×3，含不整除边界），padding zero",
+        "experiments": [
+          "默认：边界 tile 部分 padding",
+          "列主序 strides [1,6]：同一 tile 的地址变成列方向连续",
+          "dim_map [1,0]：下标空间转置、tile 内转置",
+          "无 padding：越界格是未指定值；store 被屏蔽",
+          "越界下标：UB"
+        ],
+        "deep_nodes": [
+          "strides=[1,1] 这类别名视图",
+          "strided_view 与 traversal stride（重叠/间隔 tile）",
+          "gather_scatter_view 一句话",
+          "assume div_by 对齐提示"
+        ],
+        "doc_checks": [
+          "types.html 6.5.2、6.7.3、6.7.5、6.7.6",
+          "operations.html load_view_tko inbounds"
+        ],
+        "oracle": "对张量每个元素暴力枚举其所在 tile 下标与 tile 内坐标，与模拟器逐格比较；下标空间与 ceil 公式比较"
+      },
+      "url": "https://claude.ai/artifact/7ZCp6ktCCd11G48Z9WtEaG"
+    },
+    {
+      "id": "tile-ir",
+      "file": "tile-ir-semantics.html",
+      "title": "Tile IR 抽象机",
+      "prereqs": [
+        "views"
+      ],
+      "status": "published",
+      "blurb": "Semantics 一章：一个 tile kernel 在抽象机上怎样执行",
+      "design": {
+        "mechanism": "Tile IR 抽象机 S=(Mod,TB,R,M,P)：启动时每个 tile block pc=0、R 为空；调度器以任意交错推进各块，每步执行一条 SSA 语句，写本块寄存器 R(g,r)，访存语句把一个 tile 拆成若干标量地址读写 M；块之间只通过 M 交互；块内访存的顺序只由 token 链决定。",
+        "state": "kernel 清单（各块 pc 标在行上）、按网格坐标排列的块卡片（坐标、扁平 id、寄存器 R，token 以 tok{…} 记账）、M 的标量地址条（值、读写高亮、冲突格标 UB）、冲突日志。",
+        "prediction": "每次 load/store 前点出它触及 M 中的哪几格（需要 partition 下标 → 行列 → Σ idx·stride）；连续答对 4 次后其余访存自动播放。开场判断：程序无冲突/有跨块冲突/有块内 token 冲突，结束时揭晓。",
+        "default_example": "4×6 行主序张量 strides (6,1)，2×2 tile，网格 (3,2)，原地 ×2，种子交错调度",
+        "experiments": [
+          "默认：足迹不相交 + token 链 → 任意调度终态相同",
+          "4×2 tile、网格 (3,1)、串行调度：终态仍相同",
+          "读邻居 tile：跨块冲突 → 数据竞争 UB",
+          "store 用 %t0：块内 load/store 无 token 路径，数据依赖不算 → UB"
+        ],
+        "deep_nodes": [
+          "模块与良构性、kernel 限制",
+          "数据布局与元素编码表、tf32、f4E2M1FN",
+          "partition 下标空间 ceil 与越界 UB",
+          "tile_grid 扁平化与双射",
+          "M 为何存标量",
+          "调度自由的含义",
+          "morally strong 例外（Memory Model）"
+        ],
+        "doc_checks": [
+          "semantics.html §7.1–7.8 全文",
+          "memory_model.html §8.1–8.12（token、scope、morally strong、数据竞争）",
+          "operations.html 中视图、token、constant 的例子逐字核对；mulf/addi/remi 无例子，标为示意"
+        ],
+        "oracle": "足迹：stride 公式 vs 朴素二维切片；冲突：运行时检测集合 vs 静态枚举所有访存对 + token 图传递闭包；调度无关：无冲突预设 30 个种子+串行终态 = 2×初值；有冲突的邻居预设存在两种调度终态不同；tile_grid 双射与正文例题"
+      },
+      "url": "https://claude.ai/artifact/VdKUdDv85v9CXM2TRU8VaE"
+    },
+    {
+      "id": "kloop-gemm",
+      "file": "kloop-gemm.html",
+      "title": "循环携带值与分块 GEMM",
+      "prereqs": [
+        "views"
+      ],
+      "status": "published",
+      "blurb": "for 循环的 iter_values 怎样把累加器带过每一次 K 迭代",
+      "design": {
+        "mechanism": "for %k in [lb, ub) step s iter_values(acc = init)：首次迭代取 init，每次 continue 提供下一次的携带值，循环结束时结果就是最后的携带值；acc_{k+1} = mmaf(A[bx,k], B[k,by], acc_k)；迭代次数 = get_index_space_shape 给出的 ceil(K/tk)，最后一个 K tile 部分越界，padding zero 让乘积仍然精确。",
+        "state": "迭代号 k、携带值 acc（小整数 tile）、A/B 的 partition 网格（高亮本次加载的 tile 与 padding 格）、C 结果 tile",
+        "prediction": "先答迭代次数；每次迭代前点出将加载的 A tile 与 B tile；抽样预测 mmaf 后 acc 某格的值",
+        "default_example": "M=N=4（单块），K=10，tk=4：3 次迭代，最后一次 K tile 有 2 列 padding；小整数矩阵",
+        "experiments": [
+          "默认：padding zero 使结果等于朴素矩阵乘",
+          "去掉 padding：最后一次迭代混入未指定值，结果不可信",
+          "携带指针而不是用 view（Programming Model 3.2.4 缩小版，M=4 N=2 K=12 tk=4）：A 每次前进 tk=4，B 前进 tk·N=8",
+          "init 改成 C：得到 C + AB"
+        ],
+        "deep_nodes": [
+          "for 的规则：step 为正、比较默认有符号、不能提前退出、iter_values 不能是 view",
+          "loop/break/continue 与 for 的区别",
+          "mmaf 的类型组合与 f16→f32 累加",
+          "MMA 结果不保证跨配置逐位一致"
+        ],
+        "doc_checks": [
+          "operations.html for/loop/continue/mmaf",
+          "prog_model.html 3.2.4、3.4.2",
+          "stability.html 11.7"
+        ],
+        "oracle": "朴素三重循环矩阵乘；padding 情况下与补零矩阵乘比较；迭代次数与 ceil 比较"
+      },
+      "url": "https://claude.ai/artifact/VKt3CeK4AC991p4woCygq7"
+    },
+    {
+      "id": "reduce-scan",
+      "file": "reduce-scan.html",
+      "title": "Reduce 与 Scan",
+      "prereqs": [],
+      "status": "published",
+      "blurb": "组合区域、identity 与实现定义的求值顺序",
+      "design": {
+        "mechanism": "reduce 沿 dim 用组合区域 f 与 identity 归约，输出去掉该维；求值顺序由实现定义（在给定设备上确定），每个参数可以是元素、identity 或部分结果，所以规范假定 f 满足结合律与交换律；scan 为包含式前缀：r[0]=f(id,x0)，r[j]=f(r[j-1],x[j])，reverse 时从尾部开始。",
+        "state": "输入 tile、所选求值树（左折叠 / 两两树 / 其他分组）、各节点部分结果、输出 tile",
+        "prediction": "先答输出形状；每个组合节点预测其值；在非结合例子里预测两种分组结果是否相同",
+        "default_example": "4×8 f32 tile 沿 dim=1 求和，两两树分组",
+        "experiments": [
+          "dim=0 与 dim=1：输出形状不同",
+          "f32 舍入：[1e8, 1, -1e8, 1] 左折叠与两两树结果不同",
+          "多操作数 reduce（argmax：值与下标两个操作数，组合区域取 2N 个块参数）",
+          "scan 与 reverse=true（tile<2x8xf32>）"
+        ],
+        "deep_nodes": [
+          "多操作数 reduce 的 2N 块参数顺序",
+          "组合区域不得有内存副作用",
+          "scan 目前只支持单 tile 输入（规范警告）",
+          "为什么允许实现自选顺序"
+        ],
+        "doc_checks": [
+          "operations.html reduce/scan"
+        ],
+        "oracle": "用 Math.fround 独立计算每种分组；scan 与顺序前缀比较"
+      },
+      "url": "https://claude.ai/artifact/PXEZFScG7KTGpjqi91mXNw"
+    },
+    {
+      "id": "memory-model",
+      "file": "memory-model.html",
+      "title": "Happens-Before 与跨块同步",
+      "prereqs": [
+        "tile-ir"
+      ],
+      "status": "published",
+      "blurb": "Memory Model 一章：token、release/acquire 与数据竞争",
+      "design": {
+        "mechanism": "happens-before = (restricted program order，即 token waits-for 的传递闭包) ∪ (release → 若干 observation order → acquire 的同步) 的传递闭包；observation order 需要 morally strong（scope 互相包含）；冲突且不被 hb 排序且非 morally strong 的访问对是数据竞争 → UB。",
+        "state": "两个块的访存事件、按步加入的关系边（waits-for、reads-from、observation、hb），每对冲突访问的判定",
+        "prediction": "每加入一类关系后，预测某对事件是否 hb 有序；最后预测是否存在数据竞争",
+        "default_example": "消息传递：块 0 weak store data →(token)→ release 写 flag=1；块 1 acquire 读 flag，if flag==1 才 →(token)→ weak load data。oracle 枚举 acquire 的全部 reads-from 选择（读到 1 或初值 0）。若 store_ptr_tko 的 release 无法核实，改用 Programming Model 3.5/3.6 中带 release/acquire 的原子操作。页面说明这是按定义构造的例子，规范本身没有 litmus 测试",
+        "experiments": [
+          "flag 用 weak：没有同步，data 与 flag 都竞争",
+          "块 0 的 data store 没有 token 连到 release：data 竞争",
+          "一端 tl_blk（release device / acquire tl_blk）：每个 scope 都须包含对方所在块，非 morally strong",
+          "relaxed device：morally strong 但无 release/acquire，只有 data 竞争",
+          "去掉 if 守卫：读到初值 0 的那次执行里 data 竞争"
+        ],
+        "deep_nodes": [
+          "coherence、reads-from、from-reads、communication order 定义",
+          "三条公理",
+          "8.12.1 从未来读值与 memory_fence_alias_tko",
+          "与 PTX 内存模型的关系"
+        ],
+        "doc_checks": [
+          "memory_model.html 8.2–8.12"
+        ],
+        "oracle": "关系用 Floyd 传递闭包独立计算；竞争判定暴力枚举所有冲突对"
+      },
+      "url": "https://claude.ai/artifact/7yqxDcDR95QvY1oKMcoZyF"
+    },
+    {
+      "id": "sub-byte",
+      "file": "sub-byte.html",
+      "title": "亚字节类型的打包",
+      "prereqs": [
+        "views"
+      ],
+      "status": "published",
+      "blurb": "f4E2M1FN 两个一字节：nibble 顺序、偶数约束与未定义行为",
+      "design": {
+        "mechanism": "f4E2M1FN 在内存中两个一字节，元素 i（偶数）占低 4 位 bits 3..0，i+1 占 bits 7..4；offset n 前进 n/2 字节，奇数 offset 为 UB；视图须恰有一个静态单位 stride 作为打包维（否则编译期拒绝）；执行期要求打包维 tile 宽度为偶数、非打包维 stride 为偶数、不能有半个在界内的对，违反则 UB。",
+        "state": "字节条（每字节两个 nibble，标元素号与 E2M1 位模式）、张量视图、当前访问 tile",
+        "prediction": "元素 i 落在哪个字节的高/低 nibble；某个访问是 定义良好 / 执行期 UB / 编译期拒绝",
+        "default_example": "tensor_view<?x?xf4E2M1FN, strides=[?,1]>，打包维宽 9（最后一对半越界），值取 E2M1 可表示数",
+        "experiments": [
+          "[0.5, 1.5] 打包成一个字节",
+          "奇数 offset",
+          "非打包维 stride 10 与 9",
+          "动态 stride 为 1 也不算打包维"
+        ],
+        "deep_nodes": [
+          "E2M1 的 8 个非负值与编码",
+          "i4 只能做 tile 元素、靠 pack/unpack",
+          "各架构对 f4/f8 的支持",
+          "转换时 NaN → +MAX_NORM 等饱和规则"
+        ],
+        "doc_checks": [
+          "types.html 6.2、6.7.6",
+          "stability.html 11.6"
+        ],
+        "oracle": "独立的位打包/解包实现；合法性判定与规则逐条枚举比较"
+      },
+      "url": "https://claude.ai/artifact/Ju6xfyjfZ1HBvJ9R8W5DJd"
+    },
+    {
+      "id": "bytecode",
+      "file": "bytecode.html",
+      "title": "Tile IR 字节码",
+      "prereqs": [],
+      "status": "published",
+      "blurb": "LEB128、ZigZag 与段封装：一段 Tile IR 字节码怎样逐字节写出",
+      "design": {
+        "mechanism": "无符号 varint = LEB128（每字节 7 位，低位组在前，最高位表示后续）；有符号 = ZigZag 后 varint；文件 = 12 字节头（magic 7f 54 69 6c 65 49 52 00、major、minor、tag LE16）+ 若干段（id 字节，bit7 表示带对齐；长度 varint；对齐 varint；按绝对偏移补 0xcb；载荷）+ 结束标记 00；表段用 offset 数组切分数据块。",
+        "state": "待编码的字段列表、已写出的字节条（带绝对偏移）、当前字段的编码过程",
+        "prediction": "预测下一个字节（十六进制）；对 varint 先答需要几个字节",
+        "default_example": "一个最小 .tilebc 的片段：12 字节头（13.4）+ String 段（两个字符串）+ 结束标记；构建者须从 bytecode.html 核实 payload_length 是否含 padding、表内 padding 相对什么对齐、零函数是否合法；无法核实时明确称为“片段”，不称完整合法文件",
+        "experiments": [
+          "300 → ac 02 与 2^64−1",
+          "ZigZag：-1, 1, -64, 64",
+          "对齐 padding 随绝对偏移变化",
+          "字符串表的 offset 切分（无终止符）"
+        ],
+        "deep_nodes": [
+          "段 ID 与写出顺序、重复/未知 ID 非法",
+          "类型表用索引而非 tag 引用",
+          "操作编码页面未给出 opcode 表",
+          "版本号与 stability"
+        ],
+        "doc_checks": [
+          "bytecode.html 5.1–5.3（构建者需自行核对长度字段是否含 padding）"
+        ],
+        "oracle": "独立解码器把写出的字节解析回字段，往返一致"
+      },
+      "url": "https://claude.ai/artifact/Wuzv2wUcR82RXGDgmDW7nR"
+    }
+  ]
+}

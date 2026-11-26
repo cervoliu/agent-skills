@@ -1,0 +1,919 @@
+<meta charset="utf-8">
+<title>内存注册与 rkey</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Noto+Sans+SC:wght@400;500;700&family=Noto+Serif+SC:wght@600;900&display=swap">
+<style>
+/* Layout: one reading column (≤720px) interleaved with wide "stage" widgets (≤1080px); sticky top bar */
+/* Semantic colors: see the mr-keys block below (blue = VA, yellow = key, teal = physical/DMA, red = rejection) */
+:root{
+  --bg:#f3f5f6; --panel:#ffffff; --stage:#e9eef1; --ink:#1a1e23; --muted:#5a6570; --line:#d3dae0;
+  --blue:#1b7aa0; --yellow:#a07400; --teal:#0d7c66; --red:#c0392b; --green:#3b8226; --brown:#985a1c;
+  --f-body:"Noto Sans SC", -apple-system, "PingFang SC", system-ui, sans-serif;
+  --f-head:"Noto Serif SC", "Songti SC", serif;
+  --f-mono:"JetBrains Mono", ui-monospace, Menlo, monospace;
+}
+@media (prefers-color-scheme: dark){ :root:not([data-theme="light"]){
+  --bg:#101317; --panel:#171b21; --stage:#0b0e11; --ink:#e7e5e0; --muted:#97a1ab; --line:#29303a;
+  --blue:#58c4dd; --yellow:#f0d25a; --teal:#5cd0b3; --red:#fc6255; --green:#83c167; --brown:#d1955b; color-scheme:dark } }
+:root[data-theme="dark"]{
+  --bg:#101317; --panel:#171b21; --stage:#0b0e11; --ink:#e7e5e0; --muted:#97a1ab; --line:#29303a;
+  --blue:#58c4dd; --yellow:#f0d25a; --teal:#5cd0b3; --red:#fc6255; --green:#83c167; --brown:#d1955b; color-scheme:dark }
+
+body{background:var(--bg);color:var(--ink);font-family:var(--f-body);font-size:16px;line-height:1.75;
+  padding-left:max(16px, env(safe-area-inset-left, 0px));padding-right:max(16px, env(safe-area-inset-right, 0px))}
+body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top, 0px);z-index:10;background:var(--bg)}
+.top{position:sticky;top:env(safe-area-inset-top, 0px);z-index:5;background:var(--bg);border-bottom:1px solid var(--line);
+  display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;justify-content:space-between;padding-block:10px;max-width:1080px;margin:0 auto}
+.crumb{font-size:13px;color:var(--muted);letter-spacing:.04em}
+.crumb b{color:var(--ink);font-weight:500}
+main{max-width:1080px;margin:0 auto;padding-block:8px 80px}
+.col{max-width:720px;margin:0 auto}
+.kicker{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--blue);margin:40px 0 4px}
+h1{font-family:var(--f-head);font-weight:900;font-size:clamp(30px,5vw,44px);line-height:1.2;margin:0 0 12px;text-wrap:balance}
+h2{font-family:var(--f-head);font-weight:600;font-size:22px;margin:48px 0 8px;text-wrap:balance}
+h3{font-size:12px;font-weight:500;letter-spacing:.1em;color:var(--muted);margin:0 0 8px}
+p{margin:10px 0}
+.lede{font-size:18px;color:var(--muted)}
+code,.mono{font-family:var(--f-mono);font-size:.9em}
+.tex.display{display:block;overflow-x:auto;padding:6px 0;margin:6px 0;font-size:1.12em}
+math{font-family:"STIX Two Math","Cambria Math","Latin Modern Math",math}
+.k-blue{color:var(--blue)} .k-yellow{color:var(--yellow)} .k-teal{color:var(--teal)} .k-red{color:var(--red)}
+.takeaway{border-top:2px solid var(--ink);border-bottom:1px solid var(--line);padding:10px 0;margin:24px 0;font-weight:500}
+pre.code{font-family:var(--f-mono);font-size:13px;line-height:1.6;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 12px;overflow-x:auto}
+ul.plain{padding-left:1.2em;margin:8px 0} ul.plain li{margin:4px 0}
+.loadrow{margin:12px 0 4px}
+
+/* content tree: expandable nodes sit right under the paragraph they deepen; nesting draws the tree */
+details.more{margin:10px 0;border-left:1px solid var(--line);padding-left:14px}
+details.more>summary{cursor:pointer;list-style:none;color:var(--blue);font-weight:500;font-size:15px;padding:2px 0;display:flex;gap:8px;align-items:baseline}
+details.more>summary::-webkit-details-marker{display:none}
+details.more>summary::before{content:"+";font-family:var(--f-mono);color:var(--muted);width:1ch;flex:none}
+details.more[open]>summary::before{content:"−"}
+details.more>summary:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+details.more>.body{padding:2px 0 6px}
+details.more>.body>p:first-child{margin-top:4px}
+details.more details.more>summary{font-size:14.5px}
+.treebtns{display:flex;gap:6px}
+
+/* stage widget (stepper) */
+.stage{background:var(--stage);border:1px solid var(--line);border-radius:14px;padding:18px;margin:24px 0;position:relative}
+.stage-head{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:14px}
+.chip{font:inherit;font-size:13px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:4px 10px;cursor:pointer}
+.chip[aria-pressed="true"]{border-color:var(--blue);color:var(--blue)}
+.chip:focus-visible,.btn:focus-visible,.choice:focus-visible,input:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+#custom{display:flex;gap:6px;flex:1 1 260px;min-width:0}
+#custom input{flex:1;min-width:0;font-family:var(--f-mono);font-size:13px;padding:4px 8px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--ink)}
+.err{color:var(--red);font-size:13px;margin:0 0 10px}
+.pane{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px;min-width:0}
+.lab{display:grid;grid-template-columns:minmax(0,1fr) 260px;gap:14px;align-items:start}
+@media (max-width:760px){.lab{grid-template-columns:minmax(0,1fr)}}
+.choices{display:grid;gap:6px}
+.choice{font:inherit;text-align:left;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:6px 10px;cursor:default}
+.predicting .choice{cursor:pointer}
+.predicting .choice:hover{border-color:var(--yellow)}
+.choice.fired{border-color:var(--ink);box-shadow:0 0 0 1px var(--ink)}
+.choice.good{border-color:var(--green);box-shadow:0 0 0 2px var(--green)}
+.choice.bad{border-color:var(--ink);border-style:dashed;box-shadow:0 0 0 1px var(--ink)}
+.choice.good::before{content:"✓ ";color:var(--green)} .choice.bad::before{content:"✗ "}
+.controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:16px}
+.btn{font:inherit;font-size:14px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:5px 12px;cursor:pointer}
+.btn.primary{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.btn:disabled{opacity:.4;cursor:default}
+.toggle{display:flex;gap:6px;align-items:center;font-size:14px;margin-left:4px}
+.status{flex:1 1 220px;font-size:14px;color:var(--muted);min-width:0}
+.status .good{color:var(--green)} .status .bad{color:var(--ink)}
+.score{font-family:var(--f-mono);font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
+.prereq{font-size:13px;color:var(--muted);margin:-2px 0 0}
+.prereq:empty{display:none}
+.prereq a,.dag a{color:var(--blue)}
+.dag{margin-top:56px;border-top:1px solid var(--line);padding-top:14px;display:grid;gap:6px;font-size:13px;color:var(--muted)}
+.dag .row{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline}
+.dag .lbl{min-width:3.5em}
+.dag .none{opacity:.7}
+@media (prefers-reduced-motion: reduce){*{animation:none!important;transition:none!important}}
+/* ---- mr-keys: MR table, check pipeline, virtual-page -> physical-page map ----
+   lesson colors (same tokens in prose, TeX, SVG and widget):
+   blue  #000001 = virtual addresses (VA, base, MR extent)
+   yellow #000002 = keys (rkey / lkey, the table index inside a key)
+   teal  #000003 = physical / DMA addresses, MTT entries, DMA segments
+   red   #000004 = rejection (a failed check, out-of-bounds bytes)
+   ink / muted = current focus / not reached; green = passed check or correct guess */
+.c-va{color:var(--blue)} .c-key{color:var(--yellow)} .c-pa{color:var(--teal)} .c-no{color:var(--red)}
+.syntax{font-size:12px;color:var(--muted);margin:-4px 0 10px;font-family:var(--f-mono)}
+.ops{display:flex;flex-wrap:wrap;gap:4px;margin:0 0 12px}
+.op{font-family:var(--f-mono);font-size:12px;line-height:1.4;padding:2px 6px;border:1px solid var(--line);border-radius:6px;background:var(--panel);color:var(--muted)}
+.op.past{opacity:.5}
+.op.cur{border-color:var(--ink);box-shadow:0 0 0 2px var(--ink);opacity:1;color:var(--ink)}
+.op.failed{text-decoration:line-through;text-decoration-color:var(--red)}
+.op.okd{border-color:var(--green)}
+.nextop{font-family:var(--f-mono);font-size:13px;margin:0 0 10px;padding:6px 8px;border:1px dashed var(--muted);border-radius:8px;overflow-wrap:anywhere}
+.choice{font-size:14px;line-height:1.5;overflow-wrap:anywhere}
+.predicting .choice:hover{border-color:var(--ink)}
+.pipe{list-style:none;margin:0 0 10px;padding:0;display:grid;gap:4px}
+.pipe li{display:grid;grid-template-columns:1.6em 4.2em minmax(0,1fr);gap:6px;align-items:baseline;font-size:13px;padding:3px 6px;border-radius:6px;border:1px solid var(--line);background:var(--panel)}
+.pipe .ic{font-family:var(--f-mono);font-weight:600;text-align:center}
+.pipe .nm{color:var(--muted)}
+.pipe .ex{font-family:var(--f-mono);font-size:12px;overflow-wrap:anywhere}
+.pipe li.ok .ic{color:var(--green)}
+.pipe li.no{border-color:var(--red);box-shadow:0 0 0 1px var(--red)}
+.pipe li.no .ic{color:var(--red)}
+.pipe li.na{opacity:.45}
+.verdict{font-size:13px;margin:6px 0 0;font-family:var(--f-mono);overflow-wrap:anywhere}
+.map svg{width:100%;max-width:560px;display:block;margin:0 auto;height:auto}
+.map text{font-family:var(--f-mono);font-size:10.5px;fill:var(--muted)}
+.map .vpg{fill:var(--panel);stroke:var(--line);stroke-width:1.2}
+.map .cov{fill:color-mix(in oklab,var(--blue) 22%,var(--panel));stroke:var(--blue);stroke-width:1}
+.map .rq{fill:color-mix(in oklab,var(--ink) 22%,transparent);stroke:var(--ink);stroke-width:1.6}
+.map .oob{fill:color-mix(in oklab,var(--red) 45%,transparent);stroke:var(--red);stroke-width:1.6}
+.map .ppg{fill:var(--panel);stroke:var(--teal);stroke-width:1.2}
+.map .seg{fill:color-mix(in oklab,var(--teal) 55%,var(--panel));stroke:var(--teal);stroke-width:1.4}
+.map .wire{stroke:var(--line);stroke-width:1.2;stroke-dasharray:3 3;fill:none}
+.map .wire.on{stroke:var(--ink);stroke-width:1.6;stroke-dasharray:none}
+.map .tva{fill:var(--blue)} .map .tpa{fill:var(--teal)} .map .tno{fill:var(--red)} .map .tink{fill:var(--ink)}
+.legend{display:flex;flex-wrap:wrap;gap:4px 12px;font-size:12px;color:var(--muted);margin-top:8px}
+.legend i{display:inline-block;width:11px;height:11px;border-radius:3px;margin-right:4px;vertical-align:-1px;border:1.5px solid}
+.lg-v{background:color-mix(in oklab,var(--blue) 22%,var(--panel));border-color:var(--blue)!important}
+.lg-r{background:color-mix(in oklab,var(--ink) 22%,transparent);border-color:var(--ink)!important}
+.lg-x{background:color-mix(in oklab,var(--red) 45%,transparent);border-color:var(--red)!important}
+.lg-p{background:color-mix(in oklab,var(--teal) 55%,var(--panel));border-color:var(--teal)!important}
+.segs{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.segs span{font-family:var(--f-mono);font-size:12px;padding:2px 8px;border-radius:6px;border:1.5px solid var(--teal);background:color-mix(in oklab,var(--teal) 14%,var(--panel))}
+.mrt{border-collapse:collapse;font-size:12.5px;font-family:var(--f-mono);min-width:640px}
+.mrt th,.mrt td{border-bottom:1px solid var(--line);padding:3px 8px;text-align:left;white-space:nowrap}
+.mrt th{font-family:var(--f-body);font-weight:500;color:var(--muted);font-size:12px}
+.mrt tr.hit td{background:color-mix(in oklab,var(--ink) 8%,var(--panel));font-weight:600}
+.mrt tr.hit td:first-child{box-shadow:inset 3px 0 0 var(--ink)}
+.qps{font-size:12px;color:var(--muted);margin:6px 0 0;font-family:var(--f-mono)}
+.sub{margin-top:14px}
+.choice{cursor:default}
+table.cmp{border-collapse:collapse;font-size:14px;margin:8px 0;min-width:420px}
+table.cmp th,table.cmp td{border-bottom:1px solid var(--line);padding:4px 10px;text-align:left;vertical-align:top}
+table.cmp td.n{font-family:var(--f-mono);font-variant-numeric:tabular-nums;text-align:right}
+.tscroll{overflow-x:auto}
+.lab{grid-template-columns:minmax(0,1fr) 300px}
+@media (max-width:760px){.lab{grid-template-columns:minmax(0,1fr)}}
+</style>
+
+<div class="top">
+  <div class="crumb">高性能网络与互联课程 · <b>内存注册：lkey、rkey 与地址翻译</b></div>
+  <div class="treebtns"><button class="chip" id="openAll">全部展开</button><button class="chip" id="closeAll">全部收起</button></div>
+</div>
+
+<main>
+<div class="col">
+  <p class="kicker">RDMA Verbs · 内存保护</p>
+  <h1>网卡凭一把 key 找到、校验并翻译远端给的地址</h1>
+  <p class="lede">对端发来的 RDMA WRITE 除了数据，只带三样东西：一个虚拟地址、一个长度、一个 rkey。本机 CPU 不参与，网卡必须自己判断这次访问是否合法，再把虚拟地址换成能 DMA（Direct Memory Access：设备不经 CPU、直接读写内存）的物理地址。这两件事都依赖注册内存时在网卡里留下的一条记录。</p>
+  <p class="prereq"><!--PREREQ-->前置：<a href="https://claude.ai/artifact/Esdej6yBdUs1L2EBPhQYLj">Verbs 数据通路：队列与门铃</a><!--/PREREQ--></p>
+
+  <h2>问题：对端拿着你的虚拟地址来写</h2>
+  <p>下面是对端进程发起一次 RDMA WRITE 的代码。它要把 6000 字节写进<b>本机</b>进程地址空间里的 <span class="c-va mono">0x7000_2F00</span>：</p>
+<pre class="code">struct ibv_sge sge = { .addr = (uintptr_t)src, .length = 6000, .lkey = my_mr-&gt;lkey };
+struct ibv_send_wr wr = {
+  .opcode  = IBV_WR_RDMA_WRITE,
+  .sg_list = &amp;sge, .num_sge = 1,
+  .send_flags = IBV_SEND_SIGNALED,
+  .wr.rdma = { .remote_addr = 0x70002F00,  // 本机进程里的虚拟地址
+               .rkey        = 0x0107 },    // 本机注册内存时拿到、事先告诉对端的 key
+};
+ibv_post_send(qp, &amp;wr, &amp;bad);</pre>
+  <p>包到达本机网卡以后，网卡要独自解决三个问题：</p>
+  <ul class="plain">
+    <li><b>翻译。</b>虚拟地址只在本机那个进程的页表里有意义。网卡在 PCIe（主机与外设之间的总线）的另一端，DMA 要用总线地址（设备在 PCIe 上访问内存用的地址，最简单的情况下就是物理地址），所以网卡需要一张自己的翻译表。</li>
+    <li><b>授权。</b>如果网卡见地址就写，任何连上来的对端都能改写本机任意内存。必须只放行那些本机明确开放、并且允许远端写的字节。</li>
+    <li><b>稳定。</b>操作系统随时可能换出或迁移页面。网卡手里的物理地址一旦过期，数据就会写进一个已经分给别人的物理页。</li>
+  </ul>
+  <p>内存注册（memory registration）一次性回答这三个问题：在控制面上，提前把一段虚拟内存固定（pin）在物理内存里，把它的翻译和访问规则交给网卡，然后发一把 key 作为凭证。</p>
+  <details class="more"><summary>为什么必须 pin：注册时内核做了什么</summary><div class="body">
+    <p>Linux 内核里，用户态 MR 的页面由 <code>ib_umem_get</code> 固定：它调用 <code>pin_user_pages_fast</code> 并带上 <code>FOLL_LONGTERM</code> 标志，被固定的页数记在进程的 <code>pinned_vm</code> 上；超过 <code>RLIMIT_MEMLOCK</code>（<code>ulimit -l</code>）且进程没有 <code>CAP_IPC_LOCK</code> 时，注册以 <code>ENOMEM</code> 失败。这是 RDMA 程序常见的“注册失败”原因。</p>
+    <p>pin 住的页不会被换出，也不会被迁移，所以网卡拿到的翻译在 MR 注销之前一直有效。代价是这些物理内存在注册期间被独占。</p>
+    <details class="more"><summary>ODP：不 pin 的另一条路</summary><div class="body">
+      <p>注册时加 <code>IBV_ACCESS_ON_DEMAND</code> 得到一个 ODP（On-Demand Paging，按需分页）MR：页面不固定，网卡访问到没有有效翻译的页时，由驱动补上映射，内核迁移页面时则让网卡里的对应翻译失效。man page 还允许 <code>addr = 0</code>、<code>length = SIZE_MAX</code> 的“隐式 ODP”，一次覆盖整个地址空间。</p>
+      <p>代价落在数据面：一次缺页要等驱动和内核处理完。公开资料提到，作为响应端的 ODP MR 遇到缺页时会回 RNR NAK，请求端稍后重试，延迟因此明显增加；<code>ibv_advise_mr</code> 可以在传输前预取页面来减少缺页。</p>
+    </div></details>
+  </div></details>
+
+  <h2>出处：从 VIA 的 TPT 到 InfiniBand 的 L_Key / R_Key</h2>
+  <p>“Verbs 数据通路：队列与门铃”里，WQE（Work Queue Element，队列里的一条工作请求）中的 key 字段被当成黑盒，那里也提到注册内存属于控制面，是系统调用。它们来自同一个源头：1997 年 Compaq、Intel、Microsoft 的 VIA（Virtual Interface Architecture）。VIA 的参考设计里，网卡有一张 TPT（Translation and Protection Table，翻译与保护表），每项是一个物理页地址加保护属性和一个 protection tag；网卡比对请求所带的 tag，拒绝非法访问。</p>
+  <p>InfiniBand 规范（由 IBTA，即 InfiniBand Trade Association，2000 年发布 1.0）把这套设计定型为今天的词汇：注册得到 <b>MR</b>（Memory Region，内存区域）；本地访问用 <b>L_Key</b>，远端访问用 <b>R_Key</b>；与 VIA 的 protection tag 对应的是 <b>PD</b>（Protection Domain，保护域）。Linux 上，rdma-core 的 libibverbs 用 <code>ibv_reg_mr</code> 暴露它，InfiniBand、RoCE（RDMA over Converged Ethernet，以太网上的 RDMA）、iWARP（基于 TCP 的 RDMA）网卡共用这一接口。</p>
+
+  <h2>定义：一次注册在网卡里留下什么</h2>
+<pre class="code">struct ibv_pd *pd = ibv_alloc_pd(ctx);
+// buf = 0x7000_1800，不按 4 KB 页对齐
+struct ibv_mr *mr = ibv_reg_mr(pd, buf, 13000,
+                               IBV_ACCESS_LOCAL_WRITE | IBV_ACCESS_REMOTE_WRITE);
+// mr-&gt;lkey 填进自己的 SGE；mr-&gt;rkey 通过别的渠道发给对端</pre>
+  <p><b>PD</b> 是一个容器：QP（Queue Pair，一对发送/接收队列，即一条连接的端点）和 MR 都在某个 PD 里创建。<b>MR</b> 是一段注册过的虚拟内存。注册返回两把 key：<b>lkey</b>（local key）放进本机自己提交的 WR（Work Request，一条工作请求）的 SGE（Scatter/Gather Element，用地址、长度、lkey 描述一段本地缓冲）里；<b>rkey</b>（remote key）交给对端，由对端放进 RDMA 请求。网卡里留下的记录可以写成：</p>
+  <div class="tex display">\color{#000002}{\mathit{key}} \;\mapsto\; \bigl(\color{#000001}{\mathit{base}},\ \color{#000001}{\mathit{length}},\ \mathit{access},\ \mathrm{PD},\ P,\ \color{#000003}{\mathrm{MTT}[0..n-1]}\bigr)</div>
+  <p><span class="tex">\color{#000001}{\mathit{base}}</span> 和 <span class="tex">\color{#000001}{\mathit{length}}</span> 是注册时传入的起始虚拟地址和字节数（上面是 <span class="c-va mono">0x7000_1800</span> 和 13000），<span class="tex">\color{#000001}{\mathit{base}}+\color{#000001}{\mathit{length}}</span> 叫 MR 的末端，即第一个不属于它的字节；<span class="tex">\mathit{access}</span> 是权限位（见下表）；<span class="tex">P</span> 是这个 MR 使用的页大小。<b>MTT</b>（Memory Translation Table，翻译表）为 MR 覆盖到的每一页记一项：那一页的物理地址。注意 MR 的首尾不必对齐页边界，所以页数要按“碰到了哪些页”来数：</p>
+  <div class="tex display">n = \Bigl\lfloor \frac{\color{#000001}{\mathit{base}}+\color{#000001}{\mathit{length}}-1}{P} \Bigr\rfloor - \Bigl\lfloor \frac{\color{#000001}{\mathit{base}}}{P} \Bigr\rfloor + 1</div>
+  <p>上面这个 MR：<span class="tex">\color{#000001}{\mathtt{0x7000\_1800}}+13000-1 = \color{#000001}{\mathtt{0x7000\_4AC7}}</span>，落在第 <span class="tex">\mathtt{0x70004}</span> 页；起点在第 <span class="tex">\mathtt{0x70001}</span> 页；<span class="tex">n = 4</span>。起点不对齐的影响要换个长度才看得出：12288 字节（正好 3 页）从对齐的 <span class="tex">\color{#000001}{\mathtt{0x7000\_1000}}</span> 开始只碰 3 页，从 <span class="tex">\color{#000001}{\mathtt{0x7000\_1800}}</span> 开始就要碰 4 页。</p>
+  <details class="more"><summary>MPT 与 MTT：一个具体驱动里的名字</summary><div class="body">
+    <p>记录的两部分在 Linux 的 mlx4 驱动里分别叫 MPT（Memory Protection Table，存 key、PD、权限、起点、长度）和 MTT（存每页的地址），实验台沿用 MTT 这个名字。其他厂商的网卡用别的名字，结构相同：一份元数据，一张逐页的地址表。</p>
+  </div></details>
+  <p>访问权限 <code>access</code> 是几个独立的标志位（摘自 <code>man ibv_reg_mr</code>；实验台把前三个缩写成 LW、RW、RR）：</p>
+  <div class="tscroll"><table class="cmp">
+    <tr><th>标志</th><th>允许什么</th></tr>
+    <tr><td><code>IBV_ACCESS_LOCAL_WRITE</code></td><td>本机网卡往这段内存写，例如 RECV 收到的数据、RDMA READ 读回的数据</td></tr>
+    <tr><td><code>IBV_ACCESS_REMOTE_WRITE</code></td><td>对端用 rkey 做 RDMA WRITE</td></tr>
+    <tr><td><code>IBV_ACCESS_REMOTE_READ</code></td><td>对端用 rkey 做 RDMA READ</td></tr>
+    <tr><td><code>IBV_ACCESS_REMOTE_ATOMIC</code></td><td>对端做原子操作（若网卡支持）</td></tr>
+  </table></div>
+  <p>一条约束：设了 <code>REMOTE_WRITE</code> 或 <code>REMOTE_ATOMIC</code>，就必须同时设 <code>LOCAL_WRITE</code>。一条默认：本地读总是允许。</p>
+  <details class="more"><summary>lkey 与 rkey 的分工</summary><div class="body">
+    <p>lkey 由<b>本机</b>网卡在执行本机提交的 WR 时检查：SEND 和 WRITE 的源缓冲、READ 读回数据要落进的目的缓冲、RECV 的接收缓冲，都用 SGE 里的 (地址, 长度, lkey) 描述。rkey 由<b>对端</b>放进请求，由本机网卡作为响应端检查。一把 key 只说明“哪一个 MR”，至于允许做什么，要看 MR 的权限位。</p>
+    <p>例如 RDMA READ 读回来的数据要写进请求端自己的缓冲，所以那块本地 MR 需要 <code>LOCAL_WRITE</code>。在 Linux 的软件实现 rxe（Soft-RoCE）里，这一步写不进去时，请求以 <code>IBV_WC_LOC_PROT_ERR</code>（本地保护错误）完成；同样在 rxe 里，用户态 MR 的 lkey 和 rkey 是同一个值。</p>
+  </div></details>
+  <details class="more"><summary>key 的结构：表下标加一个会变的字节</summary><div class="body">
+    <p>网卡要用 key 直接定位表项，所以 key 里编码了表下标。以 rxe 为例：<span class="tex">\color{#000002}{\mathit{key}} = \mathit{index}\cdot 2^8 + \mathit{variant}</span>，<span class="tex">\mathit{variant}</span> 是注册时取的一个随机字节。查表用 <span class="tex">\lfloor \color{#000002}{\mathit{key}}/2^8 \rfloor</span>，然后再比较整个 key。mlx4 驱动对 MPT 下标做了循环移位，思路相同。</p>
+    <p>这个字节的作用是让过期的 key 失效：某个 MR 注销后，同一个表项被新的注册复用，新 key 的低 8 位会重新随机取，对端手里的旧 key 下标对得上，整体对不上（只有 1/256 的机会恰好相同）。</p>
+  </div></details>
+  <details class="more"><summary>注册的代价：为什么通信库预先注册大块缓冲</summary><div class="body">
+    <p><code>ibv_reg_mr</code> 是一次系统调用，要逐页 pin、建立 DMA 映射，再把整张翻译表交给网卡，耗时随页数增长，远比一次 post 贵。所以通信库通常在初始化时注册几块大缓冲，之后在里面分配；或者缓存注册结果，同一段内存不重复注册。</p>
+  </div></details>
+
+  <h2>机制：四道检查和一次查表</h2>
+  <p>一个 RDMA 请求 <span class="tex">(\mathit{op},\ \color{#000001}{\mathit{VA}},\ \mathit{len},\ \color{#000002}{\mathit{rkey}})</span> （操作、虚拟地址、长度、key）经某个 QP 到达。实验台把响应端网卡的检查写成依次通过的四道闸门（<b>模型</b>）：</p>
+  <div class="tex display">\begin{aligned}
+&amp;\text{(1) key：} &amp;&amp; \mathrm{MR} = T\bigl[\lfloor \color{#000002}{\mathit{rkey}}/2^8 \rfloor\bigr] \text{ 存在，且 } \mathrm{MR}.\mathit{key} = \color{#000002}{\mathit{rkey}}\\
+&amp;\text{(2) PD：} &amp;&amp; \mathrm{pd}(\mathrm{QP}) = \mathrm{pd}(\mathrm{MR})\\
+&amp;\text{(3) 权限：} &amp;&amp; \text{WRITE} \Rightarrow \text{REMOTE\_WRITE} \in \mathit{access},\quad \text{READ} \Rightarrow \text{REMOTE\_READ} \in \mathit{access}\\
+&amp;\text{(4) 边界：} &amp;&amp; \color{#000001}{\mathit{base}} \le \color{#000001}{\mathit{VA}} \ \wedge\ \color{#000001}{\mathit{VA}} + \mathit{len} \le \color{#000001}{\mathit{base}} + \color{#000001}{\mathit{length}}
+\end{aligned}</div>
+  <p><span class="tex">T</span> 是网卡里的 MR 表。key 的高位是表下标，低 8 位是注册时随机取的一个字节（以 Linux 的软件实现 rxe 为例），所以 <span class="tex">\lfloor \color{#000002}{\mathit{rkey}}/2^8\rfloor</span> 定位表项，再比较整个 key：下标对得上、低 8 位不同，仍是无效 key。</p>
+  <p>边界检查用的是 MR 自己的 <span class="tex">[\color{#000001}{\mathit{base}}, \color{#000001}{\mathit{base}}+\color{#000001}{\mathit{length}})</span>，精确到字节，不是它占据的那几个整页。在 RC（Reliable Connected，可靠连接）QP 上，任何一道失败，结果都一样：响应端回一个 NAK（Negative Acknowledgement，否定确认），错误类型为 Remote Access Error；请求端那条 WR 以 <code>IBV_WC_REM_ACCESS_ERR</code> 完成，它的 QP 随后进入错误状态。<b>请求端分不出是哪一道失败的。</b></p>
+  <details class="more"><summary>顺序是模型：rxe 实际怎么查</summary><div class="body">
+    <p>rxe 响应端的 <code>check_rkey</code> 先调 <code>lookup_mr</code>：用 <span class="tex">\lfloor \color{#000002}{\mathit{rkey}}/2^8\rfloor</span> 取表项，然后在<b>同一个条件</b>里比较整个 key、PD、权限位和 MR 状态，任何一项不符就当作“没有匹配的 MR”。之后才用 <code>mr_check_range</code> 检查范围。所以前三道闸门在 rxe 里并没有先后，实验台的每个预设请求都只违反一道，答案不依赖这个顺序。</p>
+    <p>失败之后，RC QP 上 rxe 的响应端回 NAK，并对 WRITE、READ 等请求在响应端产生一个异步事件 <code>IB_EVENT_QP_ACCESS_ERR</code>；请求端那条 WR 以 <code>IBV_WC_REM_ACCESS_ERR</code> 完成；rxe 里两端的 QP 随后都进入错误状态，后面的 WR 全部以 flush 错误冲刷出来。一次越界不是“这条失败、其余照常”，而是整条连接要重建。</p>
+  </div></details>
+  <p>四道闸门都通过以后才查 MTT。对请求覆盖的每个字节地址 <span class="tex">\color{#000001}{v}</span>，它的物理（DMA）地址 <span class="tex">\color{#000003}{\mathit{pa}}(\color{#000001}{v})</span> 是：</p>
+  <div class="tex display">i(\color{#000001}{v}) = \Bigl\lfloor \frac{\color{#000001}{v}}{P} \Bigr\rfloor - \Bigl\lfloor \frac{\color{#000001}{\mathit{base}}}{P} \Bigr\rfloor,\qquad \color{#000003}{\mathit{pa}}(\color{#000001}{v}) = \color{#000003}{\mathrm{MTT}[i(v)]} + (\color{#000001}{v} \bmod P)</div>
+  <p>页号相减的是 <span class="tex">\lfloor \color{#000001}{\mathit{base}}/P \rfloor</span>，不是 <span class="tex">\color{#000001}{\mathit{base}}</span>：MTT[0] 是包含起点的那一整页，页内偏移 <span class="tex">\color{#000001}{v} \bmod P</span> 在翻译前后不变。在同一页内物理地址连续，跨过页边界就要重新查表，所以 <span class="tex">[\color{#000001}{\mathit{VA}}, \color{#000001}{\mathit{VA}}+\mathit{len})</span> 先在 <span class="tex">P</span> 的整数倍处切开；相邻两片如果物理上恰好首尾相接，再合并。实验台把合并后物理连续的每一片叫一个 <b>DMA 段</b>（模型；真实网卡还会按 PCIe 的最大载荷把每段切成多个 TLP（Transaction Layer Packet，PCIe 上的一个事务包），见“PCIe 事务：TLP、Posted 与 Non-Posted”）。实验台把一个 DMA 段写成“起始物理地址+字节数”，例如 <span class="c-pa mono">0x1000+16</span> 表示从物理地址 0x1000 起连续 16 字节。</p>
+  <p>以上面注册的 MR（下文叫 MR#1，MTT = [<span class="c-pa mono">0x9A000, 0x13000, 0x77000, 0x40000</span>]）里的一个字节地址为例：</p>
+  <div class="tex display">\color{#000001}{\mathtt{0x7000\_3A00}}:\quad i = \mathtt{0x70003}-\mathtt{0x70001} = 2,\qquad \color{#000003}{\mathrm{MTT}[2]} + \mathtt{0xA00} = \color{#000003}{\mathtt{0x77000}} + \mathtt{0xA00} = \color{#000003}{\mathtt{0x77A00}}</div>
+  <p>开头那次 WRITE 从 <span class="c-va mono">0x7000_2F00</span> 写 6000 字节：网卡放行还是拒绝？放行的话，拆成几段、各从哪里开始？</p>
+  <details class="more"><summary>MTT 里存的其实是 DMA 地址</summary><div class="body">
+    <p>内核把 pin 住的页交给 DMA 映射层，再从映射结果（scatterlist 的 <code>sg_dma_address</code>）构造网卡的翻译表。没有 IOMMU 时，DMA 地址就是物理地址；有 IOMMU 时，它是 IOMMU 的 IOVA，网卡发出的 DMA 还要再经 IOMMU 翻译一次。实验台统称“物理地址”。</p>
+  </div></details>
+  <details class="more"><summary>网卡的翻译缓存（模型）</summary><div class="body">
+    <p>MR 表和 MTT 放在主存里，网卡在片上缓存最近用到的表项。命中时翻译几乎不花时间；未命中时网卡要先跨 PCIe 读回表项，才能发出数据 DMA。被访问的内存越大、越分散，需要的表项越多，未命中越频繁。具体容量和延迟因网卡而异，这里只作为定性模型。</p>
+  </div></details>
+
+  <h2>实验台</h2>
+  <p>四个 MR、两个 QP、两个 PD（A 和 B）组成一张固定的表。MR#1 是上面那个不对齐、物理页分散的缓冲；MR#2 只开放远端读；MR#4 和 MR#1 一样长、起点同样以 <span class="c-va mono">_1800</span> 结尾，但用 2 MB 页注册。MR#3 和 QP2 在 PD B，其余的 MR 和 QP1 在 PD A。请求写成“QP 操作 VA 长度 rkey”，操作 W 是 RDMA WRITE，R 是 RDMA READ。默认脚本有 4 个请求。</p>
+</div>
+
+<section class="stage" id="lab" aria-label="内存注册检查实验台">
+  <div class="stage-head">
+    <div role="group" aria-label="预设" id="presets"></div>
+    <form id="custom"><input id="customInput" aria-label="自定义请求：QP 操作 VA 长度 rkey，用分号分隔" placeholder="1 W 0x7000_2F00 6000 0x0107; 2 R 0x7200_0000 64 0x03C1" spellcheck="false"><button class="chip" type="submit">载入</button></form>
+  </div>
+  <p class="syntax">请求 = QP 操作 VA 长度 rkey，多个用 ; 分隔 · QP 1 属于 PD A，QP 2 属于 PD B · W = RDMA WRITE，R = RDMA READ</p>
+  <p class="err" id="err" hidden></p>
+  <div class="ops" id="ops" aria-label="请求序列"></div>
+  <div class="lab">
+    <div class="pane">
+      <h3 id="pipeTitle">检查流水线</h3>
+      <ul class="pipe" id="pipe"></ul>
+      <p class="verdict" id="verdict"></p>
+      <div class="map" id="map"></div>
+      <div class="segs" id="segs"></div>
+      <div class="legend"><span><i class="lg-v"></i>上排：MR 覆盖的虚拟页，蓝 = 注册的字节</span><span><i class="lg-r"></i>请求范围</span><span><i class="lg-x"></i>越出 MR 的部分</span><span><i class="lg-p"></i>下排：MTT 指向的物理页（按地址排序），实色 = DMA 段</span></div>
+    </div>
+    <div class="pane"><h3 id="choicesTitle">下一步</h3><p class="nextop" id="nextop"></p><div class="choices" id="choices"></div></div>
+  </div>
+  <div class="pane sub"><h3>网卡里的 MR 表 · 黑框行 = 刚处理的请求命中的表项 · <span class="c-key">key</span> · <span class="c-va">虚拟地址</span> · <span class="c-pa">MTT 中的物理页</span></h3>
+    <div class="tscroll"><table class="mrt" id="mrt"></table></div>
+    <p class="qps">QP1 → PD A · QP2 → PD B · 权限缩写：LW = LOCAL_WRITE，RW = REMOTE_WRITE，RR = REMOTE_READ</p>
+  </div>
+  <div class="controls">
+    <button class="btn" id="bReset" title="重置">⟲</button>
+    <button class="btn" id="bBack" title="上一步 (←)">← 上一步</button>
+    <button class="btn primary" id="bNext" title="下一步 (→)">下一步 →</button>
+    <button class="btn" id="bEnd">跳到结尾</button>
+    <label class="toggle"><input type="checkbox" id="predict" checked> 先预测</label>
+    <span class="status" id="status" aria-live="polite"></span>
+    <span class="score" id="score"></span>
+  </div>
+</section>
+
+<div class="col">
+  <h2>默认脚本走一遍</h2>
+  <p>第 1 步是开头那次 WRITE。起点落在 MR#1 的 MTT[1] 那一页：</p>
+  <div class="tex display">\color{#000001}{\mathtt{0x7000\_2F00}}:\quad i = \mathtt{0x70002}-\mathtt{0x70001} = 1,\qquad \color{#000003}{\mathtt{0x13000}} + \mathtt{0xF00} = \color{#000003}{\mathtt{0x13F00}},\qquad \text{到页尾 } 256\ \mathrm{B}</div>
+  <p>剩下的 5744 字节从 <span class="c-va mono">0x7000_3000</span> 开始，每跨一个页边界重新查一次 MTT。后面两页 <span class="c-pa mono">0x77000</span>、<span class="c-pa mono">0x40000</span> 和第一片所在的 <span class="c-pa mono">0x13000</span> 互不相邻，得到 3 段 <span class="c-pa mono">0x13F00+256, 0x77000+4096, 0x40000+1648</span>。</p>
+  <p>两种常见误解出自同一个疏忽：忘了起点不对齐，从 <span class="tex">\color{#000001}{\mathit{base}}</span> 而不是从它所在的页首数页。页号和页内偏移都从 base 算（<span class="tex">\lfloor(\color{#000001}{v}-\color{#000001}{\mathit{base}})/P\rfloor</span> 和 <span class="tex">(\color{#000001}{v}-\color{#000001}{\mathit{base}}) \bmod P</span>），得到两段 <span class="c-pa mono">0x13700+2304, 0x77000+3696</span>；只有页号从 base 算、偏移仍取 <span class="tex">\color{#000001}{v} \bmod P</span>，<span class="c-va mono">0x7000_3000</span> 起的那一页就被错查成 MTT[1]，得到 <span class="c-pa mono">0x13F00+256, 0x13000+4096, 0x77000+1648</span>。以为注册过的内存物理上连续，会从 MTT[0] 的页首往后数 <span class="tex">\color{#000001}{\mathtt{0x7000\_2F00}}-\color{#000001}{\mathtt{0x7000\_1000}}=\mathtt{0x1F00}</span> 字节，得到一整段 <span class="c-pa mono">0x9BF00+6000</span>，可 <span class="c-pa mono">0x9B000</span> 这一页根本不在 MTT 里。以为 <code>remote_addr</code> 是 MR 内从 0 算起的偏移，就会判成越界（只有注册时带 <code>IBV_ACCESS_ZERO_BASED</code> 的 MR 才这样解释地址）。</p>
+  <p>第 2 步从 MR#2 读 6000 字节。它的两页物理地址 <span class="c-pa mono">0x21000</span>、<span class="c-pa mono">0x22000</span> 首尾相接，切开的两片 <span class="c-pa mono">0x21800+2048</span> 和 <span class="c-pa mono">0x22000+3952</span> 合并成一段 <span class="c-pa mono">0x21800+6000</span>。判成“权限不足”是把请求端的规则搬到了响应端：READ 读回的数据落进请求端自己的缓冲，需要 LOCAL_WRITE 的是请求端那块 MR，被读的 MR#2 只需要 REMOTE_READ。</p>
+  <p>第 3 步往同一个 MR 写 64 字节：key、PD、边界都没问题，MR#2 只有 REMOTE_READ，权限闸门拒绝。判成“无效 key”对应一种误解：以为 rkey 按操作发放，只读 MR 的 key 不是“写 key”。</p>
+  <p>第 4 步 key 是 <span class="c-key mono">0x0102</span>：下标 1 对得上 MR#1，低 8 位 <span class="c-key mono">0x02</span> 与表里的 <span class="c-key mono">0x07</span> 不同，判为无效 key。这正是旧注册留下的过期 key 的样子。判成“PD 不符”对应另一种误解：以为 key 的低 8 位编码了它属于哪个 PD。低 8 位只是一个随机字节，用来让旧 key 失效。</p>
+
+  <h2>实验一：MR 的最后一个字节</h2>
+  <p>四个请求都由 QP1 拿 MR#1 的 rkey 发出：从 <span class="c-va mono">0x7000_2F00</span> 写 7113 字节；从 <span class="c-va mono">0x7000_3F00</span> 写 3016 字节；从 <span class="c-va mono">0x7000_4AC7</span> 写 1 字节；从 <span class="c-va mono">0x7000_1700</span> 写 512 字节。网卡对每个请求怎么处理？</p>
+  <div class="loadrow"><button class="chip" data-load="1">在实验台载入：MR 的边界</button></div>
+  <p>MR#1 的末端是 <span class="tex">\color{#000001}{\mathtt{0x7000\_4AC8}}</span>，从 <span class="tex">\color{#000001}{\mathtt{0x7000\_2F00}}</span> 起最多能写</p>
+  <div class="tex display">\color{#000001}{\mathtt{0x7000\_4AC8}} - \color{#000001}{\mathtt{0x7000\_2F00}} = \mathtt{0x1BC8} = 7112\ \mathrm{B}</div>
+  <p>第一个请求多 1 字节，被拒，而且一个字节都不写，不存在“先写界内 7112 B”。另一种误解把界限放宽到 MR 占据的整页（到 <span class="c-va mono">0x7000_5000</span>）：页确实被 pin 住了，但 MR 只开放到 <span class="c-va mono">0x7000_4AC8</span>。</p>
+  <p><span class="tex">\color{#000001}{\mathtt{0x7000\_3F00}} + 3016 = \color{#000001}{\mathtt{0x7000\_4AC8}}</span>，正好写到末端：通过，2 段 <span class="c-pa mono">0x77F00+256, 0x40000+2760</span>。<span class="c-va mono">0x7000_4AC7</span> 是最后一个注册字节，写它的 1 字节也通过（<span class="c-pa mono">0x40AC7+1</span>）。第四个请求的前 <span class="mono">0x100</span> 字节落在 MR 起点 <span class="c-va mono">0x7000_1800</span> 之前。它们所在的物理页 <span class="c-pa mono">0x9A000</span> 确实被 pin 住了，但这几个字节没有注册，所以整条被拒。落在 MR 内的后 256 字节也不会先写进去。</p>
+  <p>“没有部分写入”有协议上的依据：RDMA WRITE 的第一个包带着 RETH 头（RDMA Extended Transport Header），里面是 VA、rkey 和整个消息的长度。Linux 的软件实现 rxe（Soft-RoCE）在收到第一个包时就用这个总长度做 <code>mr_check_range</code>，所以越界在任何数据落地之前就被发现。注册粒度是页，保护粒度是字节。</p>
+
+  <h2>实验二：三个权限位</h2>
+  <p>MR#1 开放 LOCAL_WRITE 和 REMOTE_WRITE，MR#3 三位都开。三个请求：QP1 对 MR#1 做 64 字节 RDMA READ；QP2 从 MR#3 的 <span class="c-va mono">0x7200_1F00</span> 读 512 字节；QP2 往 MR#3 的最后一页（<span class="c-va mono">0x7200_3000</span>）写 4096 字节。各自过得了哪道闸门？</p>
+  <div class="loadrow"><button class="chip" data-load="2">在实验台载入：三个权限位</button></div>
+  <p>对 MR#1 的 READ 被拒。直觉上“能写就能读”，但 REMOTE_READ 是单独的一位：除了上面那条约束，各个权限位互不蕴含，<code>REMOTE_WRITE</code> 并不意味着可以远端读。本地读总是允许，只针对本机自己的访问，与远端读无关。反方向的情形在默认脚本第 3 步：只开放 REMOTE_READ 的 MR#2 拒绝写。MR#3 的读和写都通过。读跨过页边界后，<span class="c-pa mono">0x51000</span> 页和 <span class="c-pa mono">0x30000</span> 页不相邻，得到 2 段 <span class="c-pa mono">0x51F00+256, 0x30000+256</span>；写正好是 MTT[3] 那一整页，1 段 <span class="c-pa mono">0x31000+4096</span>。</p>
+  <p>权限按 MR 设定，所以同一块物理内存可以注册成两个 MR，一个只读、一个可写，把两把不同的 rkey 发给不同的对端。</p>
+
+  <h2>实验三：换一个 QP 来访问</h2>
+  <p>三个请求：QP2 拿 MR#1 的正确 rkey，把开头那次 WRITE（从 <span class="c-va mono">0x7000_2F00</span> 写 6000 字节）原样再发一次；QP2 拿 MR#3 的 rkey 写 MR#3（从页内 <span class="mono">0x800</span> 起 8192 字节）；QP1 拿同一把 key 写同一段。网卡对每个请求怎么处理？</p>
+  <div class="loadrow"><button class="chip" data-load="3">在实验台载入：换 QP</button></div>
+  <p>QP2 拿着 MR#1 的正确 rkey，被 PD 闸门拒绝：QP2 在 PD B，MR#1 在 PD A。QP2 写同属 PD B 的 MR#3，通过；QP1 写 MR#3，又被拒。rkey 本身不是通行证，只有经由同一个 PD 里的 QP 到达时才有效。把这两次拒绝判成“无效 key”对应一种误解：以为 key 按 PD 分别编号，别的 PD 的 key 在这里“不存在”。一个进程如果同时服务多个互不信任的对端，可以给每个对端一个 PD：即使某个对端猜中或偷到了别人的 rkey，它的 QP 也用不上。</p>
+  <p>QP2 那次成功的写也值得看：MR#3 的前两页 <span class="c-pa mono">0x50000</span>、<span class="c-pa mono">0x51000</span> 相邻，后两页 <span class="c-pa mono">0x30000</span>、<span class="c-pa mono">0x31000</span> 相邻，8192 字节从页内 <span class="mono">0x800</span> 开始，得到 2 段 <span class="c-pa mono">0x50800+6144, 0x30000+2048</span>。</p>
+  <details class="more"><summary>Memory Window：在 MR 上快速发放和撤销 rkey</summary><div class="body">
+    <p>rkey 一旦发出去，MR 不注销它就一直有效，而注销和重新注册都慢。Memory Window（MW）把“授权”从“注册”里拆出来：先用 <code>ibv_alloc_mw</code> 在 PD 里分配一个 MW，再把它绑定（bind）到一个已注册 MR 的一个子区间上，指定自己的远端权限，得到一把新的 rkey。</p>
+    <p>按 man page：type 1 的 MW 用 <code>ibv_bind_mw</code> 绑定，用长度为 0 的再次绑定撤销；type 2 的 MW 通过往 QP 提交一个绑定 WR 来绑定，用 <code>IBV_WR_LOCAL_INV</code> 或对端发来的 <code>IBV_WR_SEND_WITH_INV</code> 撤销。被绑定的 MR 注册时要带 <code>IBV_ACCESS_MW_BIND</code>。绑定是一个 WR，走数据面，不进内核。MW 若要开放远端写，底下的 MR 必须有 LOCAL_WRITE。只要还有 MW 绑在 MR 上，<code>ibv_dereg_mr</code> 就会失败。</p>
+  </div></details>
+
+  <h2>实验四：2 MB 大页</h2>
+  <p>把 MR#1 和 MR#4 都从起点写满 13000 字节。两者长度相同、起点页内偏移相同，只有页大小不同。网卡对这两个请求各怎么处理？</p>
+  <div class="loadrow"><button class="chip" data-load="4">在实验台载入：2 MB 大页</button></div>
+  <p>MR#1 用 4 KB 页：4 个 MTT 项、4 段 <span class="c-pa mono">0x9A800+2048, 0x13000+4096, 0x77000+4096, 0x40000+2760</span>。MR#4 用 2 MB 页，13000 字节全落在一个页里：1 个 MTT 项、1 段 <span class="c-pa mono">0x40601800+13000</span>。若对 MR#4 仍按 4 KB 切，就会得到 4 段 <span class="c-pa mono">0x40601800+2048, 0x40602000+4096, 0x40603000+4096, 0x40604000+2760</span>：切段只看这个 MR 自己的 <span class="tex">P</span>。</p>
+  <div class="tex display">n_{4\,\mathrm{KB}} = \mathtt{0x70004} - \mathtt{0x70001} + 1 = 4,\qquad n_{2\,\mathrm{MB}} = \Bigl\lfloor \tfrac{\color{#000001}{\mathtt{0x7400\_4AC7}}}{2^{21}} \Bigr\rfloor - \Bigl\lfloor \tfrac{\color{#000001}{\mathtt{0x7400\_1800}}}{2^{21}} \Bigr\rfloor + 1 = 1</div>
+  <p>页越大，翻译表越小，跨页切段越少；网卡在片上缓存最近用到的 MTT 项（模型），表项越少越容易命中。前提是缓冲在物理上有成片连续、按 2 MB 对齐的内存；用哪种页大小由驱动在注册时决定。</p>
+  <details class="more"><summary>页大小由驱动挑：VA 与物理地址必须同余</summary><div class="body">
+    <p>Linux 的 <code>ib_umem_find_best_pgsz</code> 为“每个 MR 只能用一种页大小”的网卡挑选页大小：在网卡支持的页大小里，选能让页数最少的那个。条件是虚拟地址和物理地址在页内偏移那几位上必须相同，并且每个物理不连续处对应的虚拟地址必须落在页边界上。</p>
+    <p>MR#4 满足这一点：<span class="tex">\color{#000001}{\mathtt{0x7400\_1800}} \bmod 2^{21} = \mathtt{0x1800}</span>，对应物理地址 <span class="tex">\color{#000003}{\mathtt{0x4060\_1800}} \bmod 2^{21} = \mathtt{0x1800}</span>。应用要真正得到大页，需要缓冲本身来自 hugetlbfs 或透明大页，物理上就是连续的 2 MB。</p>
+  </div></details>
+
+  <h2>小结</h2>
+  <p class="takeaway">注册把一段虚拟内存 pin 住，在网卡里留下 <span class="tex">\color{#000002}{\mathit{key}} \mapsto (\color{#000001}{\mathit{base}}, \color{#000001}{\mathit{length}}, \mathit{access}, \mathrm{PD}, \color{#000003}{\mathrm{MTT}})</span>；远端请求依次过 key、PD、权限、边界四道检查，然后按 <span class="tex">\lfloor \color{#000001}{v}/P\rfloor - \lfloor \color{#000001}{\mathit{base}}/P\rfloor</span> 查 MTT，在页边界处切成物理 DMA 段。</p>
+  <ul class="plain">
+    <li>保护精确到字节，注册精确到页：越界 1 字节整条请求被拒，不会部分写入。</li>
+    <li>四种失败在请求端看起来一样，都是 <code>IBV_WC_REM_ACCESS_ERR</code>，而且会让 QP 进入错误状态。</li>
+    <li>rkey 只说明“哪个 MR”；能不能用，还要看 QP 的 PD 和 MR 的权限位。</li>
+    <li>MR 起点不对齐时，页号要从起点所在的页算起；页越大，MTT 项和 DMA 段越少。</li>
+  </ul>
+
+  <h2>接下来</h2>
+  <p>本课只看了 RDMA WRITE 和 READ 到达时网卡如何用 rkey 检查和翻译。双边的 SEND 不带地址，数据落进接收方自己提交的 RECV 缓冲，用的是接收方的 lkey；WRITE_WITH_IMM（附带 32 位立即数的 WRITE）的数据按 rkey 写，同时还消耗接收方的一个 RECV。哪些操作消耗 RECV、哪些在响应端留下完成记录，是“单边与双边：SEND/RECV 与 RDMA WRITE/READ”的主题。</p>
+  <p>本课的 MTT 里放的都是主存页。如果注册的是 GPU 显存，MTT 里就要填显存经 PCIe BAR（Base Address Register，设备映射到总线地址空间的一段窗口）暴露出来的总线地址，<code>ibv_reg_dmabuf_mr</code> 可以用于这类设备内存：它用一个 dma-buf（Linux 在驱动之间共享设备内存的机制）文件描述符加偏移代替用户态指针，并要求给定的 iova（这个 MR 对外使用的虚拟地址）与偏移有相同的页内偏移。网卡按这些地址发出的 DMA 怎样穿过 PCIe 交换机到达 GPU，是“GPUDirect RDMA：让网卡直接 DMA 到显存”的主题。</p>
+
+  <!-- generated by courses/build_nav.py from the course manifest; do not hand-edit -->
+  <nav class="dag" aria-label="课程图"><!--DAGNAV--><div class="row"><span class="lbl">前置</span><a href="https://claude.ai/artifact/Esdej6yBdUs1L2EBPhQYLj">Verbs 数据通路：队列与门铃</a></div><div class="row"><span class="lbl">后续</span><a href="https://claude.ai/artifact/KfDunSumaG9FEak3R6Msxi">单边与双边：SEND/RECV 与 RDMA WRITE/READ</a> <a href="https://claude.ai/artifact/1q3Nr7MD2PkqA7fZ6MUcXG">GPUDirect RDMA：让网卡直接 DMA 到显存</a></div><div class="row"><span class="lbl">课程图</span><a href="https://claude.ai/artifact/189ok5G174EYoZ7TNtBHQY">高性能网络与互联课程</a></div><!--/DAGNAV--></nav>
+</div>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
+<script id="logic">
+// ---- pure logic: no DOM. Model of a NIC's MR table and the checks it runs on one incoming RDMA request. ----
+// MR record: key -> (base VA, length, access, PD, page size P, MTT[]) ; MTT[i] = DMA address of the i-th page.
+const KB=1024, MB=1024*1024;
+const MRS=[
+  {id:1,key:0x0107,pd:'A',acc:['LW','RW'],     base:0x70001800,len:13000,P:4*KB,mtt:[0x9A000,0x13000,0x77000,0x40000]},
+  {id:2,key:0x0233,pd:'A',acc:['RR'],          base:0x71000000,len:8192, P:4*KB,mtt:[0x21000,0x22000]},
+  {id:3,key:0x03C1,pd:'B',acc:['LW','RW','RR'],base:0x72000000,len:16384,P:4*KB,mtt:[0x50000,0x51000,0x30000,0x31000]},
+  {id:4,key:0x045E,pd:'A',acc:['LW','RW'],     base:0x74001800,len:13000,P:2*MB,mtt:[0x40600000]},
+];
+const QPS={1:'A',2:'B'};
+const ACC_NAME={LW:'LOCAL_WRITE',RW:'REMOTE_WRITE',RR:'REMOTE_READ'};
+const GATES=['key','pd','acc','bnd'];
+const GATE_NAME={key:'无效 key',pd:'PD 不符',acc:'权限不足',bnd:'越界'};
+const hex=n=>'0x'+n.toString(16).toUpperCase();
+const vhex=n=>{ const h=n.toString(16).toUpperCase().padStart(8,'0'); return '0x'+(h.length>4?h.slice(0,-4)+'_'+h.slice(-4):h); };
+const khex=n=>'0x'+n.toString(16).toUpperCase().padStart(4,'0');
+const fl=Math.floor;
+const mrEnd=mr=>mr.base+mr.len;
+const mttCount=mr=>fl((mr.base+mr.len-1)/mr.P)-fl(mr.base/mr.P)+1;
+
+function parseNum(t,what){
+  const s=t.replace(/_/g,'');
+  if(/^0x[0-9a-f]+$/i.test(s)) return parseInt(s.slice(2),16);
+  if(/^\d+$/.test(s)) return parseInt(s,10);
+  throw new Error(what+' “'+t+'” 不是数字：十六进制写成 0x7000_2F00，十进制直接写 6000');
+}
+function parseInput(src){
+  const parts=src.split(/[;；\n]/).map(x=>x.trim()).filter(Boolean);
+  if(!parts.length) throw new Error('输入是空的。每个请求写成“QP 操作 VA 长度 rkey”，例如 1 W 0x7000_2F00 6000 0x0107');
+  if(parts.length>12) throw new Error('最多 12 个请求，现在有 '+parts.length+' 个');
+  const reqs=parts.map((p,j)=>{
+    const f=p.split(/\s+/), at='第 '+(j+1)+' 个请求';
+    if(f.length!==5) throw new Error(at+'“'+p+'”有 '+f.length+' 段，应当是 5 段：QP 操作 VA 长度 rkey，例如 1 W 0x7000_2F00 6000 0x0107');
+    const qp=f[0].replace(/^qp/i,'');
+    if(!(qp in QPS)) throw new Error(at+'：QP 只能是 1（属于 PD A）或 2（属于 PD B），现在是 “'+f[0]+'”');
+    const o=f[1].toUpperCase(), op=(o==='W'||o==='WRITE')?'W':(o==='R'||o==='READ')?'R':null;
+    if(!op) throw new Error(at+'：操作只能是 W（RDMA WRITE）或 R（RDMA READ），现在是 “'+f[1]+'”');
+    const va=parseNum(f[2],at+' 的 VA'), len=parseNum(f[3],at+' 的长度'), key=parseNum(f[4],at+' 的 rkey');
+    if(va>=2**48) throw new Error(at+'：VA 超出 48 位虚拟地址空间');
+    if(len<1) throw new Error(at+'：长度至少 1 字节（长度为 0 的 RDMA 请求不校验 rkey，不在本模型里）');
+    if(len>4*MB) throw new Error(at+'：长度最多 4 MiB（4194304），现在是 '+len);
+    if(key>0xFFFFFFFF) throw new Error(at+'：rkey 是 32 位的，现在是 '+f[4]);
+    return {qp:+qp,op,va,len,key};
+  });
+  return {reqs};
+}
+const reqText=r=>`QP${r.qp} ${r.op==='W'?'WRITE':'READ'} ${vhex(r.va)} ${r.len} B rkey ${khex(r.key)}`;
+
+// segments of [va, va+len) under translation mode; returns [{va,phys,len}] or null when the mode runs off the MTT
+function segments(mr,va,len,mode){
+  const segs=[];
+  const p0=fl(mr.base/mr.P)*mr.P;
+  if(mode==='contig'){ return va<p0?null:[{va,phys:mr.mtt[0]+(va-p0),len,page:0}]; }        // MR assumed physically contiguous
+  if(mode==='identity'){ return [{va,phys:va,len,page:0}]; }                                 // VA used as the DMA address
+  if(mode==='firstEntry'){ return [{va,phys:mr.mtt[0]+va%mr.P,len,page:0}]; }                // only MTT[0] looked up, offset kept
+  if(mode==='pagestart'){ return [{va,phys:mr.mtt[0],len,page:0}]; }                         // contiguous from MTT[0], offset dropped
+  if(mode==='nextFlat'){ return [{va,phys:mr.mtt[0]+mr.P+va%mr.P,len,page:0}]; }          // contiguous, one physical page too far
+  if(mode==='next2Flat'){ return [{va,phys:mr.mtt[0]+2*mr.P+va%mr.P,len,page:0}]; }       // contiguous, two physical pages too far
+  if(mode==='lastEntry'){ return [{va,phys:mr.mtt[mr.mtt.length-1]+va%mr.P,len,page:mr.mtt.length-1}]; } // only the last MTT entry looked up
+  const P=(mode==='split4k')?4*KB:mr.P;
+  let v=va, rem=len;
+  while(rem>0){
+    let i,off,room;
+    if(mode==='relbase'){ i=fl((v-mr.base)/mr.P); off=(v-mr.base)%mr.P; room=mr.P-off; }
+    else if(mode==='relIdx'){ i=fl((v-mr.base)/mr.P); off=v%mr.P; room=mr.P-off; }   // page counted from base, offset kept
+    else if(mode==='split4k'){ i=fl(v/mr.P)-fl(mr.base/mr.P); off=v%mr.P; room=P-(v%P); }
+    else { i=fl(v/mr.P)-fl(mr.base/mr.P)+(mode==='next'||mode==='nextW'?1:mode==='prev'||mode==='prevW'?-1:mode==='next2W'?2:0); off=v%mr.P; room=mr.P-off;
+      if(mode==='nextW'||mode==='prevW'||mode==='next2W') i=(i+mr.mtt.length)%mr.mtt.length; }
+    if(i<0||i>=mr.mtt.length) return null;
+    const n=Math.min(rem,room);
+    segs.push({va:v,phys:mr.mtt[i]+(mode==='nooffset'?(v===va?0:off):off)+(mode==='pageplus'?mr.P:0),len:n,page:i});
+    v+=n; rem-=n;
+  }
+  return segs;
+}
+function merge(segs){ const out=[];
+  for(const s of segs){ const t=out[out.length-1];
+    if(t&&t.phys+t.len===s.phys&&t.va+t.len===s.va) t.len+=s.len; else out.push({...s}); }
+  return out; }
+const segLabel=segs=>`${segs.length} 段：`+segs.map(s=>`${hex(s.phys)}+${s.len}`).join(', ');
+
+// run the checks; opts switch on a misconception (a wrong variant of the rule)
+function evaluate(r,o={}){
+  const g=[], qpPd=QPS[r.qp];
+  let mr=MRS.find(m=>(m.key>>>8)===(r.key>>>8)&&r.key<0x10000);
+  // "the NIC finds some MR anyway": the MR whose pages contain the VA, else MR#1 (only for the skip-every-gate misconception)
+  if(!mr&&o.anyMR) mr=MRS.find(m=>r.va>=fl(m.base/m.P)*m.P&&r.va<(fl((mrEnd(m)-1)/m.P)+1)*m.P)||MRS[0];
+  const keyOk=!!mr&&(o.keyIndexOnly||mr.key===r.key);
+  g.push({g:'key',ok:keyOk,mr});
+  if(!keyOk){ if(o.keyEncodesPD&&mr) return {fail:'pd',gates:g,mr}; return {fail:'key',gates:g,mr:mr||null}; }
+  if(o.keyScoped&&mr.pd!==qpPd) return {fail:'key',gates:g,mr};
+  const pdOk=o.noPD||mr.pd===qpPd; g.push({g:'pd',ok:pdOk});
+  if(!pdOk) return {fail:'pd',gates:g,mr};
+  const need=r.op==='W'?'RW':'RR', accOk=o.noAccess||(mr.acc.includes(need)&&!(o.readNeedsLW&&r.op==='R'&&!mr.acc.includes('LW'))); g.push({g:'acc',ok:accOk,need});
+  if(o.keyPerOp&&!accOk) return {fail:'key',gates:g,mr};
+  if(!accOk) return {fail:'acc',gates:g,mr};
+  let lo=mr.base, hi=mrEnd(mr);
+  if(o.bound==='pages'){ lo=fl(mr.base/mr.P)*mr.P; hi=(fl((mrEnd(mr)-1)/mr.P)+1)*mr.P; }
+  if(o.zeroBased){ lo=0; hi=mr.len; }
+  const bOk=o.noBound||(o.bound==='strict'? (r.va>=lo&&r.va+r.len<hi) : (r.va>=lo&&r.va+r.len<=hi));
+  g.push({g:'bnd',ok:bOk});
+  if(!bOk) return {fail:'bnd',gates:g,mr};
+  let segs=segments(mr,r.va,r.len,o.xlate||'mtt');
+  if(!segs) return {fail:'xlate',gates:g,mr};
+  if(!o.noMerge) segs=merge(segs);
+  return {fail:null,segs,gates:g,mr};
+}
+function outLabel(x,r){
+  if(x.fail==='xlate') return null;
+  if(x.fail) return '被拒：'+GATE_NAME[x.fail];
+  return '通过，'+segLabel(x.segs);
+}
+function strHash(t,seed){ let h=2166136261^seed; for(let i=0;i<t.length;i++){ h^=t.charCodeAt(i); h=Math.imul(h,16777619)>>>0; } h^=h>>>13; h=Math.imul(h,0x5bd1e995)>>>0; return (h^(h>>>15))>>>0; }
+// seeded PRNG (mulberry32) and Fisher-Yates; positions never depend on the label text
+function prng(seed){ let s=seed>>>0; return ()=>{ s=(s+0x6D2B79F5)>>>0; let t=s; t=Math.imul(t^(t>>>15),t|1); t^=t+Math.imul(t^(t>>>7),t|61); return ((t^(t>>>14))>>>0)/4294967296; }; }
+function shuffle(a,rnd){ a=a.slice(); for(let i=a.length-1;i>0;i--){ const j=fl(rnd()*(i+1)); [a[i],a[j]]=[a[j],a[i]]; } return a; }
+// misconceptions, each a wrong variant of the rule
+const WRONG={
+  relbase:{xlate:'relbase'},     // page index counted from the unaligned base
+  contig:{xlate:'contig'},       // registered memory is physically contiguous
+  noMerge:{noMerge:true},        // every page is its own DMA segment
+  nooffset:{xlate:'nooffset'},   // MTT entry used as the address, page offset forgotten
+  split4k:{xlate:'split4k',noMerge:true}, // always 4 KB pages
+  firstEntry:{xlate:'firstEntry'},// only MTT[0] is looked up
+  pagestart:{xlate:'pagestart'}, // contiguous from the start of MTT[0], offset dropped
+  identity:{xlate:'identity'},   // the VA itself is the DMA address
+  next:{xlate:'next'},           // page index off by one (MTT[i+1])
+  lastEntry:{xlate:'lastEntry'}, // only the last MTT entry is looked up
+  pageplus:{xlate:'pageplus'},   // physical page number off by one (MTT[i] + P)
+  nextFlat:{xlate:'nextFlat'},   // contiguous from the page after MTT[0]
+  next2Flat:{xlate:'next2Flat'}, // contiguous from two pages after MTT[0]
+  prev:{xlate:'prev'},           // page index off by one (MTT[i-1])
+  relbaseNM:{xlate:'relbase',noMerge:true}, // two misconceptions at once
+  nooffsetNM:{xlate:'nooffset',noMerge:true},
+  relIdx:{xlate:'relIdx'},
+  nextW:{xlate:'nextW'},         // page index off by one, wrapping around the end of the MTT
+  prevW:{xlate:'prevW'},
+  next2W:{xlate:'next2W'},       // page index off by two, wrapping around       // page index counted from the unaligned base, page offset v mod P kept
+  strict:{bound:'strict'},       // the last byte of the MR is off limits
+  keyIndexOnly:{keyIndexOnly:true}, // table index is enough, variant byte ignored
+  noPD:{noPD:true},              // a valid key is enough, PD not checked
+  noAccess:{noAccess:true},      // LOCAL_WRITE / any registration permits remote writes
+  pages:{bound:'pages'},         // pinned pages are accessible in full
+  keyScoped:{keyScoped:true},    // keys are numbered per PD: another PD's key "does not exist" here
+  keyPerOp:{keyPerOp:true},      // an rkey is issued per operation: a READ-only MR's key is not a WRITE key
+  keyEncodesPD:{keyEncodesPD:true}, // the variant byte of a key names its PD
+  zeroBased:{zeroBased:true},    // remote_addr is an offset into the MR (true only for IBV_ACCESS_ZERO_BASED MRs)
+  readNeedsLW:{readNeedsLW:true},// the responder's MR needs LOCAL_WRITE for an RDMA READ (that rule is the requester's)
+};
+// The option set has a constant make-up: all four 被拒 labels + N_PASS 通过 labels.
+// The 通过 labels are built without looking at the verdict: the translation with every gate skipped
+// (= the answer when the request passes) plus misconception translations.
+const N_PASS=3, MAX_SEGS=8, REJ_ALL=GATES.map(g=>'被拒：'+GATE_NAME[g]);
+const SKIP={keyIndexOnly:true,noPD:true,noAccess:true,noBound:true,anyMR:true};
+// firstEntry, nextFlat, next2Flat and identity are defined for every request and at most two of them coincide,
+// so there are always at least 3 distinct 通过 labels
+const XL_WRONG=['relbase','split4k','noMerge','nooffset','contig','firstEntry','pagestart','identity','next','prev','relbaseNM','nooffsetNM','lastEntry','pageplus','nextFlat','next2Flat','relIdx','nextW','prevW','next2W'];
+const optToks=l=>l.split(/[\s,，：+]+/).filter(Boolean);
+// index of the label that shares the most tokens with the others (a surface-level "most central" guess)
+function central(set){ let bi=0,bs=-1; set.forEach((x,i)=>{ const t=new Set(optToks(x)); let s=0; set.forEach(y=>{ if(y!==x) for(const u of optToks(y)) if(t.has(u)) s++; }); if(s>bs){bs=s;bi=i;} }); return bi; }
+// a 通过 label read back as [[phys, len], ...]
+const segsOf=l=>l.replace(/^通过，\d+ 段：/,'').split(', ').map(x=>{ const [a,b]=x.split('+'); return [parseInt(a,16),+b]; });
+const keyMR=r=>r.key<0x10000?MRS.find(m=>(m.key>>>8)===(r.key>>>8)):undefined;
+// "on the table": every byte of every segment lies in a page [MTT[j], MTT[j]+P) of the MR that the key's index names.
+// A learner can check this by looking at the MTT column alone, so the distractors must be on the table too.
+const OT=new Map();
+function onTable(r,l){ const m=keyMR(r); if(!m) return false; const id=m.id+'|'+l; if(OT.has(id)) return OT.get(id);
+  const v=segsOf(l).every(([a,n])=>{ for(let q=a;q<a+n;){ const b=m.mtt.find(b=>q>=b&&q<b+m.P); if(b===undefined) return false; q=b+m.P; } return true; });
+  OT.set(id,v); return v; }
+// on the table and the first segment keeps the page offset of the VA
+const keepsOffset=(r,l)=>onTable(r,l)&&segsOf(l)[0][0]%keyMR(r).P===r.va%keyMR(r).P;
+// misconceptions forced into the option set of a request (keyed by request text) because the prose discusses them
+const PIN={
+  'QP1 WRITE 0x7000_2F00 6000 B rkey 0x0107':['relbase','relIdx'],
+  'QP1 READ 0x7100_0800 6000 B rkey 0x0233':['noMerge'],
+  'QP1 WRITE 0x7400_1800 13000 B rkey 0x045E':['split4k'],
+};
+// guessers that look only at the 通过 labels (and the MR table); the distractors are chosen so that each of them
+// picks the head about 1/3 of the time, like any of the three 通过 labels
+const BAL=['tableOnly','mttPlausible','shortestPass','longestPass','fewestSegPass','mostSegPass','sharedPass','middleSegPass'];
+// cost weights: an off-table distractor costs more than any balance gain, so the pair is off the table only when the pool
+// has fewer than two on-table labels; tableOnly, shortestPass and fewestSegPass weigh most (merged answers make the head
+// the label with the fewest segments more often than 1/3, so those two aim at 1/4 per step)
+const PEN_OFF=10;
+const W_BAL=[3,1,3,1,3,1,1,1];
+const PERM3=[[0,1,2],[0,2,1],[1,0,2],[1,2,0],[2,0,1],[2,1,0]];
+function passOptions(r,rnd){
+  const short=l=>l&&+l.match(/(\d+) 段/)[1]<=MAX_SEGS?l:null;   // no 512-segment labels on huge custom requests
+  const lab=w=>short(outLabel(evaluate(r,{...SKIP,...WRONG[w]}),r));
+  const head=short(outLabel(evaluate(r,SKIP),r));
+  const pins=[]; for(const w of PIN[reqText(r)]||[]){ const l=lab(w); if(l&&l!==head&&!pins.includes(l)) pins.push(l); }
+  const pool=[]; for(const w of XL_WRONG){ const l=lab(w); if(l&&l!==head&&!pins.includes(l)&&!pool.includes(l)) pool.push(l); }
+  const on=l=>onTable(r,l);
+  if(!head){ const s=shuffle(pool,rnd); return [...pins,...s.filter(on),...s.filter(l=>!on(l))].slice(0,N_PASS); }
+  const need=N_PASS-1-pins.length;
+  if(need<=0) return [head,...pins.slice(0,N_PASS-1)];
+  const combos=[]; if(need===1) pool.forEach(x=>combos.push([x])); else for(let a=0;a<pool.length;a++) for(let b=a+1;b<pool.length;b++) combos.push([pool[a],pool[b]]);
+  // target probability that each balanced guesser picks the head. The two table guessers pick the first of several
+  // equally plausible labels, so 1/3 is reachable on every step; the others pick deterministically, so draw 0 or 1.
+  // With a single MTT entry, "on the table and keeps the offset" is the translation rule itself, not a surface feature.
+  const single=!!keyMR(r)&&keyMR(r).mtt.length===1;
+  const want=BAL.map((g,i)=>i<2?1/3:(rnd()<(i===2||i===4?0.25:1/3)?1:0));
+  let best=[],bc=Infinity;
+  for(const cmb of combos){ const set=[head,...pins,...cmb]; let c=PEN_OFF*cmb.filter(l=>!on(l)).length;
+    BAL.forEach((g,i)=>{ if(i===1&&single) return; let p=0; for(const q of PERM3) if(GUESSERS[g](q.map(j=>set[j]),r)===head) p++; c+=W_BAL[i]*Math.abs(p/6-want[i]); });
+    if(c<bc-1e-9){ bc=c; best=[cmb]; } else if(c<bc+1e-9) best.push(cmb); }
+  return [head,...pins,...best[fl(rnd()*best.length)]];
+}
+// SEED_SALT was picked once by scanning salts 0..399: on the 16 preset steps no guesser gets more than 3 right, no position
+// holds the answer more than 3 times, and the mean hit rate of all guessers stays near chance (not far below it either)
+const SEED_SALT=26;
+// step = 1-based step number; the request text is mixed in here, so equal labels in different requests move
+function choicesFor(r,res,step){
+  const rnd=prng((strHash(reqText(r),SEED_SALT)^Math.imul(step,2654435761))>>>0);
+  return shuffle([...REJ_ALL,...passOptions(r,rnd)],rnd);
+}
+function trace(inp){
+  const states=[]; let last=null;
+  inp.reqs.forEach((r,j)=>{
+    const res=evaluate(r);
+    states.push({k:j,req:r,desc:reqText(r),rule:outLabel(res,r),choices:choicesFor(r,res,j+1),last,res});
+    last={req:r,res,j};
+  });
+  states.push({k:inp.reqs.length,done:true,last});
+  return {states};
+}
+// ---- independent oracle: plain range checks, then a byte-by-byte address scan merged into runs ----
+function oracle(r){
+  const m=MRS.filter(x=>x.key===r.key)[0];
+  if(!m) return {fail:'key'};
+  if(m.pd!==(r.qp===1?'A':'B')) return {fail:'pd'};
+  if(r.op==='W'&&m.acc.indexOf('RW')<0) return {fail:'acc'};
+  if(r.op==='R'&&m.acc.indexOf('RR')<0) return {fail:'acc'};
+  if(r.va<m.base||r.va+r.len>m.base+m.len) return {fail:'bnd'};
+  const runs=[];
+  for(let b=0;b<r.len;b++){
+    const v=r.va+b, page=Math.trunc(v/m.P)-Math.trunc(m.base/m.P), pa=m.mtt[page]+(v-Math.trunc(v/m.P)*m.P);
+    const t=runs[runs.length-1];
+    if(t&&t[0]+t[1]===pa) t[1]++; else runs.push([pa,1]);
+  }
+  return {fail:null,runs};
+}
+// each property belongs to exactly one preset: the default does translation, merging, the access gate and a stale key;
+// the experiments do the byte-exact bound, independent access bits, the PD gate and 2 MB pages
+const PRESET_SRC=[
+  '1 W 0x7000_2F00 6000 0x0107; 1 R 0x7100_0800 6000 0x0233; 1 W 0x7100_0800 64 0x0233; 1 W 0x7000_2F00 6000 0x0102',
+  '1 W 0x7000_2F00 7113 0x0107; 1 W 0x7000_3F00 3016 0x0107; 1 W 0x7000_4AC7 1 0x0107; 1 W 0x7000_1700 512 0x0107',
+  '1 R 0x7000_2F00 64 0x0107; 2 R 0x7200_1F00 512 0x03C1; 2 W 0x7200_3000 4096 0x03C1',
+  '2 W 0x7000_2F00 6000 0x0107; 2 W 0x7200_0800 8192 0x03C1; 1 W 0x7200_0800 8192 0x03C1',
+  '1 W 0x7000_1800 13000 0x0107; 1 W 0x7400_1800 13000 0x045E',
+];
+// ---- surface-level guessers: none of them may beat chance (1/7) by much; r is the request (for the MR table) ----
+const isPassL=l=>l.startsWith('通过');
+const segN=l=>isPassL(l)?+l.match(/(\d+) 段/)[1]:0;
+const sharedBest=c=>c[central(c)];
+const pickBy=(c,f)=>c.reduce((a,b)=>f(b,a)?b:a);
+const GUESSERS={
+  alwaysFirst:c=>c[0], alwaysLast:c=>c[c.length-1],
+  longest:c=>pickBy(c,(b,a)=>b.length>a.length), shortest:c=>pickBy(c,(b,a)=>b.length<a.length),
+  majorityKind:c=>{ const p=c.filter(isPassL), q=c.filter(l=>!isPassL(l)); return (p.length>q.length?p:q)[0]; },
+  minorityKind:c=>{ const p=c.filter(isPassL), q=c.filter(l=>!isPassL(l)); return (p.length>q.length?q:p)[0]; },
+  mostSharedToken:sharedBest,
+  structural:c=>{ const p=c.filter(isPassL), q=c.filter(l=>!isPassL(l)); return sharedBest(p.length>=q.length?p:q); },
+  longestPass:c=>pickBy(c.filter(isPassL),(b,a)=>b.length>a.length), shortestPass:c=>pickBy(c.filter(isPassL),(b,a)=>b.length<a.length),
+  mostSegPass:c=>pickBy(c.filter(isPassL),(b,a)=>segN(b)>segN(a)), fewestSegPass:c=>pickBy(c.filter(isPassL),(b,a)=>segN(b)<segN(a)),
+  sharedPass:c=>sharedBest(c.filter(isPassL)),
+  middleSegPass:c=>{ const p=c.filter(isPassL).slice().sort((a,b)=>segN(a)-segN(b)); return p[1]||p[0]; },
+  // look only at the MTT column: the first 通过 label whose addresses all lie in the MR's pages, else the first 被拒 label
+  tableOnly:(c,r)=>c.find(l=>isPassL(l)&&onTable(r,l))||c.find(l=>!isPassL(l)),
+  // the same, and the first address also keeps the VA's page offset
+  mttPlausible:(c,r)=>c.find(l=>isPassL(l)&&keepsOffset(r,l))||c.find(l=>!isPassL(l)),
+};
+// random requests whose verdicts are spread like the option make-up: 通过 3/7, each gate 1/7
+function genRequest(rnd){
+  for(;;){
+    const t=rnd()*7, m=MRS[fl(rnd()*4)], qpOf=pd=>pd==='A'?1:2;
+    const okOps=['W','R'].filter(o=>m.acc.includes(o==='W'?'RW':'RR')), badOps=['W','R'].filter(o=>!okOps.includes(o));
+    const len0=1+fl(rnd()*Math.min(m.len,9000));
+    let qp=qpOf(m.pd), op=okOps[fl(rnd()*okOps.length)], len=len0, va=m.base+fl(rnd()*(m.len-len0+1)), key=m.key;
+    if(t<3){}
+    else if(t<4){ key=rnd()<0.5?(m.key&0xFF00)|((m.key+1+fl(rnd()*254))&0xFF):0x0500+fl(rnd()*0xB00);
+      if(rnd()<0.3){ va=rnd()<0.5?fl(rnd()*2**32):fl(rnd()*2**20)*4096; len=rnd()<0.5?1:1+fl(rnd()*20000); } }
+    else if(t<5) qp=3-qp;
+    else if(t<6){ if(!badOps.length) continue; op=badOps[0]; }
+    else if(rnd()<0.25){ va=rnd()<0.5?fl(rnd()*2**32):fl(rnd()*2**20)*4096; len=rnd()<0.5?1:1+fl(rnd()*20000); if(va>=m.base&&va+len<=mrEnd(m)) continue; }
+    else if(rnd()<0.5){ va=m.base-1-fl(rnd()*600); len=1+fl(rnd()*2000); }
+    else { va=m.base+fl(rnd()*m.len); len=mrEnd(m)-va+1+fl(rnd()*1500); }
+    return {qp,op,va,len,key};
+  }
+}
+// near-duplicate signature of a scored step: operation, MR, PD of the QP, outcome (gate and side, or segment count)
+function signature(r,res){ const mr=res.mr;
+  const out=res.fail?(res.fail==='bnd'?(r.va<mr.base?'bnd-lo':'bnd-hi'):res.fail):'ok'+res.segs.length;
+  return `${r.op}|MR${mr?mr.id:'-'}|${QPS[r.qp]}|${out}`; }
+function selfTest(){
+  const fails=[];
+  const segSum=l=>l.replace(/^通过，\d+ 段：/,'').split(', ').reduce((t,x)=>t+(+x.split('+')[1]),0);
+  const checkStep=(r,s,where)=>{
+    const o=oracle(r), res=s.res||evaluate(r);
+    if((res.fail||null)!==o.fail) fails.push(`${where}: fail ${res.fail} vs ${o.fail}`);
+    if(!o.fail){ const a=res.segs.map(x=>x.phys+':'+x.len).join(), b=o.runs.map(x=>x[0]+':'+x[1]).join(); if(a!==b) fails.push(`${where}: segs ${a} vs ${b}`); }
+    const c=s.choices;
+    if(!c.includes(s.rule)) fails.push(`${where}: answer not in choices`);
+    if(new Set(c).size!==c.length) fails.push(`${where}: duplicate choices`);
+    // constant make-up: 7 options, all four 被拒 labels, exactly 3 通过 labels, each covering exactly len bytes
+    if(c.length!==7) fails.push(`${where}: ${c.length} options`);
+    if(!REJ_ALL.every(l=>c.includes(l))||c.filter(l=>!isPassL(l)).length!==4) fails.push(`${where}: reject labels not constant`);
+    if(c.filter(isPassL).length!==N_PASS) fails.push(`${where}: ${c.filter(isPassL).length} 通过 options`);
+    if(!res.fail&&res.segs.length>4) fails.push(`${where}: answer with more than 4 segments`);
+    c.filter(isPassL).forEach(l=>{ if(segN(l)>MAX_SEGS) fails.push(`${where}: label over ${MAX_SEGS} segments`); if(segSum(l)!==r.len) fails.push(`${where}: 通过 option does not cover len: ${l}`); if(/0x-/.test(l)) fails.push(`${where}: negative address ${l}`); });
+  };
+  const presetT=PRESET_SRC.map(src=>{ const inp=parseInput(src), T=trace(inp); inp.reqs.forEach((r,j)=>checkStep(r,T.states[j],`${src} #${j}`)); return T; });
+  let seed=11; const lcg=()=>{ seed=(seed*1103515245+12345)%2147483648; return seed/2147483648; };
+  const keys=[0x0107,0x0233,0x03C1,0x045E,0x0102,0x0234,0x0907];
+  for(let t=0;t<400;t++){ const n=1+fl(lcg()*5), rs=[];
+    for(let i=0;i<n;i++){ const m=MRS[fl(lcg()*4)], key=lcg()<0.8?m.key:keys[fl(lcg()*keys.length)];
+      const va=m.base-600+fl(lcg()*(m.len+1200)), len=1+fl(lcg()*(lcg()<0.5?600:m.len));
+      rs.push(`${1+fl(lcg()*2)} ${lcg()<0.6?'W':'R'} ${hex(va)} ${len} ${hex(key)}`); }
+    const src=rs.join('; '), inp=parseInput(src), T=trace(inp); inp.reqs.forEach((r,j)=>checkStep(r,T.states[j],`${src} #${j}`)); }
+  // far-out custom inputs: the make-up must hold even when no MR or no MTT entry covers the VA
+  ['1 W 0x7400_0000 1 0x045E','1 W 0x0 1 0x0107','2 R 0x0 1 0x0907','1 W 0xFFFF_FFFF 4194304 0x0107','1 W 0x9A000 1 0x0107','1 R 0x4060_0000 1 0x045E','2 W 0x7000_0000 20000 0x0907','1 W 0x7400_0000 2097152 0x045E']
+    .forEach(src=>{ const inp=parseInput(src), T=trace(inp); checkStep(inp.reqs[0],T.states[0],src); });
+  // guessers and answer position: presets (all scored steps) and 3000 random requests at step indices 0..6
+  const PS=presetT.flatMap(T=>T.states.slice(0,-1));
+  const gr=prng(7), RS=[]; for(let i=0;i<3000;i++){ const r=genRequest(gr), res=evaluate(r), s={req:r,rule:outLabel(res,r),choices:choicesFor(r,res,1+i%7),res}; checkStep(r,s,'random '+reqText(r)); RS.push(s); }
+  const rate=(S,g)=>S.filter(s=>GUESSERS[g](s.choices,s.req)===s.rule).length/S.length;
+  // mttPlausible applies half of the translation rule (the page offset is kept); on MR#2 (2 pages) and MR#4 (1 page)
+  // that leaves at most two candidates, so its bound on random requests is looser
+  for(const g in GUESSERS){ const lim=g==='mttPlausible'?0.28:0.185;
+    if(rate(RS,g)>lim) fails.push(`guesser ${g} on random: ${(100*rate(RS,g)).toFixed(1)}% (chance 14.3%)`);
+    if(rate(PS,g)*PS.length>3) fails.push(`guesser ${g} on presets: ${(100*rate(PS,g)).toFixed(1)}% of ${PS.length}`); }
+  { const multi=RS.filter(s=>keyMR(s.req)&&keyMR(s.req).mtt.length>1); if(rate(multi,'mttPlausible')>0.23) fails.push('mttPlausible on multi-page MRs: '+(100*rate(multi,'mttPlausible')).toFixed(1)+'%'); }
+  // the salt must not push every guesser below chance either (an "avoid the surface pick" strategy would then win)
+  { const m=Object.keys(GUESSERS).reduce((t,g)=>t+rate(PS,g),0)/Object.keys(GUESSERS).length; if(m<0.07||m>0.2) fails.push('mean guesser rate on presets '+m.toFixed(3)); }
+  const hist=S=>{ const h=Array(7).fill(0); S.forEach(s=>h[s.choices.indexOf(s.rule)]++); return h; };
+  if(Math.max(...hist(RS))>0.17*RS.length) fails.push('answer position skew on random '+hist(RS));
+  if(Math.max(...hist(PS))>3) fails.push('answer position skew on presets '+hist(PS));
+  // every 通过 option on a preset step lies on the MR's MTT pages, and every multi-page passing step offers a wrong page
+  // with the page offset kept (so neither "look at the MTT column" nor "keep the offset" singles out the answer)
+  PS.forEach(s=>{ if(!keyMR(s.req)) return;
+    if(s.choices.some(l=>isPassL(l)&&!onTable(s.req,l))) fails.push('off-table 通过 option: '+s.desc);
+    if(isPassL(s.rule)&&keyMR(s.req).mtt.length>1&&!s.choices.some(l=>l!==s.rule&&isPassL(l)&&keepsOffset(s.req,l))) fails.push('answer is the only offset-keeping option: '+s.desc); });
+  // no near-duplicate scored steps anywhere in the presets; experiments differ from the default
+  const sigs=presetT.map((T,p)=>T.states.slice(0,-1).map(s=>signature(s.req,s.res)));
+  { const all=sigs.flat(); if(new Set(all).size!==all.length) fails.push('near-duplicate steps across presets '+all); }
+  const defReq=new Set(parseInput(PRESET_SRC[0]).reqs.map(reqText));
+  for(let p=1;p<PRESET_SRC.length;p++)
+    if(parseInput(PRESET_SRC[p]).reqs.some(r=>defReq.has(reqText(r)))) fails.push(`preset ${p} repeats a default request`);
+  // every rejected preset request violates exactly one gate (prose: the answer does not depend on gate order)
+  const want=(c,m)=>{ if(!c) fails.push('prose: '+m); };
+  PRESET_SRC.forEach(src=>parseInput(src).reqs.forEach(r=>{ const m=MRS.find(x=>(x.key>>>8)===(r.key>>>8)); if(!m) return;
+    const bad=[m.key!==r.key, m.pd!==QPS[r.qp], !m.acc.includes(r.op==='W'?'RW':'RR'), r.va<m.base||r.va+r.len>mrEnd(m)].filter(Boolean).length;
+    want(bad<=1,'one gate per request: '+reqText(r)); }));
+  // ---- numbers quoted in the prose ----
+  const segs=x=>x.segs.map(s=>hex(s.phys)+'+'+s.len).join(', ');
+  const L=(r,w)=>outLabel(evaluate(r,WRONG[w]),r);
+  const S=presetT[0].states, R=S.slice(0,-1).map(s=>s.res), Q=S.slice(0,-1).map(s=>s.req);
+  // definition and mechanism (above the stepper)
+  want(mttCount(MRS[0])===4&&MRS[0].base+13000-1===0x70004AC7&&fl(0x70004AC7/4096)===0x70004&&fl(MRS[0].base/4096)===0x70001,'MR#1: last byte 0x7000_4AC7, pages 0x70001..0x70004, n = 4');
+  want(fl((0x70001000+12288-1)/4096)-fl(0x70001000/4096)+1===3&&fl((0x70001800+12288-1)/4096)-fl(0x70001800/4096)+1===4,'12288 B: 3 pages aligned, 4 from _1800');
+  { const v=0x70003A00, i=fl(v/4096)-fl(MRS[0].base/4096); want(i===2&&MRS[0].mtt[i]+v%4096===0x77A00&&v%4096===0xA00,'worked example 0x7000_3A00 -> i = 2, 0x77A00');
+    want(!PS.some(s=>s.choices.some(c=>c.includes('0x77A00')))&&!PRESET_SRC.join().includes('3A00'),'worked example is in no preset'); }
+  want(!PS.some(s=>s.choices.some(c=>isPassL(c)&&segsOf(c).some(([a,n])=>a===0x1000||n===16))),'notation example 0x1000+16 is in no option');
+  want(MRS[0].base===0x70001800&&MRS[0].len===13000,'definition: base 0x7000_1800, length 13000');
+  want(S.length===5,'default has 4 requests');
+  want(MRS.filter(m=>m.pd==='B').map(m=>m.id).join()==='3'&&QPS[1]==='A'&&QPS[2]==='B'&&MRS[3].len===MRS[0].len&&MRS[3].base%0x10000===0x1800&&MRS[0].base%0x10000===0x1800&&MRS[3].P===2*MB&&MRS[1].acc.join()==='RR','lab setup: PD membership, MR#4 vs MR#1');
+  // walkthrough of the default script (after the stepper)
+  want(fl(0x70002F00/4096)-fl(MRS[0].base/4096)===1&&0x13000+0xF00===0x13F00&&0x70003000-0x70002F00===256&&6000-256===5744,'step 1: i = 1 (MTT[1]), 0x13F00, 256 B to page end, 5744 B left');
+  want(segs(R[0])==='0x13F00+256, 0x77000+4096, 0x40000+1648','step 1 segments');
+  want(L(Q[0],'relbase')==='通过，2 段：0x13700+2304, 0x77000+3696'&&S[0].choices.includes(L(Q[0],'relbase')),'step 1 relbase misconception, offered');
+  want(L(Q[0],'relIdx')==='通过，3 段：0x13F00+256, 0x13000+4096, 0x77000+1648'&&S[0].choices.includes(L(Q[0],'relIdx'))&&fl((0x70003000-MRS[0].base)/4096)===1,'step 1 relIdx misconception (0x7000_3000 -> MTT[1]), offered');
+  want(0x70002F00-0x70001000===0x1F00&&L(Q[0],'contig')==='通过，1 段：0x9BF00+6000'&&!MRS[0].mtt.includes(0x9B000),'step 1 contiguous misconception: 0x9B000 not in the MTT');
+  want(L(Q[0],'zeroBased')==='被拒：越界','step 1 zero-based misconception');
+  want(R[1].segs.length===1&&segs(R[1])==='0x21800+6000'&&MRS[1].mtt.join()===[0x21000,0x22000].join()&&L(Q[1],'noMerge')==='通过，2 段：0x21800+2048, 0x22000+3952'&&S[1].choices.includes(L(Q[1],'noMerge')),'step 2 merged; unmerged offered');
+  want(L(Q[1],'readNeedsLW')==='被拒：权限不足','step 2 READ-needs-LOCAL_WRITE misconception');
+  want(R[2].fail==='acc'&&Q[2].len===64&&Q[2].va===Q[1].va&&L(Q[2],'keyPerOp')==='被拒：无效 key','step 3 access; key-per-operation misconception');
+  want(R[3].fail==='key'&&Q[3].key===0x0102&&(MRS[0].key&0xFF)===0x07&&(MRS[0].key>>>8)===1&&L(Q[3],'keyEncodesPD')==='被拒：PD 不符','step 4 stale key 0x0102 vs 0x07; key-encodes-PD misconception');
+  want(!R[0].fail&&!R[1].fail&&R[2].fail&&R[3].fail,'default: steps 3, 4 rejected');
+  // experiment 1
+  { const T=presetT[1].states, X=T.slice(0,-1).map(s=>s.res), Y=T.slice(0,-1).map(s=>s.req);
+    want(X[0].fail==='bnd'&&mrEnd(MRS[0])===0x70004AC8&&0x70004AC8-0x70002F00===0x1BC8&&0x1BC8===7112&&Y[0].len===7113&&Y[0].va===0x70002F00,'exp1: 7112 fits, 7113 out of bounds');
+    want(!evaluate(Y[0],WRONG.pages).fail&&(fl((mrEnd(MRS[0])-1)/4096)+1)*4096===0x70005000,'exp1 page-extent misconception (to 0x7000_5000)');
+    want(Y[1].va===0x70003F00&&Y[1].va+Y[1].len===mrEnd(MRS[0])&&Y[1].len===3016&&segs(X[1])==='0x77F00+256, 0x40000+2760','exp1: 0x7000_3F00 + 3016 = end, 2 segments');
+    want(!X[2].fail&&segs(X[2])==='0x40AC7+1'&&Y[2].va===mrEnd(MRS[0])-1&&Y[2].len===1,'exp1: last byte 0x7000_4AC7 passes');
+    want(X[3].fail==='bnd'&&Y[3].va===0x70001700&&MRS[0].base-Y[3].va===0x100&&Y[3].len===512&&Y[3].len-0x100===256&&!evaluate(Y[3],WRONG.pages).fail&&fl(Y[3].va/4096)===fl(MRS[0].base/4096)&&MRS[0].mtt[0]===0x9A000,'exp1: 0x100 B before base, page 0x9A000 pinned, 256 B in bounds'); }
+  // experiment 2
+  { const X=presetT[2].states.slice(0,-1).map(s=>s.res), Y=parseInput(PRESET_SRC[2]).reqs;
+    want(X[0].fail==='acc'&&Y[0].op==='R'&&Y[0].qp===1&&!X[1].fail&&segs(X[1])==='0x51F00+256, 0x30000+256'&&Y[1].qp===2&&!X[2].fail&&segs(X[2])==='0x31000+4096'&&Y[2].qp===2&&Y[2].op==='W','exp2');
+    want(MRS[0].acc.join()==='LW,RW'&&MRS[2].acc.length===3&&Y[0].len===64&&Y[1].va===0x72001F00&&Y[1].len===512&&Y[2].va===0x72003000&&Y[2].va===MRS[2].base+3*4096&&Y[2].va===mrEnd(MRS[2])-4096&&Y[2].len===4096&&R[2].fail==='acc'&&Q[2].op==='W'&&MRS[1].acc.join()==='RR','exp2 setup (MTT[3] page; default step 3 = write to read-only MR#2)'); }
+  // experiment 3
+  { const X=presetT[3].states.slice(0,-1).map(s=>s.res), Y=parseInput(PRESET_SRC[3]).reqs;
+    want(X[0].fail==='pd'&&Y[0].qp===2&&Y[0].key===MRS[0].key&&Y[0].va===Q[0].va&&Y[0].len===Q[0].len&&MRS[0].pd==='A'&&QPS[2]==='B','exp3 #1: QP2 (PD B) with MR#1 (PD A) rejected');
+    want(X[1].fail===null&&Y[1].qp===2&&segs(X[1])==='0x50800+6144, 0x30000+2048'&&X[2].fail==='pd'&&Y[2].qp===1&&MRS[2].pd==='B','exp3 #2, #3');
+    want(L(Y[0],'keyScoped')==='被拒：无效 key'&&L(Y[2],'keyScoped')==='被拒：无效 key','exp3 key-per-PD misconception');
+    want(Y[1].va%4096===0x800&&Y[1].len===8192&&MRS[2].mtt[0]+0x1000===MRS[2].mtt[1]&&MRS[2].mtt[2]+0x1000===MRS[2].mtt[3],'exp3: page offset 0x800, MTT pairs adjacent'); }
+  // experiment 4
+  { const X=presetT[4].states.slice(0,-1).map(s=>s.res), Y=parseInput(PRESET_SRC[4]).reqs, T=presetT[4].states;
+    want(segs(X[0])==='0x9A800+2048, 0x13000+4096, 0x77000+4096, 0x40000+2760'&&segs(X[1])==='0x40601800+13000','exp4 segments');
+    want(segments(MRS[0],MRS[0].base,13000,'mtt').length===4&&segments(MRS[3],MRS[3].base,13000,'mtt').length===1&&mttCount(MRS[3])===1,'exp4: 4 MTT entries / 4 segments vs 1 / 1');
+    want(0x70004-0x70001+1===4&&fl(0x74004AC7/(2*MB))===fl(0x74001800/(2*MB))&&MRS[3].base+13000-1===0x74004AC7,'exp4 formula');
+    want(L(Y[1],'split4k')==='通过，4 段：0x40601800+2048, 0x40602000+4096, 0x40603000+4096, 0x40604000+2760'&&T[1].choices.includes(L(Y[1],'split4k')),'exp4 4 KB-split misconception, offered'); }
+  want(MRS[3].base%(2*MB)===0x1800&&(MRS[3].mtt[0]+0x1800)%(2*MB)===0x1800&&MRS[3].mtt[0]+0x1800===0x40601800,'MR#4 congruence');
+  return fails;
+}
+if(typeof window==='undefined'){ const f=selfTest(); console.log(f.length?'FAIL\n'+f.join('\n'):'self-test ok'); if(f.length) process.exitCode=1; }
+</script>
+<script>
+const $=s=>document.querySelector(s);
+const TEXCOL={'#000001':'var(--blue)','#000002':'var(--yellow)','#000003':'var(--teal)','#000004':'var(--red)'};
+function renderTex(){
+  document.querySelectorAll('.tex').forEach(el=>{
+    const tex=el.dataset.src||el.textContent; el.dataset.src=tex;
+    if(window.katex){ try{ katex.render(tex,el,{output:'mathml',displayMode:el.classList.contains('display'),throwOnError:false,colorIsTextColor:true});
+      el.querySelectorAll('[mathcolor]').forEach(n=>{const c=TEXCOL[n.getAttribute('mathcolor').toLowerCase()]; if(c){n.removeAttribute('mathcolor'); n.style.color=c;}}); return; }catch(e){} }
+    el.textContent=tex;
+  });
+}
+$('#openAll').addEventListener('click',()=>document.querySelectorAll('details.more').forEach(d=>d.open=true));
+$('#closeAll').addEventListener('click',()=>document.querySelectorAll('details.more').forEach(d=>d.open=false));
+
+const PRESETS=[{name:'默认：四个请求',src:PRESET_SRC[0]},{name:'MR 的边界',src:PRESET_SRC[1]},{name:'三个权限位',src:PRESET_SRC[2]},{name:'换 QP',src:PRESET_SRC[3]},{name:'2 MB 大页',src:PRESET_SRC[4]}];
+let T,INP,k=0,flash=null;
+// first-attempt scoring: k -> {guess, ok} for a step answered by a guess, {revealed:true} for a step passed without one
+let answered=new Map();
+const scoreText=()=>{ const v=[...answered.values()].filter(x=>!x.revealed); return v.length?`预测 ${v.filter(x=>x.ok).length}/${v.length}`:''; };
+const presetBox=$('#presets'), choiceBox=$('#choices');
+PRESETS.forEach((p,j)=>{const b=document.createElement('button');b.className='chip';b.textContent=p.name;b.dataset.p=j;b.addEventListener('click',()=>load(p.src));presetBox.append(b,' ')});
+document.querySelectorAll('[data-load]').forEach(b=>b.addEventListener('click',()=>{load(PRESETS[+b.dataset.load].src);$('#lab').scrollIntoView({behavior:'smooth',block:'start'})}));
+$('#custom').addEventListener('submit',e=>{e.preventDefault();load($('#customInput').value)});
+
+function load(src){
+  let inp; try{ inp=parseInput(src); }catch(err){ const e=$('#err'); e.textContent=err.message; e.hidden=false; return; }
+  $('#err').hidden=true; $('#customInput').value=src; INP=inp; T=trace(inp); k=0; answered=new Map(); flash=null;
+  presetBox.querySelectorAll('.chip').forEach(b=>b.setAttribute('aria-pressed',String(PRESETS[+b.dataset.p].src===src)));
+  render();
+}
+const last=()=>T.states.length-1;
+const predicting=()=>$('#predict').checked&&k<last();
+const esc=t=>String(t).replace(/&/g,'&amp;').replace(/</g,'&lt;');
+const accStr=a=>a.join('|');
+
+function mrTable(hit){
+  let h='<tr><th>MR</th><th>key</th><th>PD</th><th>权限</th><th>base</th><th>length</th><th>末端</th><th>页</th><th>MTT</th></tr>';
+  for(const m of MRS){
+    h+=`<tr class="${hit===m?'hit':''}"><td>#${m.id}</td><td class="c-key">${khex(m.key)}</td><td>${m.pd}</td><td>${accStr(m.acc)}</td>`+
+       `<td class="c-va">${vhex(m.base)}</td><td>${m.len}</td><td class="c-va">${vhex(mrEnd(m))}</td><td>${m.P>=MB?(m.P/MB)+' MB':(m.P/KB)+' KB'}</td>`+
+       `<td class="c-pa">[${m.mtt.map(hex).join(', ')}]</td></tr>`;
+  }
+  return h;
+}
+function pipeRows(L){
+  const rows={key:['①','key',''],pd:['②','PD',''],acc:['③','权限',''],bnd:['④','边界',''],xl:['→','翻译','']};
+  const cls={};
+  if(!L){ for(const g in rows) cls[g]='na'; return {rows,cls}; }
+  const r=L.req, x=L.res, mr=x.mr, idx=Math.floor(r.key/256);
+  rows.key[2]=mr?`T[${hex(idx)}] = MR#${mr.id}，表中 ${khex(mr.key)} ${mr.key===r.key?'=':'≠'} ${khex(r.key)}`:`T[${hex(idx)}] 不存在`;
+  if(mr){
+    rows.pd[2]=`QP${r.qp} 在 PD ${QPS[r.qp]}，MR#${mr.id} 在 PD ${mr.pd}`;
+    rows.acc[2]=`${r.op==='W'?'WRITE 需要 RW':'READ 需要 RR'}；MR#${mr.id} 有 ${accStr(mr.acc)}`;
+    rows.bnd[2]=`[${vhex(r.va)}, ${vhex(r.va+r.len)}) ⊆ [${vhex(mr.base)}, ${vhex(mrEnd(mr))}) ?`;
+  }
+  const order=['key','pd','acc','bnd'];
+  const fi=x.fail?order.indexOf(x.fail):4;
+  order.forEach((g,i)=>cls[g]=i<fi?'ok':(i===fi?'no':'na'));
+  cls.xl=x.fail?'na':'ok';
+  if(!x.fail){ const raw=segments(mr,r.va,r.len,'mtt'); rows.xl[2]=`查 ${raw.length} 个 MTT 项 → ${x.segs.length} 段`; }
+  if(x.fail==='bnd'){ const lo=Math.max(0,mr.base-r.va), hi=Math.max(0,r.va+r.len-mrEnd(mr)); rows.bnd[2]+= lo?`  起点早了 ${lo} B`:''; rows.bnd[2]+= hi?`  末端多了 ${hi} B`:''; }
+  return {rows,cls};
+}
+function mapSVG(L){
+  if(!L) return '';
+  const r=L.req, x=L.res, mr=x.mr;
+  if(!mr) return `<p class="score">rkey ${khex(r.key)} 的下标在表里没有对应项，网卡无从翻译。</p>`;
+  const n=mr.mtt.length, W=380, gap=8, pw=(W-20-(n-1)*gap)/n, y0=30, h=40, y1=150;
+  const p0=Math.floor(mr.base/mr.P)*mr.P, X=(i,a)=>10+i*(pw+gap)+pw*a;
+  const px=(v)=>{ const i=Math.floor(v/mr.P)-Math.floor(mr.base/mr.P), off=(v-(Math.floor(v/mr.P))*mr.P)/mr.P; return [i,off]; };
+  let g='';
+  const rank=mr.mtt.map((a,i)=>[a,i]).sort((a,b)=>a[0]-b[0]).map(z=>z[1]);
+  const pos={}; rank.forEach((i,j)=>pos[i]=j);
+  const ok=!x.fail, raw=ok?segments(mr,r.va,r.len,'mtt'):[];
+  const touched=new Set(raw.map(s=>s.page));
+  for(let i=0;i<n;i++){
+    const ps=p0+i*mr.P, xa=X(i,0), xb=xa+pw, j=pos[i], qa=10+j*(pw+gap);
+    g+=`<path class="wire${touched.has(i)?' on':''}" d="M${xa+pw/2} ${y0+h} C ${xa+pw/2} ${y0+h+40}, ${qa+pw/2} ${y1-40}, ${qa+pw/2} ${y1}"/>`;
+    g+=`<rect class="vpg" x="${xa}" y="${y0}" width="${pw}" height="${h}" rx="4"/>`;
+    const ca=Math.max(mr.base,ps), cb=Math.min(mrEnd(mr),ps+mr.P);
+    g+=`<rect class="cov" x="${X(i,(ca-ps)/mr.P)}" y="${y0+4}" width="${Math.max(2,pw*(cb-ca)/mr.P)}" height="${h-8}" rx="2"/>`;
+    g+=`<text class="tva" x="${xa}" y="${y0-6}">${vhex(ps)}</text>`;
+    g+=`<rect class="ppg" x="${qa}" y="${y1}" width="${pw}" height="${h}" rx="4"/>`;
+    g+=`<text class="tpa" x="${qa}" y="${y1+h+13}">${hex(mr.mtt[i])}</text><text x="${qa+pw-2}" y="${y1+h+13}" text-anchor="end">MTT[${i}]</text>`;
+  }
+  // request range drawn on the virtual pages, clipped to the page extent; out-of-MR parts in red
+  const pend=p0+n*mr.P, a=Math.max(r.va,p0), b=Math.min(r.va+r.len,pend);
+  const piece=(u,v,cls)=>{ let s=u; while(s<v){ const [i,off]=px(s), e=Math.min(v,p0+(i+1)*mr.P); g+=`<rect class="${cls}" x="${X(i,off)}" y="${y0+12}" width="${Math.max(3,pw*(e-s)/mr.P)}" height="${h-24}" rx="2"/>`; s=e; } };
+  if(a<b){ const ia=Math.max(a,mr.base), ib=Math.min(b,mrEnd(mr));
+    if(ia<ib) piece(ia,ib,'rq'); if(a<Math.min(b,mr.base)) piece(a,Math.min(b,mr.base),'oob'); if(Math.max(a,mrEnd(mr))<b) piece(Math.max(a,mrEnd(mr)),b,'oob'); }
+  if(r.va+r.len>pend||r.va<p0) g+=`<text class="tno" x="${W-10}" y="${y0+h+14}" text-anchor="end">请求还有一部分落在这些页之外</text>`;
+  for(const s of raw){ const j=pos[s.page], qa=10+j*(pw+gap), off=(s.phys-mr.mtt[s.page])/mr.P;
+    g+=`<rect class="seg" x="${qa+pw*off}" y="${y1+6}" width="${Math.max(3,pw*s.len/mr.P)}" height="${h-12}" rx="2"/>`; }
+  g+=`<text x="${W/2}" y="${(y0+h+y1)/2+4}" text-anchor="middle">${ok?'i = ⌊v/P⌋ − ⌊base/P⌋':'未通过检查，不查 MTT'}</text>`;
+  return `<svg viewBox="0 0 ${W} ${y1+h+20}" role="img" aria-label="MR#${mr.id} 的虚拟页到物理页映射">${g}</svg>`;
+}
+function render(){
+  const s=T.states[k], prev=k>0?T.states[k-1]:null, fb=!!flash, pred=predicting()&&!fb;
+  $('#lab').classList.toggle('predicting',pred);
+  const doneIdx=s.done?INP.reqs.length:k;
+  $('#ops').innerHTML=INP.reqs.map((r,j)=>{ const st=T.states[j]; const res=j<doneIdx?st.res:null;
+    return `<span class="op${j<doneIdx?' past':''}${j===k&&!s.done?' cur':''}${res&&res.fail?' failed':''}${res&&!res.fail?' okd':''}">${j+1}. QP${r.qp} ${r.op} ${vhex(r.va)} ${r.len} ${khex(r.key)}</span>`; }).join('');
+  const L=s.last;
+  $('#pipeTitle').textContent=L?`第 ${L.j+1} 步的检查：${reqText(L.req)}`:'检查流水线（还没有处理请求）';
+  const {rows,cls}=pipeRows(L);
+  $('#pipe').innerHTML=Object.keys(rows).map(g=>`<li class="${cls[g]}"><span class="ic">${cls[g]==='ok'?'✓':cls[g]==='no'?'✗':rows[g][0]}</span><span class="nm">${rows[g][1]}</span><span class="ex">${esc(rows[g][2])}</span></li>`).join('');
+  $('#verdict').innerHTML=!L?'':(L.res.fail?`<span class="c-no">${GATE_NAME[L.res.fail]}：响应端回 NAK（Remote Access Error），请求端那条 WR 以 IBV_WC_REM_ACCESS_ERR 完成，一个字节也没有访问</span>`:`<span class="c-pa">通过：网卡发出 ${L.res.segs.length} 段 DMA</span>`);
+  $('#map').innerHTML=mapSVG(L);
+  $('#segs').innerHTML=L&&!L.res.fail?L.res.segs.map((g,i)=>`<span>段 ${i+1} · <span class="c-va">${vhex(g.va)}</span> → <span class="c-pa">${hex(g.phys)}</span> · ${g.len} B</span>`).join(''):'';
+  $('#mrt').innerHTML=mrTable(L?L.res.mr:null);
+  const src=pred?s:(prev||null);
+  choiceBox.innerHTML='';
+  if(src) src.choices.forEach(c=>{ const b=document.createElement('button'); b.type='button'; b.className='choice'; b.textContent=c; b.tabIndex=pred?0:-1;
+    if(flash){ if(c===flash.guess) b.classList.add(flash.ok?'good':'bad'); if(!flash.ok&&c===flash.ans) b.classList.add('good'); }
+    else if(!pred&&c===src.rule) b.classList.add('fired');
+    b.addEventListener('click',()=>guess(c)); choiceBox.append(b); });
+  $('#choicesTitle').textContent=pred?'网卡对这个请求的处理结果是？':(prev?'刚才这个请求的结果':'下一步');
+  $('#nextop').textContent=pred?`第 ${k+1} 步：${s.desc}`:(prev?`第 ${k} 步：${prev.desc}`:'');
+  $('#nextop').hidden=!src;
+  $('#bBack').disabled=k===0; $('#bEnd').disabled=k>=last();
+  $('#bNext').disabled=k>=last()&&!fb; $('#bNext').textContent=fb?'继续 →':(pred?'跳过，直接看答案 →':'下一步 →');
+  const st=$('#status'), where=`第 ${k}/${last()} 步`;
+  if(flash) st.innerHTML=(flash.ok?`<span class="good">✓ 正确</span>`:`<span class="bad">✗ 不对</span>，带 ✓ 的是正确结果`)+(flash.again?(flash.revealed?' · 答案已显示过，不计分':' · 只计第一次作答'):'')+` · ${where}`;
+  else if(pred&&answered.has(k)) st.textContent=(answered.get(k).revealed?'答案已显示过，这一步不计分':'这一步已作答，只计第一次')+` · ${where}`;
+  else if(s.done){ const okN=INP.reqs.filter((r,j)=>!T.states[j].res.fail).length; st.textContent=`结束 · ${okN} 个通过，${INP.reqs.length-okN} 个被拒`; }
+  else st.textContent=where;
+  $('#score').textContent=scoreText();
+}
+function guess(c){ if(flash||!predicting()) return; const ans=T.states[k].rule, prev=answered.get(k);
+  if(!prev){ const rec={guess:c,ok:c===ans}; answered.set(k,rec); flash={guess:c,ans,ok:rec.ok}; }
+  else if(prev.revealed) flash={guess:c,ans,ok:c===ans,again:true,revealed:true};   // feedback only, never scored
+  else flash={guess:prev.guess,ans,ok:prev.ok,again:true};                           // the first attempt stands
+  k++; render(); }
+const reveal=(a,b)=>{ for(let j=a;j<b;j++) if(!answered.has(j)) answered.set(j,{revealed:true}); };
+function step(d){ if(flash&&d>0){ flash=null; render(); return; } flash=null;
+  if(d>0&&k<last()) reveal(k,k+1);   // stepping past a step without guessing shows its answer: it can no longer be scored
+  k=Math.max(0,Math.min(last(),k+d)); render(); }
+$('#bNext').addEventListener('click',()=>step(1));
+$('#bBack').addEventListener('click',()=>step(-1));
+$('#bReset').addEventListener('click',()=>{k=0;flash=null;answered=new Map();render()});
+$('#bEnd').addEventListener('click',()=>{flash=null;reveal(k,last());k=last();render()});
+$('#predict').addEventListener('change',()=>{flash=null;render()});
+document.addEventListener('keydown',e=>{ if(e.target.closest('input,textarea'))return; if(e.key==='ArrowRight')step(1); if(e.key==='ArrowLeft')step(-1); });
+renderTex();
+load(PRESETS[0].src);
+</script>

@@ -1,0 +1,957 @@
+<meta charset="utf-8">
+<title>DCQCN 速率控制</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Noto+Sans+SC:wght@400;500;700&family=Noto+Serif+SC:wght@600;900&display=swap">
+<style>
+/* Layout: one reading column (≤720px) interleaved with wide "stage" widgets (≤1080px); sticky top bar */
+/* Semantic colors: see the dcqcn block below (blue = R_C, yellow = R_T, teal = increase events, red = α);
+   green = correct, brown = wrong (red is taken by α) */
+:root{
+  --bg:#f3f5f6; --panel:#ffffff; --stage:#e9eef1; --ink:#1a1e23; --muted:#5a6570; --line:#d3dae0;
+  --blue:#1b7aa0; --yellow:#a07400; --teal:#0d7c66; --red:#c0392b; --green:#3b8226; --brown:#985a1c;
+  --f-body:"Noto Sans SC", -apple-system, "PingFang SC", system-ui, sans-serif;
+  --f-head:"Noto Serif SC", "Songti SC", serif;
+  --f-mono:"JetBrains Mono", ui-monospace, Menlo, monospace;
+}
+@media (prefers-color-scheme: dark){ :root:not([data-theme="light"]){
+  --bg:#101317; --panel:#171b21; --stage:#0b0e11; --ink:#e7e5e0; --muted:#97a1ab; --line:#29303a;
+  --blue:#58c4dd; --yellow:#f0d25a; --teal:#5cd0b3; --red:#fc6255; --green:#83c167; --brown:#d1955b; color-scheme:dark } }
+:root[data-theme="dark"]{
+  --bg:#101317; --panel:#171b21; --stage:#0b0e11; --ink:#e7e5e0; --muted:#97a1ab; --line:#29303a;
+  --blue:#58c4dd; --yellow:#f0d25a; --teal:#5cd0b3; --red:#fc6255; --green:#83c167; --brown:#d1955b; color-scheme:dark }
+
+body{background:var(--bg);color:var(--ink);font-family:var(--f-body);font-size:16px;line-height:1.75;
+  padding-left:max(16px, env(safe-area-inset-left, 0px));padding-right:max(16px, env(safe-area-inset-right, 0px))}
+body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top, 0px);z-index:10;background:var(--bg)}
+.top{position:sticky;top:env(safe-area-inset-top, 0px);z-index:5;background:var(--bg);border-bottom:1px solid var(--line);
+  display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;justify-content:space-between;padding-block:10px;max-width:1080px;margin:0 auto}
+.crumb{font-size:13px;color:var(--muted);letter-spacing:.04em}
+.crumb b{color:var(--ink);font-weight:500}
+main{max-width:1080px;margin:0 auto;padding-block:8px 80px}
+.col{max-width:720px;margin:0 auto}
+.kicker{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--blue);margin:40px 0 4px}
+h1{font-family:var(--f-head);font-weight:900;font-size:clamp(30px,5vw,44px);line-height:1.2;margin:0 0 12px;text-wrap:balance}
+h2{font-family:var(--f-head);font-weight:600;font-size:22px;margin:48px 0 8px;text-wrap:balance}
+h3{font-size:12px;font-weight:500;letter-spacing:.1em;color:var(--muted);margin:0 0 8px}
+p{margin:10px 0}
+.lede{font-size:18px;color:var(--muted)}
+code,.mono{font-family:var(--f-mono);font-size:.9em}
+.tex.display{display:block;overflow-x:auto;padding:6px 0;margin:6px 0;font-size:1.12em}
+math{font-family:"STIX Two Math","Cambria Math","Latin Modern Math",math}
+.k-blue{color:var(--blue)} .k-yellow{color:var(--yellow)} .k-teal{color:var(--teal)} .k-red{color:var(--red)}
+.takeaway{border-top:2px solid var(--ink);border-bottom:1px solid var(--line);padding:10px 0;margin:24px 0;font-weight:500}
+pre.code{font-family:var(--f-mono);font-size:13px;line-height:1.6;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 12px;overflow-x:auto}
+ul.plain{padding-left:1.2em;margin:8px 0} ul.plain li{margin:4px 0}
+.loadrow{margin:12px 0 4px}
+
+/* content tree: expandable nodes sit right under the paragraph they deepen; nesting draws the tree */
+details.more{margin:10px 0;border-left:1px solid var(--line);padding-left:14px}
+details.more>summary{cursor:pointer;list-style:none;color:var(--blue);font-weight:500;font-size:15px;padding:2px 0;display:flex;gap:8px;align-items:baseline}
+details.more>summary::-webkit-details-marker{display:none}
+details.more>summary::before{content:"+";font-family:var(--f-mono);color:var(--muted);width:1ch;flex:none}
+details.more[open]>summary::before{content:"−"}
+details.more>summary:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+details.more>.body{padding:2px 0 6px}
+details.more>.body>p:first-child{margin-top:4px}
+details.more details.more>summary{font-size:14.5px}
+.treebtns{display:flex;gap:6px}
+
+/* stage widget (stepper) */
+.stage{background:var(--stage);border:1px solid var(--line);border-radius:14px;padding:18px;margin:24px 0;position:relative}
+.stage-head{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:14px}
+.chip{font:inherit;font-size:13px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:4px 10px;cursor:pointer}
+.chip[aria-pressed="true"]{border-color:var(--blue);color:var(--blue)}
+.chip:focus-visible,.btn:focus-visible,.choice:focus-visible,input:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+#custom{display:flex;gap:6px;flex:1 1 260px;min-width:0}
+#custom input{flex:1;min-width:0;font-family:var(--f-mono);font-size:13px;padding:4px 8px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--ink)}
+.err{color:var(--red);font-size:13px;margin:0 0 10px}
+.pane{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px;min-width:0}
+.lab{display:grid;grid-template-columns:minmax(0,1fr) 260px;gap:14px;align-items:start}
+@media (max-width:760px){.lab{grid-template-columns:minmax(0,1fr)}}
+.choices{display:grid;gap:6px}
+.choice{font:inherit;text-align:left;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:6px 10px;cursor:default}
+.predicting .choice{cursor:pointer}
+.predicting .choice:hover{border-color:var(--yellow)}
+.choice.fired{border-color:var(--ink);box-shadow:0 0 0 1px var(--ink)}
+.choice.good{border-color:var(--green);box-shadow:0 0 0 2px var(--green)}
+.choice.bad{border-color:var(--brown);box-shadow:0 0 0 2px var(--brown)}
+.controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:16px}
+.btn{font:inherit;font-size:14px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:5px 12px;cursor:pointer}
+.btn.primary{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.btn:disabled{opacity:.4;cursor:default}
+.toggle{display:flex;gap:6px;align-items:center;font-size:14px;margin-left:4px}
+.status{flex:1 1 220px;font-size:14px;color:var(--muted);min-width:0}
+.status .good{color:var(--green)} .status .bad{color:var(--brown)}
+.score{font-family:var(--f-mono);font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
+.prereq{font-size:13px;color:var(--muted);margin:-2px 0 0}
+.prereq:empty{display:none}
+.prereq a,.dag a{color:var(--blue)}
+.dag{margin-top:56px;border-top:1px solid var(--line);padding-top:14px;display:grid;gap:6px;font-size:13px;color:var(--muted)}
+.dag .row{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline}
+.dag .lbl{min-width:3.5em}
+.dag .none{opacity:.7}
+@media (prefers-reduced-motion: reduce){*{animation:none!important;transition:none!important}}
+/* ---- dcqcn: rate chart, event strip, RP state ----
+   lesson colors (formulas, chart, prose all agree):
+   blue  #000001 = R_C current rate      yellow #000002 = R_T target rate
+   teal  #000003 = rate-increase events (timer T, byte counter BC)
+   red   #000004 = α (congestion memory)
+   ink = CNP (dashed) and current focus (cursor, highlighted event) */
+.ops{display:flex;flex-wrap:wrap;gap:4px;margin:0 0 12px;max-height:118px;overflow-y:auto}
+.op{font-family:var(--f-mono);font-size:11.5px;line-height:1.4;padding:2px 6px;border:1px solid var(--line);border-radius:6px;background:var(--panel);color:var(--muted);white-space:nowrap}
+.op.cnp{color:var(--ink);font-weight:600;border-style:dashed;border-color:var(--ink)}
+.op.fut{opacity:.4}
+.op.inc{color:var(--teal)}
+.op.past{opacity:.45}
+.op.cur{border-color:var(--ink);box-shadow:0 0 0 2px var(--ink);opacity:1}
+.syntax{font-size:12px;color:var(--muted);margin:-4px 0 10px;font-family:var(--f-mono);overflow-wrap:anywhere}
+.predicting .choice:hover{border-color:var(--ink)}
+.choice{font-size:13.5px;line-height:1.5;font-family:var(--f-mono)}
+.nextop{font-family:var(--f-mono);font-size:13px;margin:0 0 10px;padding:6px 8px;border:1px dashed var(--muted);border-radius:8px;overflow-wrap:anywhere}
+.chart svg{width:100%;display:block;height:auto}
+.chart text{font-family:var(--f-mono);font-size:10px;fill:var(--muted)}
+.chart .axis{stroke:var(--line);stroke-width:1}
+.chart .grid{stroke:var(--line);stroke-width:.6;stroke-dasharray:2 3}
+.chart .rc{fill:none;stroke:var(--blue);stroke-width:2.2}
+.chart .rt{fill:none;stroke:var(--yellow);stroke-width:1.8;stroke-dasharray:5 3}
+.chart .al{fill:none;stroke:var(--red);stroke-width:1.6}
+.chart .cnp{stroke:var(--ink);stroke-width:1.2;stroke-dasharray:2 2;opacity:.7}
+.chart .ev{fill:var(--teal)}
+.chart .now{stroke:var(--ink);stroke-width:1;stroke-dasharray:3 3}
+.chart .dot-rc{fill:var(--blue)} .chart .dot-rt{fill:var(--yellow)} .chart .dot-a{fill:var(--red)}
+.chart .lbl-rc{fill:var(--blue);font-weight:600} .chart .lbl-rt{fill:var(--yellow);font-weight:600} .chart .lbl-a{fill:var(--red);font-weight:600}
+.legend{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:12px;color:var(--muted);margin-top:6px}
+.legend i{display:inline-block;width:16px;height:0;margin-right:5px;vertical-align:3px;border-top:2.5px solid}
+.lg-rc{border-color:var(--blue)!important} .lg-rt{border-color:var(--yellow)!important;border-top-style:dashed!important}
+.lg-a{border-color:var(--red)!important} .lg-ev{border-color:var(--teal)!important;width:6px!important;border-top-width:6px!important;border-radius:3px}
+.sub{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.5fr);gap:14px;margin-top:14px}
+@media (max-width:760px){.sub{grid-template-columns:minmax(0,1fr)}}
+.regs{display:grid;grid-template-columns:auto minmax(0,1fr);gap:2px 12px;font-family:var(--f-mono);font-size:13px;font-variant-numeric:tabular-nums}
+.regs .k{color:var(--muted)}
+.regs .v.chg{font-weight:600;text-decoration:underline;text-underline-offset:3px}
+.calc{list-style:none;margin:0;padding:0;font-family:var(--f-mono);font-size:12.5px;line-height:1.65}
+.calc li{padding:2px 0;border-bottom:1px dotted var(--line);overflow-wrap:anywhere}
+.calc .ph{color:var(--muted)}
+.c-rc{color:var(--blue)} .c-rt{color:var(--yellow)} .c-a{color:var(--red)} .c-ev{color:var(--teal)}
+table.cmp{border-collapse:collapse;font-size:14px;margin:8px 0;min-width:440px}
+table.cmp th,table.cmp td{border-bottom:1px solid var(--line);padding:4px 10px;text-align:left}
+table.cmp td.n{font-family:var(--f-mono);font-variant-numeric:tabular-nums;text-align:right}
+.tscroll{overflow-x:auto}
+</style>
+
+<div class="top">
+  <div class="crumb">高性能网络与互联课程 · <b>DCQCN 速率控制</b></div>
+  <div class="treebtns"><button class="chip" id="openAll">全部展开</button><button class="chip" id="closeAll">全部收起</button></div>
+</div>
+
+<main>
+<div class="col">
+  <p class="kicker">RoCEv2 拥塞控制</p>
+  <h1>交换机只打一个标记，发送端自己算出该慢多少</h1>
+  <p class="lede">DCQCN 让拥塞的交换机给经过的包打上 ECN（Explicit Congestion Notification，显式拥塞通知）标记，接收网卡把标记折算成 CNP（Congestion Notification Packet，拥塞通知包）送回发送端，发送网卡收到 CNP 就按一个会记忆的系数 <span class="c-a">α</span> 降速，然后靠定时器一步步把速率找回来。整个机制的核心是发送端那几个寄存器怎样随事件变化。</p>
+  <p class="prereq"><!--PREREQ-->前置：<a href="https://claude.ai/artifact/WckXBcANvrDc3AMQNYDSZj">RoCEv2 与 PFC：在以太网上造一张无损网络</a><!--/PREREQ--></p>
+
+  <h2>问题：PFC 停得住，却不知道该停谁</h2>
+  <p>两台机器 A、B 各自对同一台接收端 R 发大块 RDMA WRITE，三条链路都是 100 Gb/s：</p>
+<pre class="code">// A 和 B 上各跑一份，目标都是 R 上的同一块注册内存
+for (int i = 0; i &lt; 1024; i++)
+    post_rdma_write(qp_to_R, local_buf + i * 1MB, remote_addr + i * 1MB, 1MB);
+// 交换机到 R 的出口只有 100 Gb/s，入口来了 200 Gb/s</pre>
+  <p>交换机出口队列每微秒净增 <span class="tex">(200-100)\ \text{Gb/s} \times 1\ \mu s = 12.5\ \text{KB}</span>。在“RoCEv2 与 PFC：在以太网上造一张无损网络”里，PFC（Priority-based Flow Control，基于优先级的流控）在入口队列越过 XOFF 阈值（触发 PAUSE 的入口队列水位）时向上游发 PAUSE 帧（让上游暂停发送的控制帧），于是不丢包；但 PAUSE 停的是整个端口上的一个优先级，和 A 共用这条上游链路、去往空闲机器的流也一起被停住。PFC 只能保证不丢包，速率怎么分它管不了。</p>
+  <p>真正需要的是<b>每条流</b>自己把速率降到公平份额，这里 A、B 各 50 Gb/s，让队列根本涨不到 XOFF。多台发送端同时涌向同一个接收端的这种流量形状叫 <b>incast</b>。这要求三件事：交换机能告诉发送端“你经过的队列在涨”；这个信号要能穿过 IP 路由回到发送端；发送端知道该降多少、何时回升。</p>
+  <details class="more"><summary>为什么不像 TCP 那样靠丢包来感知拥塞</summary><div class="body">
+    <p>RoCEv2 的 RC 传输用 go-back-N 恢复丢包（见“可靠连接：PSN 与 Go-back-N 重传”）：丢一个包，后面已经发出的包全部作废重发。DCQCN 论文在 ConnectX-3 Pro 上测得，丢包率超过 0.1% 之后吞吐迅速下降。所以拥塞信号必须在丢包之前到达，ECN 标记正好满足：包照常送达，只是 IP 头里多了一个“这里拥塞了”的标记。</p>
+  </div></details>
+
+  <h2>出处：DCTCP 的标记，加上 QCN 的速率控制</h2>
+  <p>DCQCN 由 Microsoft 与 Mellanox 的 Zhu、Eran、Firestone、Guo、Padhye、Zhang 等人提出，发表于 SIGCOMM 2015 的 “Congestion Control for Large-Scale RDMA Deployments”，最早实现在 Mellanox ConnectX-3 Pro 网卡上。它是两套已有机制的拼接：</p>
+  <ul class="plain">
+    <li><b>DCTCP</b>（Data Center TCP，Alizadeh 等，SIGCOMM 2010）：交换机按队列长度给包打 ECN 标记，发送端用一个滑动平均 <span class="c-a">α</span> 估计“被标记的比例”，按 <span class="c-a">α</span> 决定降多少。</li>
+    <li><b>QCN</b>（Quantized Congestion Notification，IEEE 802.1Qau，2010）：以太网二层的拥塞通知，发送端是一个基于速率（不是窗口）的状态机，有 fast recovery、additive increase、hyper increase 三段回升，由定时器和字节计数器驱动。</li>
+  </ul>
+  <p>QCN 用 MAC 地址区分流、把反馈直接发给源 MAC，包一旦经过 IP 路由，原始以太网头就没了，反馈送不回去。DCQCN 的做法是：交换机侧只用所有交换机都有的 RED（Random Early Detection，随机早期检测：按队列长度随机地丢包或标记）的 ECN 标记功能（不改芯片），把“回送反馈”这件事交给接收网卡，用一个可路由的 RoCEv2 包（CNP）送回发送端；发送端沿用 QCN 的速率状态机，降速幅度换成 DCTCP 的 <span class="c-a">α</span>。</p>
+
+  <h2>定义：三个角色</h2>
+  <p>论文沿用 QCN 的叫法，把参与者分成三个点：交换机是 CP（Congestion Point，拥塞点），接收网卡是 NP（Notification Point，通知点），发送网卡是 RP（Reaction Point，反应点）。</p>
+  <div class="tscroll"><table class="cmp">
+    <tr><th>角色</th><th>在哪里</th><th>做什么</th></tr>
+    <tr><td><b>CP</b></td><td>交换机出口队列</td><td>按队列长度以一定概率给包打 ECN 标记</td></tr>
+    <tr><td><b>NP</b></td><td>接收网卡</td><td>看到带标记的包，给对应的流回一个 CNP，每条流至多每 <span class="tex">N</span> 微秒一个</td></tr>
+    <tr><td><b>RP</b></td><td>发送网卡</td><td>收到 CNP 降速，没有 CNP 时自己回升</td></tr>
+  </table></div>
+
+  <p><b>CP</b>。包到达出口队列时，若队列长度为 <span class="tex">q</span>：低于 <span class="tex">K_{\min}</span> 不标记，高于 <span class="tex">K_{\max}</span> 全部标记，中间按线性升到 <span class="tex">P_{\max}</span> 的概率标记（RED 的标记曲线）：</p>
+  <div class="tex display">p(q)=\begin{cases}0, &amp; q\le K_{\min}\\[2pt] \dfrac{q-K_{\min}}{K_{\max}-K_{\min}}\,P_{\max}, &amp; K_{\min}&lt;q\le K_{\max}\\[6pt] 1, &amp; q&gt;K_{\max}\end{cases}</div>
+  <p>论文部署用 <span class="tex">K_{\min}=5\ \text{KB},\ K_{\max}=200\ \text{KB},\ P_{\max}=1\%</span>。例如 <span class="tex">q=100\ \text{KB}</span> 时 <span class="tex">p=\tfrac{95}{195}\times 1\% \approx 0.487\%</span>。概率很小，但一条 100 Gb/s 的流每微秒有好几个包经过，只要其中一个被标记，NP 就会回 CNP。被标记的包照常转发：ECN 是 IP 头里的两位，交换机把它从“支持 ECN”改成 CE（Congestion Experienced，经历过拥塞）。</p>
+  <details class="more"><summary>ECN 标记在包里是什么</summary><div class="body">
+    <p>ECN（Explicit Congestion Notification，RFC 3168）占 IPv4 TOS 字节（IPv6 是 Traffic Class）的最低两位：<code>00</code> 表示发送端不支持 ECN（Not-ECT），<code>01</code>、<code>10</code> 表示支持（ECT(1)、ECT(0)），<code>11</code> 是 CE（Congestion Experienced）。交换机“打标记”就是把 ECT 改成 CE，包本身照常转发。标记只能打在 ECT 包上，不支持 ECN 的包在同样条件下通常只能被丢弃，所以 RoCEv2 发送端要把 ECN 位设成 ECT。</p>
+  </div></details>
+  <details class="more"><summary>为什么 ECN 阈值要比 PFC 阈值先到</summary><div class="body">
+    <p>论文特意指出：ECN 标记看的是<b>出口</b>队列，PFC 的 PAUSE 看的是<b>入口</b>队列。如果某个入口队列先越过 XOFF，PFC 先动手，DCQCN 还没来得及降速，拥塞扩散就发生了。所以论文在第 4 节推导缓冲设置：要保证任何入口队列到达 PFC 阈值之前，相关出口队列已经开始打 ECN 标记。两者的关系是：DCQCN 负责平时把队列压住，PFC 留作最后一道防线；DCQCN 的流以线速起步，没有 PFC 时突发仍会丢包，所以论文明确说 DCQCN 并不能取代 PFC。</p>
+  </div></details>
+
+  <p><b>NP</b>。对每条流，如果收到一个带 CE 标记的包，而过去 <span class="tex">N</span> 微秒内没给这条流发过 CNP，就立即发一个；之后每 <span class="tex">N</span> 微秒至多一个，前提是这段时间里又来了带标记的包。论文取 <span class="tex">N = 50\ \mu s</span>。所以发送端看到的 CNP 序列是“这条流在最近 50 µs 里有没有被标记过”的采样，不携带标记了多少。CNP 本身也是一个 RoCEv2 包，所以能像数据包一样经过 IP 路由回到发送端。</p>
+  <details class="more"><summary>CNP 长什么样</summary><div class="body">
+    <p>CNP（Congestion Notification Packet）本身就是一个 RoCEv2 包：UDP 目的端口照样是 4791，BTH 里的操作码是 <code>0x81</code>（Linux 内核头文件 <code>include/rdma/ib_hdrs.h</code> 中的 <code>IB_BTH_OPCODE_CNP</code>），目的 QP 号指向发送端的那个 QP，于是发送网卡能把它对应到具体的一条流。格式由 IBTA 的 RoCEv2 附录（Annex A17）定义。</p>
+    <p>论文说 ConnectX-3 Pro 的 NP 每 1–5 µs 能生成一个 CNP，40 Gb/s 下每 50 µs 要处理约 166 个 1500 字节的满长包，因此只够为 10–20 条拥塞流按时生成 CNP，下一代 ConnectX-4 可以服务 200 条以上。NVIDIA 当前网卡另有一个按端口配置的参数 <code>min_time_between_cnps</code>（端口发出 CNP 的最小间隔，默认 4 µs），它与论文中每条流的 <span class="tex">N</span> 不是同一个量。</p>
+  </div></details>
+
+  <p><b>RP</b>。发送网卡为每条被限速的流维护：当前速率 <span class="tex">\color{#000001}{R_C}</span>、目标速率 <span class="tex">\color{#000002}{R_T}</span>、降速系数 <span class="tex">\color{#000004}{\alpha}</span>（初值 1），以及两个增速计数 <span class="tex">\color{#000003}{T}</span>（定时器到期次数）和 <span class="tex">\color{#000003}{BC}</span>（字节计数器满的次数）。论文里没有慢启动（TCP 那样从很小的速率逐步加速的起步阶段）：流一开始就以线速（链路的最大速率，记作 <span class="tex">C</span>）发送，第一次收到 CNP 后才开始受控。所以第一个 CNP 回来之前的突发仍可能让入口队列越过 XOFF，PFC 仍要保留作最后一道防线：DCQCN 让 PFC 很少触发，但不取代它。实验台和后面的推导都只看 RP。</p>
+
+  <h2>机制：一次降速，三段回升</h2>
+  <p><b>收到 CNP</b>：先记住现在的速率作为将来要回去的目标，再按 <span class="c-a">α</span> 降速，最后把 <span class="c-a">α</span> 往 1 推一步：</p>
+  <div class="tex display">\color{#000002}{R_T} \leftarrow \color{#000001}{R_C},\qquad \color{#000001}{R_C} \leftarrow \color{#000001}{R_C}\left(1-\frac{\color{#000004}{\alpha}}{2}\right),\qquad \color{#000004}{\alpha} \leftarrow (1-g)\,\color{#000004}{\alpha} + g</div>
+  <p>其中 <span class="tex">g</span>（<span class="tex">0&lt;g\le 1</span>）是一个固定的增益，决定 <span class="c-a">α</span> 每次向 1 靠近多少。三条赋值有先后：降速用的是<b>更新前</b>的 <span class="c-a">α</span>（论文图 7 的伪代码里先降速、再更新 <span class="c-a">α</span>）。<span class="c-a">α</span> = 1 时速率减半，<span class="c-a">α</span> 越小降得越轻，最多减半。同时 <span class="tex">\color{#000003}{T}</span>、<span class="tex">\color{#000003}{BC}</span> 和所有定时器清零重新开始。</p>
+  <p><b><span class="c-a">α</span> 定时器</b>：每隔 <span class="tex">K</span> 微秒没有 CNP，<span class="c-a">α</span> 衰减一次：</p>
+  <div class="tex display">\color{#000004}{\alpha} \leftarrow (1-g)\,\color{#000004}{\alpha}</div>
+  <p>两条 <span class="c-a">α</span> 规则合起来，<span class="c-a">α</span> 是“最近每个周期里有没有 CNP”的指数滑动平均，<span class="tex">g</span> 是它的遗忘速度。连续 <span class="tex">n</span> 个周期没有 CNP，<span class="c-a">α</span> 按下式衰减；<span class="c-a">α</span> 减半所需的周期数叫它的半衰期，记作 <span class="tex">n_{1/2}</span>：</p>
+  <div class="tex display">\color{#000004}{\alpha_n} = (1-g)^n\,\color{#000004}{\alpha_0} \approx e^{-gn}\,\color{#000004}{\alpha_0},\qquad n_{1/2} = \frac{\ln 2}{-\ln(1-g)} \approx \frac{0.69}{g}</div>
+  <p>论文取 <span class="tex">g = 1/256</span>、<span class="tex">K = 55\ \mu s</span>：<span class="c-a">α</span> 要过 177 个周期（约 9.7 ms）才减半。若取 DCTCP 规范推荐的 <span class="tex">g=1/16</span>，只要 10.7 个周期（约 0.59 ms）。<span class="tex">K</span> 必须大于 NP 的 CNP 间隔 50 µs，否则持续拥塞时两个 CNP 之间也会被误判成“没有拥塞”。</p>
+
+  <p><b>增速事件</b>：没有 CNP 时，两个来源会触发一次增速。增速定时器每 <span class="tex">\tau</span> 微秒到期一次（论文取 <span class="tex">\tau = 55\ \mu s</span>），每次让计数 <span class="tex">\color{#000003}{T}</span> 加 1；字节计数器每发出 <span class="tex">B</span> 字节满一次（论文取 10 MB），让 <span class="tex">\color{#000003}{BC}</span> 加 1。每次事件按两个计数相对 <span class="tex">F</span>（论文取 5）的位置选择阶段。下表的 <span class="tex">R_{AI}</span>、<span class="tex">R_{HAI}</span> 分别是 additive increase、hyper increase 每次给目标速率加的量：</p>
+  <div class="tscroll"><table class="cmp">
+    <tr><th>条件（计数已加 1）</th><th>阶段</th><th>更新</th></tr>
+    <tr><td><span class="tex">\max(\color{#000003}{T},\color{#000003}{BC}) \le F</span></td><td>fast recovery</td><td><span class="tex">\color{#000001}{R_C} \leftarrow (\color{#000002}{R_T}+\color{#000001}{R_C})/2</span></td></tr>
+    <tr><td><span class="tex">\min(\color{#000003}{T},\color{#000003}{BC}) &gt; F</span></td><td>hyper increase</td><td><span class="tex">\color{#000002}{R_T} \leftarrow \color{#000002}{R_T}+R_{HAI},\ \ \color{#000001}{R_C} \leftarrow (\color{#000002}{R_T}+\color{#000001}{R_C})/2</span>（模型）</td></tr>
+    <tr><td>其余情况</td><td>additive increase</td><td><span class="tex">\color{#000002}{R_T} \leftarrow \color{#000002}{R_T}+R_{AI},\ \ \color{#000001}{R_C} \leftarrow (\color{#000002}{R_T}+\color{#000001}{R_C})/2</span></td></tr>
+  </table></div>
+  <p>论文取 <span class="tex">R_{AI} = 40\ \text{Mb/s}</span>。hyper increase 每次的增量 <span class="tex">R_{HAI}</span> 论文没有给出具体值（沿用 QCN），实验台取示例值 400 Mb/s，这一行是模型。<span class="tex">\color{#000002}{R_T}</span> 不超过线速 <span class="tex">C</span>，实验台据此封顶。</p>
+  <p>fast recovery 不碰 <span class="tex">\color{#000002}{R_T}</span>，每次把与目标的距离减半。设降速刚完成时距离为 <span class="tex">d_0 = \color{#000002}{R_T}-\color{#000001}{R_C} = \color{#000002}{R_T}\,\color{#000004}{\alpha}/2</span>，则</p>
+  <div class="tex display">d_n = \frac{d_0}{2^n} \;\Rightarrow\; d_F = \frac{\color{#000002}{R_T}\,\color{#000004}{\alpha}}{2^{F+1}} = \frac{\color{#000002}{R_T}\,\color{#000004}{\alpha}}{64}\quad (F=5)</div>
+  <p>也就是说，5 次 fast recovery 之后，剩下的差距只有那次降速幅度的 1/32，至多 <span class="tex">\color{#000002}{R_T}/64</span>。之后的 additive increase 才开始试探比 CNP 前更高的速率：每次把目标抬高 <span class="tex">R_{AI}</span>，<span class="tex">\color{#000001}{R_C}</span> 继续向它对半逼近。</p>
+  <details class="more"><summary>为什么只用定时器永远进不了 hyper increase</summary><div class="body">
+    <p>hyper increase 要求 <span class="tex">\min(\color{#000003}{T},\color{#000003}{BC}) &gt; F</span>，两个计数都要越过 <span class="tex">F</span>。字节计数器不满的时候 <span class="tex">\color{#000003}{BC}=0</span>，无论定时器到期多少次都只停在 additive increase。论文的部署参数 <span class="tex">B=10\ \text{MB}</span> 在 50 Gb/s 下要 1.6 ms 才满一次，而 55 µs 的定时器在这段时间里已经到期近 30 次；论文说这正是有意为之：定时器加快、字节计数器放大，“避免过快进入 hyper increase”。</p>
+    <p>hyper increase 的具体步长论文没有给出，只说按 QCN 规范。实验台把它简化成每次给 <span class="tex">\color{#000002}{R_T}</span> 加常数 <span class="tex">R_{HAI}</span>（示例值 400 Mb/s，是 <span class="tex">R_{AI}</span> 的 10 倍，和 NVIDIA 网卡默认 <code>rpg_hai_rate</code> 与 <code>rpg_ai_rate</code> 之比相同），并让 <span class="tex">\color{#000001}{R_C}</span> 同样对半逼近，这是模型。</p>
+  </div></details>
+  <details class="more"><summary>“前 F 次”到底是几次</summary><div class="body">
+    <p>论文正文说 fast recovery 持续 “F = 5 successive iterations”。论文图 7 的伪代码却是先 <code>T++</code>，再判断 <code>Max(T, BC) &lt; F</code>；按字面执行，fast recovery 只有 <span class="tex">F-1 = 4</span> 次。两处差一次，实验台按正文取 <span class="tex">\max \le F</span>，即只靠定时器时恰好 5 次 fast recovery。真实网卡的阶段门限是独立的可配参数，不必等于论文的 <span class="tex">F</span>。</p>
+  </div></details>
+  <details class="more"><summary>真实网卡上的参数</summary><div class="body">
+    <p>NVIDIA（原 Mellanox）网卡上 DCQCN 的参数可以通过 mlxconfig / 驱动配置。NVIDIA DOCA 文档 “DCQCN CC Parameters” 列出的部分参数和默认值如下（含义为概述；最后一列是按含义对照的论文参数）：</p>
+    <div class="tscroll"><table class="cmp">
+      <tr><th>参数</th><th>含义（概述）</th><th>默认</th><th>论文里的近似对应</th></tr>
+      <tr><td><code>rpg_time_reset</code></td><td>两次增速事件之间的时间（µs）</td><td class="n">300</td><td><span class="tex">\tau = 55\ \mu s</span></td></tr>
+      <tr><td><code>rpg_byte_reset</code></td><td>两次增速事件之间发送的字节数（单位 64 B）</td><td class="n">32767</td><td><span class="tex">B = 10\ \text{MB}</span></td></tr>
+      <tr><td><code>rpg_threshold</code></td><td>进入下一个增速阶段前需要的增速事件数</td><td class="n">1</td><td><span class="tex">F = 5</span></td></tr>
+      <tr><td><code>rpg_ai_rate</code> / <code>rpg_hai_rate</code></td><td>additive / hyper increase 的增量（Mb/s）</td><td class="n">5 / 50</td><td><span class="tex">R_{AI}=40</span> Mb/s</td></tr>
+      <tr><td><code>rpg_min_dec_fac</code></td><td>单次降速最多降掉的比例（%）</td><td class="n">50</td><td>—</td></tr>
+      <tr><td><code>dce_tcp_g</code></td><td><span class="c-a">α</span> 更新参数，10 位小数定点数</td><td class="n">1019</td><td>—</td></tr>
+      <tr><td><code>dce_tcp_rtt</code></td><td><span class="c-a">α</span> 的更新周期（µs）</td><td class="n">1</td><td><span class="tex">K = 55\ \mu s</span></td></tr>
+      <tr><td><code>initial_alpha_value</code></td><td>流收到第一个 CNP 时用的 <span class="c-a">α</span>，10 位小数定点数</td><td class="n">1023</td><td><span class="c-a">α</span> 初值 1</td></tr>
+      <tr><td><code>min_time_between_cnps</code></td><td>端口发出 CNP 的最小间隔（µs）</td><td class="n">4</td><td><span class="tex">N = 50\ \mu s</span>（每条流）</td></tr>
+      <tr><td><code>clamp_tgt_rate</code></td><td>每次降速都把目标速率设为当前速率，还是只在增速事件之后的第一次降速时设</td><td class="n">关闭</td><td>论文每次都设</td></tr>
+    </table></div>
+    <p>文档没有给出这些定点参数换算成论文里 <span class="tex">g</span> 的公式，这里不做换算。可以看出的是：厂商默认值与论文的部署值并不相同（例如增速定时器 300 µs 对 55 µs，阶段门限 1 对 5）；论文每次降速都令 <span class="tex">\color{#000002}{R_T}\leftarrow\color{#000001}{R_C}</span>，厂商实现把这一点做成了开关 <code>clamp_tgt_rate</code>。实验台按论文公式。</p>
+  </div></details>
+
+  <h2>实验台</h2>
+  <p>默认例子：线速 100 Gb/s，<span class="tex">g=1/16</span>（让 <span class="c-a">α</span> 的变化在几步之内看得出来），其余参数取论文值。CNP 在 t = 0 与 t = 120 µs 到达，模拟到 t = 520 µs。实验台的时间以整微秒推进，速率单位 Gb/s；同一微秒里的事件按固定顺序处理：<span class="c-a">α</span> 定时器、增速定时器、字节计数器、CNP。问题：第二次降速比第一次重还是轻？第二个 CNP 之后，速率要经过哪几个阶段、能不能回到它之前的水平？</p>
+</div>
+
+<section class="stage" id="lab" aria-label="DCQCN 发送端实验台">
+  <div class="stage-head">
+    <div role="group" aria-label="预设" id="presets"></div>
+    <form id="custom"><input id="customInput" aria-label="自定义参数与 CNP 时刻" placeholder="g=1/16 cnp=0,120 end=520" spellcheck="false"><button class="chip" type="submit">载入</button></form>
+  </div>
+  <p class="syntax">键=值，空格分隔 · cnp=CNP 到达时刻（µs，递增） · end=结束时刻 · 可选：C 线速 Gb/s（100） R0 初速（=C） a0 初始 α（1） g（1/256） K、tau（增速定时器周期 τ）µs（55） F（5） AI、HAI 即 R_AI、R_HAI，单位 Mb/s（40、400） B（10MB） start=从该时刻起预测（之前自动播放） ask=要预测的步号（不写则自动挑选）</p>
+  <p class="err" id="err" hidden></p>
+  <div class="ops" id="ops" aria-label="事件时间线"></div>
+  <div class="lab">
+    <div class="pane chart"><h3>速率与 α 随时间 · 虚竖线 = CNP · 底部圆点 = 增速事件</h3><div id="view"></div>
+      <div class="legend"><span><i class="lg-rc"></i>R_C 当前速率</span><span><i class="lg-rt"></i>R_T 目标速率</span><span><i class="lg-a"></i>α（下方小图，0–1）</span><span><i class="lg-ev"></i>增速事件</span></div>
+    </div>
+    <div class="pane"><h3 id="choicesTitle">下一步</h3><p class="nextop" id="nextop"></p><div class="choices" id="choices"></div></div>
+  </div>
+  <div class="sub">
+    <div class="pane"><h3>RP 寄存器 · 下划线 = 刚变化</h3><div class="regs" id="regs"></div></div>
+    <div class="pane"><h3 id="calcTitle">这一步的计算</h3><ul class="calc" id="calc"></ul></div>
+  </div>
+  <div class="controls">
+    <button class="btn" id="bReset" title="重置">⟲</button>
+    <button class="btn" id="bBack" title="上一步 (←)">← 上一步</button>
+    <button class="btn primary" id="bNext" title="下一步 (→)">下一步 →</button>
+    <button class="btn" id="bEnd">跳到结尾</button>
+    <label class="toggle"><input type="checkbox" id="predict" checked> 先预测</label>
+    <span class="status" id="status" aria-live="polite"></span>
+    <span class="score" id="score"></span>
+  </div>
+</section>
+
+<div class="col">
+  <h2>默认例子走一遍</h2>
+  <p>第 1 步（t = 0）：CNP 到达，<span class="tex">\color{#000002}{R_T}=100</span>，<span class="tex">\color{#000001}{R_C}=100\times(1-\color{#000004}{1}/2)=50</span>。<span class="c-a">α</span> 更新为 <span class="tex">(1-g)\cdot 1+g = 1</span>，没有变：<span class="c-a">α</span> = 1 是 CNP 规则的不动点，所以持续拥塞时每个 CNP 都恰好减半。</p>
+  <p>第 2、3 步（t = 55、110）：<span class="c-a">α</span> 定时器和增速定时器同时到期。<span class="c-a">α</span> 依次衰减到 0.9375、0.8789；<span class="tex">\color{#000003}{T}</span> 为 1、2，都不超过 5，是 fast recovery：<span class="tex">\color{#000001}{R_C}</span> 变成 75、87.50。</p>
+  <p>第 4 步（t = 120）：第二个 CNP。</p>
+  <div class="tex display">\color{#000002}{R_T}\leftarrow \color{#000001}{87.50},\qquad \color{#000001}{R_C} \leftarrow \color{#000001}{87.50}\times\left(1-\frac{\color{#000004}{0.8789}}{2}\right) = \color{#000001}{49.05}</div>
+  <p>这次降了 43.95%，比第一次的 50% 轻，因为 <span class="c-a">α</span> 在两个安静的周期里衰减了。几条错误规则各给出不同的结果：以为每个 CNP 都减半，得到 43.75；把 <span class="c-a">α</span>/2 写成 <span class="c-a">α</span>，得到 10.60；忘记更新 <span class="tex">\color{#000002}{R_T}</span>，它会停在 100，后面的 fast recovery 就会冲向一个已经被证明会拥塞的速率。顺序也有影响：若先把 <span class="c-a">α</span> 更新成 0.8865 再降速，会得到 48.72。实验台里这一步的两个干扰项：若在降速前把 <span class="c-a">α</span> 再衰减一次，<span class="tex">\color{#000001}{R_C}</span> 是 51.45；若把目标也按 <span class="c-a">α</span> 降低、而不是设成 <span class="tex">\color{#000001}{R_C}</span>，<span class="tex">\color{#000002}{R_T}</span> 会变成 56.05。</p>
+  <p>第 5–9 步（t = 175 到 395）：5 次 fast recovery，<span class="tex">\color{#000001}{R_C}</span> 依次为 68.27、77.89、82.69、85.10、86.30。第 5 步发生在 175 而不是 165，因为 CNP 把定时器清零了。与目标的距离从 <span class="tex">87.50-49.05=38.45</span> 缩到 <span class="tex">38.45/32 = 1.20</span>。如果把 fast recovery 当成加法（每次加 <span class="tex">R_{AI}</span>），第 5 步只会到 49.09；如果向线速 100（也就是这次 CNP 之前的目标）而不是向 <span class="tex">\color{#000002}{R_T}</span> 逼近，会到 74.52；以为 fast recovery 也把目标降低 <span class="tex">R_{AI}</span>，<span class="tex">\color{#000002}{R_T}</span> 会变成 87.46。第 9 步的 86.32 / 87.54 是在 <span class="tex">\color{#000003}{T}</span> = 5 时就提前进入 additive increase 的结果。</p>
+  <p>第 10、11 步（t = 450、505）：<span class="tex">\color{#000003}{T}</span> 到了 6、7，超过 <span class="tex">F</span>，进入 additive increase：<span class="tex">\color{#000002}{R_T}</span> 变成 87.54、87.58，<span class="tex">\color{#000001}{R_C}</span> 变成 86.92、87.25。以为第 10 步仍是 fast recovery，会得到 86.90 / 87.50。字节计数器在这段时间里一次也没满（<span class="tex">B=10</span> MB），所以 hyper increase 不会出现。</p>
+  <p>所以到 t = 520 µs，<span class="tex">\color{#000001}{R_C}=87.25</span>，仍低于第二个 CNP 到达前一刻的 87.50：fast recovery 只能无限逼近 <span class="tex">\color{#000002}{R_T}</span>，additive increase 每次只把目标抬高 0.04 Gb/s。</p>
+
+  <h2>实验一：一次 CNP 之后怎样回升</h2>
+  <p>从线速 100 Gb/s 收到一个 CNP（<span class="c-a">α</span> = 1），之后不再拥塞，模拟到 t = 400 µs。问题：<span class="tex">\color{#000001}{R_C}</span> 第一次超过 99 Gb/s 的那一步，RP 处在哪个增速阶段？那一步之后 <span class="tex">\color{#000002}{R_T}</span> 是多少？</p>
+  <div class="loadrow"><button class="chip" data-load="1">在实验台载入实验一</button></div>
+  <p>fast recovery 是二分逼近。第 1–6 步的 <span class="tex">\color{#000001}{R_C}</span> 是 50、75、87.5、93.75、96.875、98.4375：每步走剩余距离的一半，5 次之后差距是 <span class="tex">50/32 = 1.5625</span>，还没到 99。第 7 步（t = 330）进入 additive increase，但 <span class="tex">\color{#000002}{R_T}</span> 已经是线速 100，加不上去（不封顶的话 <span class="tex">\color{#000002}{R_T}</span> 会是 100.04，<span class="tex">\color{#000001}{R_C}</span> 是 99.24）；<span class="tex">\color{#000001}{R_C}</span> 继续对半逼近到 99.22，这才第一次超过 99，第 8 步到 99.61。</p>
+  <p>前半段快、后半段慢，正好对应两种用途：fast recovery 假定刚才那次降速可能降多了，迅速回到 CNP 之前的速率附近；additive increase 才谨慎地试探新的带宽。整个回升只用了 <span class="tex">6 \times 55 = 330\ \mu s</span>；这个例子假定拥塞已经解除，所以期间没有 CNP。</p>
+
+  <h2>实验二：一次标记之后，接着持续拥塞</h2>
+  <p>同一条流先在 t = 0 被标记一次，之后安静 10 个周期；然后从 t = 560 起每 50 µs 来一个 CNP，代表持续拥塞。问题：这四次降速，每次降掉的比例怎样变化？t = 560 这一次降掉多少？</p>
+  <div class="loadrow"><button class="chip" data-load="2">在实验台载入实验二</button></div>
+  <p><span class="c-a">α</span> 记得拥塞有多频繁。回升 10 个周期（第 2–11 步）后速率已回到 99.95，<span class="c-a">α</span> 衰减到 <span class="tex">(15/16)^{10} = 0.5245</span>。</p>
+  <div class="tscroll"><table class="cmp">
+    <tr><th>CNP 时刻（µs）</th><th>0</th><th>560</th><th>610</th><th>660</th><th>710</th></tr>
+    <tr><td>降速前的 <span class="c-a">α</span></td><td class="n">1</td><td class="n">0.5245</td><td class="n">0.5542</td><td class="n">0.5820</td><td class="n">0.6082</td></tr>
+    <tr><td>这次降掉的比例</td><td class="n">50.00%</td><td class="n">26.22%</td><td class="n">27.71%</td><td class="n">29.10%</td><td class="n">30.41%</td></tr>
+  </table></div>
+  <p>偶发的一次拥塞（第 12 步，t = 560）只让速率从 99.95 降到 73.74，降了 26%；拥塞持续下去，每个 CNP 让 <span class="tex">1-\color{#000004}{\alpha}</span> 乘上 <span class="tex">1-g</span>，降幅逐次变大，向 50% 逼近。第 12–15 步之间 CNP 间隔 50 µs 小于 <span class="tex">K=55</span>，<span class="c-a">α</span> 定时器每次都被清零，从未到期。<span class="c-a">α</span> 就是 DCTCP 里“被标记比例”的估计：它让 RP 区分“偶尔撞上一次突发”和“确实太快了”。</p>
+
+  <h2>实验三：把 g 换成 1/256</h2>
+  <p>同样的 CNP 时刻，把 <span class="tex">g</span> 换成论文部署值 1/256。问题：t = 760 结束时，<span class="tex">\color{#000001}{R_C}</span> 大约还剩 t = 560 之前的几分之几？t = 560 这一次降速比 <span class="tex">g=1/16</span> 时更接近 50% 还是更远？</p>
+  <div class="loadrow"><button class="chip" data-load="3">在实验台载入实验三</button></div>
+  <p><span class="tex">g</span> 决定记忆有多长。t = 560 时 <span class="c-a">α</span> 还有 0.9616，这次降掉 48.08%；第 13 步（t = 610）<span class="tex">\color{#000002}{R_T}</span> 设为 51.89，<span class="tex">\color{#000001}{R_C}</span> 降到 26.94。实验台里这一步的干扰项 27.04 来自降速前把 <span class="c-a">α</span> 多衰减一次，99.95 来自忘记更新 <span class="tex">\color{#000002}{R_T}</span>。</p>
+  <div class="tscroll"><table class="cmp">
+    <tr><th></th><th>t = 560 时的 <span class="c-a">α</span></th><th>后四次降幅</th><th>t = 760 的 <span class="c-rc">R_C</span></th></tr>
+    <tr><td><span class="tex">g=1/16</span></td><td class="n">0.5245</td><td class="n">26.22%、27.71%、29.10%、30.41%</td><td class="n">26.30</td></tr>
+    <tr><td><span class="tex">g=1/256</span></td><td class="n">0.9616</td><td class="n">48.08%、48.09%、48.10%、48.10%</td><td class="n">7.26</td></tr>
+  </table></div>
+  <p>四次降速之后，<span class="tex">g=1/256</span> 时 <span class="tex">\color{#000001}{R_C}</span> 只剩 t = 560 之前 99.95 的 7.3%，约 1/16，几乎每次都减半；<span class="tex">g=1/16</span> 时还剩 26%，约 1/4。</p>
+  <p><span class="tex">g</span> 小，<span class="c-a">α</span> 半衰期 177 个周期，560 µs 前那次 CNP 的影响几乎原样保留，第二轮拥塞一来就接近减半；<span class="tex">g</span> 大，<span class="c-a">α</span> 很快忘掉过去，降得轻。CNP 规则可以写成 <span class="tex">\color{#000004}{\alpha} \leftarrow \color{#000004}{\alpha} + g(1-\color{#000004}{\alpha})</span>，所以 <span class="tex">g</span> 同时决定 <span class="c-a">α</span> 上升和下降的速度：<span class="tex">g=1/16</span> 时四个 CNP 只把 <span class="c-a">α</span> 从 0.5245 推回 0.6327，<span class="tex">g=1/256</span> 时 <span class="c-a">α</span> 根本没降下来。论文在 2:1 到 16:1 incast 下测试不同 <span class="tex">g</span>，发现 <span class="tex">g</span> 越小，瓶颈队列越短、波动越小，收敛只略慢一点，因此选了 1/256。</p>
+
+  <h2>实验四：80 Gb/s 与 20 Gb/s 两条流同时收到 CNP</h2>
+  <p>两条流在同一时刻各收到一个 CNP（实验台分别运行两次，每次只模拟一个 RP），一条原本跑 80 Gb/s，一条跑 20 Gb/s，字节计数器调小到 <span class="tex">B = 400\ \text{KB}</span>（示例值，让它在几百微秒内满几次）。</p>
+  <p>问题：到 t = 440 µs，两条流各自离开 fast recovery 了吗，是哪个计数越过了 <span class="tex">F</span>？快流有没有进入 hyper increase？两条流的 <span class="tex">\color{#000001}{R_C}</span> 之比会比 4 大还是小？</p>
+  <div class="loadrow"><button class="chip" data-load="4">在实验台载入：快流</button> <button class="chip" data-load="5">载入：慢流</button></div>
+  <p>字节计数器偏爱快流。CNP 规则和 fast recovery 都与速率成正比：两条流的 <span class="tex">\color{#000002}{R_T}</span> 都等于各自的旧速率，<span class="tex">\color{#000001}{R_C}</span> 都乘同一个 <span class="tex">1-\color{#000004}{\alpha}/2</span>，所以只要 CNP 相同、增速事件相同、且都还在 fast recovery，两者的比值一直是 4；additive increase 加的是同一个常数，只会让比值极缓慢地靠近 1。DCQCN 的 RP 公式本身几乎不会把它们拉向公平。差别在于事件不同：</p>
+  <div class="tscroll"><table class="cmp">
+    <tr><th>到 t = 440 µs</th><th>字节计数器满</th><th>fast recovery 次数</th><th>最终阶段</th><th><span class="c-rc">R_C</span></th><th><span class="c-rt">R_T</span></th></tr>
+    <tr><td>快流（原速 80 Gb/s）</td><td class="n">9 次</td><td class="n">10</td><td>hyper increase（第 14 步起）</td><td class="n">81.69</td><td class="n">82.08</td></tr>
+    <tr><td>慢流（原速 20 Gb/s）</td><td class="n">2 次</td><td class="n">6</td><td>additive increase</td><td class="n">20.11</td><td class="n">20.16</td></tr>
+  </table></div>
+  <p>快流发得多，字节计数器满得快：它在 t = 283 µs 因 <span class="tex">\color{#000003}{BC}=6</span> 离开 fast recovery，又在 t = 330 µs 由增速定时器把 <span class="tex">\color{#000003}{T}</span> 推到 6（此时 <span class="tex">\color{#000003}{BC}=7</span>），两个计数都越过 <span class="tex">F</span>，进入 hyper increase；慢流的字节计数器到最后也只满了 2 次，在 t = 330 µs 因 <span class="tex">\color{#000003}{T}=6</span> 离开 fast recovery，一直停在 additive increase。慢流第 5 步（t = 211）是字节计数器第一次满，此时 <span class="tex">\color{#000003}{T}=3</span>，仍算 fast recovery；第 9 步（t = 373）<span class="tex">\color{#000003}{BC}</span> 变成 2，<span class="tex">\color{#000003}{T}=6</span> 虽已越过 <span class="tex">F</span>，<span class="tex">\color{#000003}{BC}</span> 还没有，所以是 additive increase，不是 hyper increase。比值从 4 变成 4.06。两条流的 fast recovery 都超过 5 次：只要 <span class="tex">\color{#000003}{T}</span> 和 <span class="tex">\color{#000003}{BC}</span> 都还不超过 <span class="tex">F</span>，两种事件都算 fast recovery，任何一个越过 <span class="tex">F</span> 就离开这个阶段。论文用 QCN 推荐的 <span class="tex">B=150</span> KB 起步时正是遇到这个问题：字节计数器主导增速，快流涨得更快，两条流无法收敛。修正办法是把增速定时器加快到 55 µs、字节计数器放大到 10 MB，并让交换机用 <span class="tex">P_{\max}</span> 很小的 RED 曲线：快流的包更多，在每个 50 µs 窗口里被标记的概率更大，收到的 CNP 也更多，于是降得更多。公平来自 CP 和 NP 的采样，而不是 RP 的公式；实验台只模拟一个 RP，看不到这一半。</p>
+
+  <h2>小结</h2>
+  <p class="takeaway">CNP 到来时 <span class="tex">\color{#000002}{R_T}\leftarrow\color{#000001}{R_C}</span>、<span class="tex">\color{#000001}{R_C}\leftarrow\color{#000001}{R_C}(1-\color{#000004}{\alpha}/2)</span>；没有 CNP 时 <span class="c-a">α</span> 按 <span class="tex">1-g</span> 衰减，增速事件先把 <span class="tex">\color{#000001}{R_C}</span> 对半拉回 <span class="tex">\color{#000002}{R_T}</span>，再把 <span class="tex">\color{#000002}{R_T}</span> 往上推。</p>
+  <ul class="plain">
+    <li>交换机只按队列长度打 ECN 标记，NP 把标记折算成每条流至多每 50 µs 一个 CNP；RP 的全部判断都在网卡上完成。</li>
+    <li><span class="c-a">α</span> 是拥塞频率的滑动平均：偶发拥塞降得轻，持续拥塞趋近减半；<span class="tex">g</span> 决定它记多久。</li>
+    <li>fast recovery 每次把差距减半，<span class="tex">F</span> 次后只剩 <span class="tex">1/2^F</span>；之后 additive increase 才试探新带宽，hyper increase 需要定时器和字节计数器同时越过 <span class="tex">F</span>。</li>
+    <li>DCQCN 让 PFC 很少触发，但不取代 PFC。</li>
+  </ul>
+
+  <h2>接下来</h2>
+  <p>DCQCN 的反馈只有一位：这条流最近 50 µs 是否被标记过。它不知道队列有多长、瓶颈在第几跳、剩余带宽有多少，只能靠 <span class="c-a">α</span> 的平均和定时器的试探去逼近；<span class="tex">K_{\min}</span>、<span class="tex">g</span>、<span class="tex">\tau</span>、<span class="tex">B</span> 互相牵制，论文用一个流体模型（把速率和队列当作连续量写成微分方程）来调参，换一种拓扑或速率往往要重调。</p>
+  <p>后来的方案换用更丰富的信号。与 DCQCN 同年发表的 TIMELY（Google，SIGCOMM 2015）在主机上测 RTT（Round-Trip Time，往返时延）的变化来调速，不需要交换机打标记；HPCC 则让交换机把队列长度、链路利用率等遥测信息（INT，In-band Network Telemetry）写进包里，发送端直接据此算出该用的速率。它们回答的都是同一个问题：怎样在不丢包的前提下，比一位标记更快、更准地把每条流放到公平份额上。</p>
+  <p>分布式训练里的集合通信（all-reduce 等一组机器同时互发数据的操作）会让许多条流同时穿过同一批交换机端口；DCQCN 这样的拥塞控制决定它们在网络里怎样被限速。</p>
+
+  <!-- generated by courses/build_nav.py from the course manifest; do not hand-edit -->
+  <nav class="dag" aria-label="课程图"><!--DAGNAV--><div class="row"><span class="lbl">前置</span><a href="https://claude.ai/artifact/WckXBcANvrDc3AMQNYDSZj">RoCEv2 与 PFC：在以太网上造一张无损网络</a></div><div class="row"><span class="lbl">后续</span><span class="none">暂无</span></div><div class="row"><span class="lbl">课程图</span><a href="https://claude.ai/artifact/189ok5G174EYoZ7TNtBHQY">高性能网络与互联课程</a></div><!--/DAGNAV--></nav>
+</div>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
+<script id="logic">
+// ---- pure logic: no DOM. Model of one DCQCN reaction point (RP), driven by CNP arrival times. ----
+// Units: rates in Gb/s, time in µs, bytes in bytes. 1 Gb/s = 125 bytes/µs.
+const DEF={C:100,R0:null,a0:1,g:1/256,K:55,T:55,F:5,AI:40,HAI:400,B:10e6,cnp:null,end:null,start:0,ask:null};
+// P.T = increase-timer period τ (input key tau; t kept for compatibility). The counter is s.Tc, shown as T.
+const KEYS={c:'C',r0:'R0',a0:'a0',g:'g',k:'K',tau:'T',t:'T',f:'F',ai:'AI',hai:'HAI',b:'B',cnp:'cnp',end:'end',start:'start',ask:'ask'};
+const KNAME={T:'tau'};
+function num(v,key){ const x=Number(v); if(!isFinite(x)) throw new Error(`${key}=${v} 不是数字`); return x; }
+function intList(v,what){ return v.split(/[,，]/).filter(s=>s!=='').map(s=>{ if(!/^\d+$/.test(s)) throw new Error(`${what} “${s}” 要是非负整数`); return +s; }); }
+// ask=4,9:earlyAI → predict steps 4 and 9; step 9's wrong option must come from that rule
+function parseAsk(P,v){ P.ask=[]; P.force={};
+  for(const it of v.split(/[,，]/).filter(Boolean)){ const m=/^(\d+)(?::(\w+))?$/.exec(it);
+    if(!m||+m[1]<1) throw new Error(`ask 里的 “${it}” 要写成步号（从 1 开始）`);
+    if(m[2]&&!WRONG_CNP.concat(WRONG_INC).includes(m[2])) throw new Error(`ask 里的规则名 “${m[2]}” 不认识`);
+    P.ask.push(+m[1]); if(m[2]) P.force[+m[1]]=m[2]; } }
+function parseInput(src){
+  const P={...DEF,src:String(src)}; const seen=new Set();
+  const toks=String(src).trim().split(/\s+/).filter(Boolean);
+  if(!toks.length) throw new Error('输入是空的，例如 g=1/16 cnp=0,120 end=520');
+  for(const tk of toks){
+    const m=/^([A-Za-z0-9]+)\s*[=＝]\s*(.+)$/.exec(tk);
+    if(!m) throw new Error(`“${tk}” 不是 键=值 的形式，例如 cnp=0,120`);
+    const key=KEYS[m[1].toLowerCase()]; if(!key) throw new Error(`不认识的参数 “${m[1]}”：可用 C R0 a0 g K tau F AI HAI B cnp end start ask`);
+    if(seen.has(key)) throw new Error(`参数 ${KNAME[key]||key} 写了两次`); seen.add(key);
+    const v=m[2];
+    if(key==='g'){ const f=/^(\d+)\/(\d+)$/.exec(v); P.g=f?(+f[1])/(+f[2]):num(v,'g'); }
+    else if(key==='B'){ const b=/^(\d+(?:\.\d+)?)(KB|MB|K|M)?$/i.exec(v); if(!b) throw new Error(`B=${v} 看不懂：写成 10MB、400KB 或字节数`);
+      const u=(b[2]||'').toUpperCase(); P.B=(+b[1])*(u[0]==='M'?1e6:u[0]==='K'?1e3:1); }
+    else if(key==='cnp') P.cnp=intList(v,'CNP 时刻（µs）');
+    else if(key==='ask') parseAsk(P,v);
+    else P[key]=num(v,key);
+  }
+  // a preset's asked steps live in PRESET_ASK, not in its source text, so the input box shows nothing about them
+  const pi=typeof PRESET_SRC!=='undefined'?PRESET_SRC.indexOf(P.src):-1; if(pi>=0&&!seen.has('ask')) parseAsk(P,PRESET_ASK[pi]);
+  if(!P.cnp||!P.cnp.length) throw new Error('至少要有一个 CNP，例如 cnp=0,120');
+  for(let i=1;i<P.cnp.length;i++) if(P.cnp[i]<=P.cnp[i-1]) throw new Error(`CNP 时刻要严格递增：${P.cnp[i-1]} 之后是 ${P.cnp[i]}`);
+  if(P.end===null) P.end=P.cnp[P.cnp.length-1]+6*P.T;
+  if(!(P.C>=1&&P.C<=800)) throw new Error(`线速 C 要在 1 到 800 Gb/s 之间，现在是 ${P.C}`);
+  if(P.R0===null) P.R0=P.C;
+  if(!(P.R0>0&&P.R0<=P.C)) throw new Error(`初始速率 R0 要在 0 和线速 C=${P.C} 之间，现在是 ${P.R0}`);
+  if(!(P.a0>0&&P.a0<=1)) throw new Error(`初始 α 要在 (0, 1] 之间，现在是 ${P.a0}`);
+  if(!(P.g>0&&P.g<=1)) throw new Error(`g 要在 (0, 1] 之间，例如 g=1/16，现在是 ${P.g}`);
+  for(const k of ['K','T']) if(!(Number.isInteger(P[k])&&P[k]>=1&&P[k]<=5000)) throw new Error(`${KNAME[k]||k} 要是 1 到 5000 之间的整数（µs），现在是 ${P[k]}`);
+  if(!(Number.isInteger(P.F)&&P.F>=1&&P.F<=20)) throw new Error(`F 要是 1 到 20 之间的整数，现在是 ${P.F}`);
+  if(!(P.AI>0&&P.AI<=P.C*1000)) throw new Error(`AI（Mb/s）要大于 0，现在是 ${P.AI}`);
+  if(!(P.HAI>0&&P.HAI<=P.C*1000)) throw new Error(`HAI（Mb/s）要大于 0，现在是 ${P.HAI}`);
+  if(!(P.B>=1000&&P.B<=1e9)) throw new Error(`字节计数器 B 要在 1KB 到 1000MB 之间，现在是 ${P.B} 字节`);
+  if(!(Number.isInteger(P.end)&&P.end>=P.cnp[P.cnp.length-1]&&P.end<=20000)) throw new Error(`end 要是不早于最后一个 CNP（${P.cnp[P.cnp.length-1]}）、不超过 20000 的整数 µs`);
+  if(!(Number.isInteger(P.start)&&P.start>=0&&P.start<=P.end)) throw new Error(`start 要是 0 到 end（${P.end}）之间的整数 µs`);
+  return P;
+}
+const EPS=1e-3; // bytes: tolerance for the byte-counter threshold (both implementations use it)
+const BPU=125;  // bytes per µs per Gb/s
+const f2=x=>x.toFixed(2), f4=x=>x.toFixed(4);
+const PH={FR:'fast recovery',AI:'additive increase',HI:'hyper increase',CUT:'降速'};
+// one rate-increase action (timer or byte counter already incremented). wrong = a misconception flag.
+function increase(s,P,wrong){
+  const C=P.C, ai=P.AI/1000, hai=P.HAI/1000;
+  let ph=Math.max(s.Tc,s.BCc)<=P.F?'FR':(Math.min(s.Tc,s.BCc)>P.F?'HI':'AI');
+  if(wrong==='alwaysFR') ph='FR';                                   // never leaves fast recovery
+  if(wrong==='earlyAI'&&ph==='FR') ph='AI';                         // leaves fast recovery one event early (max < F)
+  if(wrong==='maxHI'&&Math.max(s.Tc,s.BCc)>P.F) ph='HI';            // hyper increase when either counter passes F
+  if(wrong==='noHI'&&ph==='HI') ph='AI';                            // hyper increase never happens
+  if(wrong==='rtDown'&&ph==='FR'){ s.RT=s.RT-ai; s.RC=(s.RT+ai+s.RC)/2; return ph; } // thinks fast recovery also lowers R_T by R_AI
+  if((wrong==='oldTgt'||wrong==='jumpRT')&&ph!=='FR'){                // order: R_C moves toward / jumps to the old target, then R_T is raised
+    const rc=wrong==='oldTgt'?(s.RT+s.RC)/2:s.RT; s.RT=Math.min(C,s.RT+(ph==='HI'?hai:ai)); s.RC=rc; return ph; }
+  if(ph==='FR'){
+    const tgt=wrong==='toLine'?C:wrong==='staleRT'?(s.RTold??s.RT):s.RT; // approach line rate / the pre-CNP target
+    s.RC=wrong==='frAdd'?s.RC+ai:(tgt+s.RC)/2;                     // fast recovery as an addition
+  } else {
+    const r=s.RT+(ph==='HI'?hai+(wrong==='hiPlusAI'?ai:0):ai);       // hiPlusAI: hyper increase adds R_HAI and R_AI
+    s.RT=wrong==='noCap'?r:Math.min(C,r);                           // forgets the cap R_T <= C
+    s.RC=((wrong==='toLine'?C:s.RT)+s.RC)/2;
+  }
+  return ph;
+}
+function cut(s,P,wrong){
+  const aOld=s.a, aNew=(1-P.g)*s.a+P.g;
+  const a=wrong==='newAlpha'?aNew:wrong==='extraDecay'?aOld*(1-P.g):aOld; // cuts with the updated α / with α decayed once more
+  const oldRT=s.RT, oldRC=s.RC;
+  s.RTold=oldRT;
+  s.RT=wrong==='noRT'?oldRT:wrong==='cutRT'?oldRT*(1-a/2):oldRC;    // forgets R_T ← R_C / cuts the target instead
+  s.RC=wrong==='fullAlpha'?oldRC*(1-a):wrong==='half'?oldRC/2:wrong==='fromRT'?oldRT*(1-a/2):oldRC*(1-a/2);
+  s.a=aNew;
+  return 'CUT';
+}
+// apply all events of one instant t, in fixed order: α timer, rate timer, byte counter, CNP
+function applyStep(s0,ev,t,P,wrong){
+  const s={...s0}; const acts=[], log=[];
+  const snapv=()=>({RC:s.RC,RT:s.RT,a:s.a,Tc:s.Tc,BCc:s.BCc});
+  const rec=(k,b)=>log.push({k,b,e:snapv()});
+  if(ev.alpha){ const b=snapv(); s.a=wrong==='asCNP'?(1-P.g)*s.a+P.g:wrong==='noDecay'?s.a:wrong==='alphaHalf'?s.a/2:(1-P.g)*s.a; s.nA=t+P.K; acts.push('α'); rec('α',b); }
+  if(ev.timer){ const b=snapv(); s.Tc++; s.nR=t+P.T; const ph=increase(s,P,wrong); acts.push(ph); rec(ph,b); }
+  if(ev.byte){ const b=snapv(); s.BCc++; s.bytes=0; const ph=increase(s,P,wrong); acts.push(ph); rec(ph,b); }
+  if(ev.cnp){ const b=snapv(); acts.push(cut(s,P,wrong)); rec('CUT',b); s.Tc=0; s.BCc=0; s.bytes=0; s.nA=t+P.K; s.nR=t+P.T; s.active=true; }
+  s.t=t; s.acts=acts; s.log=log;
+  return s;
+}
+// option text: R_C and R_T only (the phase is shown in the calc pane after the reveal); fixed width so length carries no signal
+const pad=x=>f2(x).padStart(6,' ');
+const label=(rc,rt)=>`R_C ${pad(rc)} · R_T ${pad(rt)}`;
+// seeded PRNG from a string
+function mkRand(str){ let h=2166136261; for(const ch of str) h=Math.imul(h^ch.charCodeAt(0),16777619)>>>0;
+  return ()=>{ h=(h+0x6D2B79F5)>>>0; let t=h; t=Math.imul(t^(t>>>15),t|1); t^=t+Math.imul(t^(t>>>7),t|61); return ((t^(t>>>14))>>>0)/4294967296; }; }
+const shuffle=(a,r)=>{ for(let i=a.length-1;i>0;i--){ const j=Math.floor(r()*(i+1)); [a[i],a[j]]=[a[j],a[i]]; } return a; };
+// labels[0] is the answer. Seed = index among asked questions; within each block of n consecutive questions the answer
+// takes every slot exactly once (Fisher-Yates over the slots, salted with the preset source); distractors shuffled.
+function order(labels,seed,salt=''){
+  const n=labels.length, slots=shuffle([...Array(n).keys()],mkRand(salt+'#blk'+n+':'+Math.floor(seed/n)));
+  const rest=shuffle(labels.slice(1),mkRand(salt+'#'+seed));
+  rest.splice(slots[seed%n],0,labels[0]); return rest;
+}
+const WRONG_CNP=['half','fullAlpha','newAlpha','extraDecay','fromRT','noRT','cutRT'];
+const WRONG_INC=['frAdd','toLine','staleRT','earlyAI','alwaysFR','maxHI','noHI','noCap','rtDown','hiPlusAI','oldTgt','jumpRT'];
+// Balanced 2×2 choice set {R_C*, R_C'} × {R_T*, R_T'}: every R_C value and every R_T value appears in exactly two options,
+// so no option shares more numbers with the others than the answer does. Every option keeps 0 < R_C < R_T, and no
+// number appears in both coordinates. Among the valid pairs (R_C', R_T') it takes the one that keeps the trace balanced
+// (bal counts, per step kind): the side of each wrong value (above/below the answer), which option keeps the old R_T, and whether the answer's R_C moved more than the wrong one. Ties: a per-trace order of the sides, then pool order.
+function buildChoices(pre,ev,t,P,n,bal,force){
+  const pool=(ev.cnp?WRONG_CNP:[]).concat(ev.timer||ev.byte?WRONG_INC:[]);
+  if(!pool.length) return null;
+  // every balance count is kept per step kind (CNP / fast recovery / additive / hyper), so knowing only the kind of the
+  // event shown on screen says nothing about which side of the answer the wrong values lie
+  const kind=ev.cnp?'CUT':n.acts.filter(a=>a!=='α').at(-1);
+  const rcs=[], rts=[], outs=[]; // outs: each wrong rule's full outcome (R_C, R_T)
+  for(const w of pool){ const m=applyStep(pre,ev,t,P,w); outs.push({w,k:f2(m.RC)+'|'+f2(m.RT)});
+    if(f2(m.RC)!==f2(n.RC)&&f2(m.RC)!==f2(pre.RC)&&m.RC>=0.005&&!rcs.some(o=>f2(o.v)===f2(m.RC))) rcs.push({v:m.RC,w});
+    if(f2(m.RT)!==f2(n.RT)&&m.RT>=0.005&&!rts.some(o=>f2(o.v)===f2(m.RT))) rts.push({v:m.RT,w}); }
+  let best=null;
+  for(const rc of rcs) for(const rt of rts){
+    const R=[n.RC,rc.v], Q=[n.RT,rt.v];
+    if(!R.every(r=>Q.every(q=>r<q-1e-9&&f2(r)!==f2(q)))) continue;
+    // at least one wrong option must be the complete outcome of one wrong rule (a forced rule: that one), so a learner
+    // who holds the misconception finds their answer among the options
+    const dis=new Set([[n.RC,rt.v],[rc.v,n.RT],[rc.v,rt.v]].map(([a,b])=>f2(a)+'|'+f2(b)));
+    const cover=[...new Set(outs.filter(o=>dis.has(o.k)).map(o=>o.w))];
+    if(!cover.length||(force&&!cover.includes(force))) continue;
+    const combo=kind+'c'+(rc.v>n.RC?1:0)+(rt.v>n.RT?1:0), keep=f2(n.RT)===f2(pre.RT)?kind+'ans':f2(rt.v)===f2(pre.RT)?kind+'dis':'';
+    const far=kind+(Math.abs(n.RC-pre.RC)>Math.abs(rc.v-pre.RC)?'far':'near');   // is the answer the R_C that moved more?
+    const b=x=>bal[x]||0;
+    const cost=b(combo)+bal.tie.indexOf(combo.slice(-3))*1e-3+0.5*(keep?b(keep):(b(kind+'ans')+b(kind+'dis'))/2)+0.5*b(far);
+    if(!best||cost<best.cost) best={cost,combo,keep,far,cover,opts:[[n.RC,n.RT],[n.RC,rt.v],[rc.v,n.RT],[rc.v,rt.v]].map(([a,b])=>label(a,b)),wrong:{rc:rc.w,rt:rt.w}};
+  }
+  if(best){ for(const f of [best.combo,best.keep,best.far]) if(f) bal[f]=(bal[f]||0)+1; }
+  return best;
+}
+function describe(ev,s){
+  const xs=[]; if(ev.alpha) xs.push('α 定时器到期'); if(ev.timer) xs.push(`增速定时器到期（T ${s.Tc}→${s.Tc+1}）`);
+  if(ev.byte) xs.push(`字节计数器满 B（BC ${s.BCc}→${s.BCc+1}）`); if(ev.cnp) xs.push('收到 CNP'); return xs.join(' + ');
+}
+function trace(P){
+  let s={t:0,RC:P.R0,RT:P.C,a:P.a0,Tc:0,BCc:0,bytes:0,active:false,nA:Infinity,nR:Infinity,acts:[]};
+  const states=[]; let ci=0, asked=0, lastPh=''; const MAXSTEPS=160;
+  // the presets form one sequence (in page order): preset i continues the side counts and the answer-slot blocks of preset i-1,
+  // so the pooled presets are balanced too (aggregate questions use their own slot sequence, by preset index).
+  const pi=typeof PRESET_SRC!=='undefined'?PRESET_SRC.indexOf(P.src):-1, prev=pi>0?trace(parseInput(PRESET_SRC[pi-1])):null;
+  const bal=prev?JSON.parse(JSON.stringify(prev.bal)):{tie:shuffle(['c00','c01','c10','c11'],mkRand(P.src+'#combo'))};
+  const salt=pi>=0?'presets':P.src; if(prev) asked=prev.qEnd;
+  while(true){
+    const tc=ci<P.cnp.length?P.cnp[ci]:Infinity;
+    let tb=Infinity;
+    if(s.active){ const r=s.RC*BPU, need=P.B-EPS-s.bytes; tb=s.t+Math.max(1,Math.ceil(need/r)); }
+    const t=Math.min(tc,s.nA,s.nR,tb);
+    if(t>P.end||t===Infinity) break;
+    const bytes=s.active?s.bytes+s.RC*BPU*(t-s.t):0;
+    const ev={alpha:s.nA===t,timer:s.nR===t,byte:s.active&&bytes>=P.B-EPS,cnp:tc===t};
+    const pre={...s,bytes};
+    const snap={...s,bytes,ev,time:t,desc:describe(ev,s),no:states.length+1};
+    const n=applyStep(pre,ev,t,P,null);
+    const rate=n.acts.filter(a=>a!=='α'), ph=rate.join(',');
+    snap.rule=rate.length?label(n.RC,n.RT):`α = ${f4(n.a)}`;
+    // which steps are asked: an explicit ask= list, else the informative ones (a cut, a phase change, the last fast recovery)
+    const informative=ev.cnp||(rate.length&&(ph!==lastPh||(ph==='FR'&&Math.max(n.Tc,n.BCc)===P.F)));
+    const want=t>=P.start&&(P.ask?P.ask.includes(snap.no):informative);
+    const built=want&&rate.length?buildChoices(pre,ev,t,P,n,bal,P.force&&P.force[snap.no]):null;
+    snap.auto=!built; snap.askFail=want&&!built;
+    if(built){ snap.choices=order([snap.rule,...built.opts.slice(1)],asked,salt); snap.wrong=built.wrong; snap.cover=built.cover; asked++; }
+    else { snap.choices=[snap.rule]; snap.wrong={}; }
+    snap.acts=n.acts; snap.log=n.log;
+    states.push(snap);
+    if(rate.length) lastPh=ev.cnp?'CUT':ph;
+    s=n; if(ev.cnp) ci++;
+    if(states.length>MAXSTEPS) throw new Error(`事件太多（超过 ${MAXSTEPS} 步）：把 end 调小，或把 K、tau 调大`);
+  }
+  const fin={...s,done:true,time:Math.max(s.t,P.end),ev:{},desc:''}; states.push(fin);
+  return {states,P,bal,qEnd:asked};
+}
+// ---- independent oracle: advance one µs at a time with countdown clocks, no event queue ----
+function oracle(P){
+  let RC=P.R0,RT=P.C,a=P.a0,Tc=0,BC=0,bytes=0,on=false,ca=0,cr=0; const out=[]; const cn=new Set(P.cnp);
+  const inc=()=>{ const ph=Math.max(Tc,BC)<=P.F?'FR':(Math.min(Tc,BC)>P.F?'HI':'AI');
+    if(ph!=='FR') RT=Math.min(P.C,RT+(ph==='HI'?P.HAI:P.AI)/1000); RC=(RT+RC)/2; return ph; };
+  for(let t=0;t<=P.end;t++){
+    const acts=[];
+    if(on){ bytes+=RC*BPU; ca++; cr++;
+      if(ca===P.K){ a=a*(1-P.g); ca=0; acts.push('α'); }
+      if(cr===P.T){ Tc++; cr=0; acts.push(inc()); }
+      if(bytes>=P.B-EPS){ BC++; bytes=0; acts.push(inc()); } }
+    if(cn.has(t)){ RT=RC; RC=RC*(1-a/2); a=(1-P.g)*a+P.g; Tc=0; BC=0; bytes=0; ca=0; cr=0; on=true; acts.push('CUT'); }
+    if(acts.length) out.push({t,RC,RT,a,acts:acts.join(',')});
+  }
+  return out;
+}
+const PRESET_SRC=[
+  'g=1/16 cnp=0,120 end=520',
+  'g=1/16 cnp=0 end=400',
+  'g=1/16 cnp=0,560,610,660,710 end=760 start=560',
+  'g=1/256 cnp=0,560,610,660,710 end=760 start=560',
+  'g=1/16 R0=80 B=400KB cnp=0 end=440',
+  'g=1/16 R0=20 B=400KB cnp=0 end=440'
+];
+// predicted steps per preset (the rest auto-play); 9:earlyAI = one wrong option is the full outcome of "leaves fast recovery one event early"
+const PRESET_ASK=['4,5,9:earlyAI,10:alwaysFR','7:noCap','12:newAlpha,15:fullAlpha','13','14,17:noHI','5,9'];
+// ---- aggregate questions: asked once, before the first predicted step of a preset; answers computed from the trace ----
+const cutsOf=S=>S.slice(0,-1).map((st,j)=>st.ev.cnp?{j,t:st.time,a:st.a,f:1-S[j+1].RC/st.RC}:null).filter(Boolean);
+function leaveFR(S){ // after the last CNP: the first increase that is not fast recovery, and which counter passed F
+  const j=S.findIndex((st,i)=>i<S.length-1&&st.acts.some(a=>a==='AI'||a==='HI'));
+  if(j<0) return 'none'; const n=S[j+1], F=n.F;
+  return n.Tc>F&&n.BCc>F?'both':n.Tc>n.BCc?'T':'BC';
+}
+const LEAVE={T:'增速定时器计数 T',BC:'字节计数 BC',both:'T 和 BC 同时越过',none:'到结束都没有离开'};
+const AGG=[
+  T=>{ const S=T.states, c=cutsOf(S)[1], before=S[c.j].RC, fin=S.at(-1).RC;
+    const opts=['仍低于它','与它相差不到 0.01 Gb/s','高出 0.01–1 Gb/s','高出 1 Gb/s 以上'];
+    const d=fin-before, i=d<=-0.01?0:d<0.01?1:d<=1?2:3;
+    return {q:`t = ${T.P.end} µs 模拟结束时，R_C 与第二个 CNP 到达前一刻的 R_C 相比如何？`,opts,ans:i}; },
+  T=>{ const S=T.states, j=S.findIndex((st,i)=>i<S.length-1&&S[i+1].RC>99);
+    const opts=['fast recovery','additive increase','hyper increase',`到 t = ${T.P.end} µs 一直不超过 99`];
+    const ph=j<0?null:S[j].acts.filter(a=>a!=='α').at(-1), i=j<0?3:{FR:0,AI:1,HI:2}[ph];
+    return {q:'R_C 第一次超过 99 Gb/s 的那一步，RP 处在哪个增速阶段？',opts,ans:i}; },
+  T=>{ const c=cutsOf(T.states).filter(x=>x.t>=T.P.start).map(x=>x.f);
+    const opts=['逐次变大，但都不到 50%','逐次变小','每次都正好 50%','每次都一样，且不到 50%'];
+    const inc=c.every((f,i)=>i===0||f>c[i-1]+1e-12), dec=c.every((f,i)=>i===0||f<c[i-1]-1e-12), half=c.every(f=>Math.abs(f-0.5)<1e-9);
+    const i=half?2:inc&&c.every(f=>f<0.5)?0:dec?1:3;
+    return {q:`t = ${T.P.start} µs 起的 ${c.length} 次降速，每次降掉的比例怎样变化？`,opts,ans:i}; },
+  T=>{ const S=T.states, j0=S.findIndex(st=>st.time>=T.P.start), r=S.at(-1).RC/S[j0].RC;
+    const opts=['约 1/16','约 1/4','约 1/2','3/4 以上'], refs=[1/16,1/4,1/2];
+    const i=r>=0.75?3:refs.map(x=>Math.abs(Math.log(r/x))).reduce((b,v,k,a)=>v<a[b]?k:b,0);
+    return {q:`t = ${T.P.end} µs 结束时，R_C 大约还剩 t = ${T.P.start} µs 之前的几分之几？`,opts,ans:i}; },
+  T=>{ const S=T.states, j=S.findIndex((st,i)=>i<S.length-1&&st.acts.includes('HI'));
+    const opts=['增速定时器到期（T 越过 F）','字节计数器满（BC 越过 F）','T 和 BC 在同一时刻越过 F',`到 t = ${T.P.end} µs 都没有进入过`];
+    const i=j<0?3:S[j].ev.timer&&S[j].ev.byte?2:S[j].ev.timer?0:1;
+    return {q:`到 t = ${T.P.end} µs，快流进入过 hyper increase 吗？如果进入过，第一次是哪种事件触发的？`,opts,ans:i}; },
+  T=>{ const w=leaveFR(T.states), keys=['T','BC','both','none'];
+    return {q:`到 t = ${T.P.end} µs，慢流离开 fast recovery 了吗？如果离开了，是哪个计数越过了 F？`,opts:keys.map(k=>LEAVE[k]),ans:keys.indexOf(w)}; }
+];
+function aggFor(T){ // null for custom inputs
+  const i=PRESET_SRC.indexOf(T.P.src); if(i<0) return null;
+  const a=AGG[i](T), ans=a.opts[a.ans];
+  return {q:a.q,answer:ans,choices:order([ans,...a.opts.filter((_,k)=>k!==a.ans)],i,'agg')};
+}
+function closeTo(x,y){ return Math.abs(x-y)<=1e-7*Math.max(1,Math.abs(x)); }
+// ---- mechanism-free guessers: each returns an option index ----
+const parseOpt=c=>{ const m=/R_C\s*([\d.]+) · R_T\s*([\d.]+)/.exec(c); return m?{rc:+m[1],rt:+m[2]}:{rc:NaN,rt:NaN}; };
+const argBy=(xs,f)=>{ let b=0; xs.forEach((x,i)=>{ if(f(x)>f(xs[b])) b=i; }); return b; };
+const GUESSERS={
+  first:cs=>0,
+  last:cs=>cs.length-1,
+  longest:cs=>argBy(cs,c=>c.length), shortest:cs=>argBy(cs,c=>-c.length),
+  majorityKind:(cs,st)=>{ const p=cs.map(parseOpt), kind=o=>Math.sign(+f2(o.rt)-+f2(st.RT))+'/'+Math.sign(+f2(o.rc)-+f2(st.RC));
+    const cnt={}; p.forEach(o=>cnt[kind(o)]=(cnt[kind(o)]||0)+1); return argBy(p,o=>cnt[kind(o)]); },
+  mostSharedToken:cs=>{ const tk=cs.map(c=>c.split(/[\s·：]+/).filter(Boolean)); return argBy(tk.map((a,i)=>tk.reduce((s,b,j)=>s+(i!==j)*a.filter(x=>b.includes(x)).length,0)),x=>x); },
+  maxRC:cs=>argBy(cs.map(parseOpt),o=>o.rc), minRC:cs=>argBy(cs.map(parseOpt),o=>-o.rc),
+  maxRT:cs=>argBy(cs.map(parseOpt),o=>o.rt), minRT:cs=>argBy(cs.map(parseOpt),o=>-o.rt),
+  maxRCminRT:cs=>argBy(cs.map(parseOpt),o=>o.rc*1e4-o.rt), minRCminRT:cs=>argBy(cs.map(parseOpt),o=>-o.rc*1e4-o.rt),
+  maxRCmaxRT:cs=>argBy(cs.map(parseOpt),o=>o.rc*1e4+o.rt), minRCmaxRT:cs=>argBy(cs.map(parseOpt),o=>-o.rc*1e4+o.rt),
+  minGap:cs=>argBy(cs.map(parseOpt),o=>-(o.rt-o.rc)), maxGap:cs=>argBy(cs.map(parseOpt),o=>o.rt-o.rc),
+  rtUnchanged:(cs,st)=>argBy(cs.map(parseOpt),o=>-Math.abs(o.rt-st.RT)),
+  rcNearOld:(cs,st)=>argBy(cs.map(parseOpt),o=>-Math.abs(o.rc-st.RC)), rcFarOld:(cs,st)=>argBy(cs.map(parseOpt),o=>Math.abs(o.rc-st.RC)),
+  rtFarOld:(cs,st)=>argBy(cs.map(parseOpt),o=>Math.abs(o.rt-st.RT)),
+  rtCapOk:(cs,st,P)=>argBy(cs.map(parseOpt),o=>o.rt<=P.C+1e-9?1:0),
+  // knows only what the screen says before the answer: CNP or an increase event. Guesses "a cut lowers R_C and R_T" / "an increase raises both"
+  onScreen:(cs,st)=>st.ev.cnp?argBy(cs.map(parseOpt),o=>o.rc*1e4-o.rt):argBy(cs.map(parseOpt),o=>o.rc*1e4+o.rt),
+  composite:cs=>{ const p=cs.map(parseOpt); return argBy(p.map((o,i)=>(f2(o.rc)===f2(o.rt)?-10:0)+p.reduce((a,q,j)=>a+(i!==j)*((o.rc===q.rc)+(o.rt===q.rt)),0)),x=>x); }
+};
+const kindOf=s=>s.ev.cnp?'CUT':s.acts.filter(a=>a!=='α').at(-1);
+// pooled and per step kind (CUT / FR / AI / HI): a guesser that knows the kind must not beat chance either
+function guesserStats(srcs){
+  const mk=()=>({n:0,ch:0,hit:{},pos:[0,0,0,0]}), all=mk(), by={};
+  for(const src of srcs){ let T; try{ T=trace(parseInput(src)); }catch(e){ continue; }
+    T.states.slice(0,-1).filter(s=>!s.auto).forEach(s=>{ const a=s.choices.indexOf(s.rule), kd=kindOf(s);
+      for(const o of [all,by[kd]=by[kd]||mk()]){ o.n++; o.ch+=1/s.choices.length; o.pos[a]++;
+        for(const g in GUESSERS) o.hit[g]=(o.hit[g]||0)+(GUESSERS[g](s.choices,s,T.P)===a?1:0); } }); }
+  const fin=o=>({n:o.n,chance:o.ch/o.n,hit:o.hit,pos:o.pos,rate:Object.fromEntries(Object.entries(o.hit).map(([g,h])=>[g,h/o.n]))});
+  return {...fin(all),kind:Object.fromEntries(Object.entries(by).map(([k,o])=>[k,fin(o)]))};
+}
+function randomSrcs(count,seed0){
+  let seed=seed0; const rnd=()=>{ seed=(seed*1103515245+12345)%2147483648; return seed/2147483648; }; const out=[];
+  for(let t=0;t<count;t++){
+    const K=20+Math.floor(rnd()*80), T=20+Math.floor(rnd()*80), n=1+Math.floor(rnd()*5); let c=0; const cs=[];
+    for(let i=0;i<n;i++){ c+=(i?1+Math.floor(rnd()*300):Math.floor(rnd()*20)); cs.push(c); }
+    const g=['1/16','1/256','1/4','0.1'][Math.floor(rnd()*4)], B=[200,400,1000,2000,10000][Math.floor(rnd()*5)];
+    const C=[40,100,200][Math.floor(rnd()*3)], R0=+(C*(0.2+0.8*rnd())).toFixed(1);
+    out.push(`C=${C} R0=${R0} g=${g} K=${K} T=${T} F=${1+Math.floor(rnd()*6)} B=${B}KB a0=${(0.05+0.95*rnd()).toFixed(3)} cnp=${cs.join(',')} end=${c+Math.floor(rnd()*500)}`);
+  }
+  return out;
+}
+function selfTest(){
+  const fails=[];
+  const want=(c,m)=>{ if(!c) fails.push('prose/design: '+m); };
+  const check=src=>{ const P=parseInput(src), T=trace(P), O=oracle(P), S=T.states;
+    if(S.length-1!==O.length) fails.push(`${src}: ${S.length-1} steps vs oracle ${O.length}`);
+    O.forEach((o,j)=>{ const st=S[j], n=S[j+1]; if(!st||!n) return;
+      if(st.time!==o.t) fails.push(`${src} #${j}: time ${st.time} vs ${o.t}`);
+      if(!closeTo(n.RC,o.RC)||!closeTo(n.RT,o.RT)||!closeTo(n.a,o.a)) fails.push(`${src} #${j}: state ${n.RC},${n.RT},${n.a} vs ${o.RC},${o.RT},${o.a}`);
+      if(st.acts.join(',')!==o.acts) fails.push(`${src} #${j}: acts ${n.acts} vs ${o.acts}`);
+      if(!st.choices.includes(st.rule)) fails.push(`${src} #${j}: answer not in choices`);
+      if(new Set(st.choices).size!==st.choices.length) fails.push(`${src} #${j}: duplicate choices`);
+      if(!st.auto){
+        const P1=parseInput(src), full=WRONG_CNP.concat(WRONG_INC).map(w=>{ const m=applyStep({...st},st.ev,st.time,P1,w); return label(m.RC,m.RT); });
+        if(!st.choices.some(c=>c!==st.rule&&full.includes(c))) fails.push(`${src} #${j}: no option is a wrong rule's full outcome`);
+        if(st.choices.length!==4) fails.push(`${src} #${j}: ${st.choices.length} choices`);
+        const p=st.choices.map(parseOpt);
+        if(p.some(o=>!(o.rc>0&&o.rc<o.rt))) fails.push(`${src} #${j}: an option breaks 0<R_C<R_T`);
+        const cnt=k=>{ const m={}; p.forEach(o=>m[f2(o[k])]=(m[f2(o[k])]||0)+1); return Object.values(m); };
+        if(!cnt('rc').every(x=>x===2)||!cnt('rt').every(x=>x===2)) fails.push(`${src} #${j}: choice set not a balanced 2x2`);
+        if(new Set(st.choices.map(c=>c.length)).size!==1) fails.push(`${src} #${j}: options differ in length`);
+      }
+      if(n.RC>n.RT+1e-9||n.RT>P.C+1e-9) fails.push(`${src} #${j}: invariant RC<=RT<=C`);
+    }); return T; };
+  PRESET_SRC.forEach(check);
+  const RAND=randomSrcs(300,11);
+  let skipped=0; for(const src of RAND){ try{ check(src); }catch(e){ if(/事件太多/.test(e.message)) skipped++; else fails.push(src+': '+e.message); } }
+  want(skipped<30,`${skipped} random inputs exceed the step limit`);
+  // ---- every preset: the asked steps are exactly the ask= list, aggregate answer computed ----
+  const TR=PRESET_SRC.map(s=>trace(parseInput(s)));
+  TR.forEach((T,i)=>{ const S=T.states.slice(0,-1), asked=S.filter(s=>!s.auto).map(s=>s.no);
+    want(asked.join()===T.P.ask.join(),`preset ${i} asks ${asked} (want ${T.P.ask})`);
+    want(S.every(s=>!s.askFail),`preset ${i}: every ask= step has a 2x2 choice set`);
+    want(S.every(s=>s.time>=T.P.start||s.auto),`preset ${i}: steps before start are auto`);
+    S.filter(s=>T.P.force[s.no]).forEach(s=>want(s.cover.includes(T.P.force[s.no]),`preset ${i} step ${s.no}: the ${T.P.force[s.no]} outcome is an option`)); });
+  // ---- near-duplicate scored steps: within a preset no two asked steps with the same events, counters and similar change;
+  //      no experiment asks a step with the same answer or choice set as a scored default step ----
+  const sig=(T,s)=>{ const n=T.states[s.no]; return {k:s.acts.join()+'|'+n.Tc+'|'+n.BCc, d:(n.RC-s.RC)/s.RC}; };
+  TR.forEach((T,i)=>{ const A=T.states.slice(0,-1).filter(s=>!s.auto).map(s=>sig(T,s));
+    A.forEach((x,a)=>A.forEach((y,b)=>{ if(a<b&&x.k===y.k&&Math.abs(x.d-y.d)<0.01) fails.push(`preset ${i}: near-duplicate asked steps ${a},${b}`); })); });
+  // across presets (every pair, not only against the default): no repeated answer, choice set, distractor values,
+  // or the same step kind tested with the same pair of wrong rules
+  const QS=TR.flatMap((T,i)=>T.states.filter(s=>!s.auto&&!s.done).map(s=>({i,s,dis:s.choices.filter(c=>c!==s.rule).sort().join(),
+    mis:kindOf(s)+':'+s.wrong.rc+'/'+s.wrong.rt})));
+  QS.forEach((x,a)=>QS.forEach((y,b)=>{ if(a<b&&x.i!==y.i&&(x.s.rule===y.s.rule||x.dis===y.dis||x.s.choices.slice().sort().join()===y.s.choices.slice().sort().join()||x.mis===y.mis))
+    fails.push(`preset ${y.i} step ${y.s.no} repeats preset ${x.i} step ${x.s.no} (${y.mis})`); }));
+  // ---- answer position: per preset, pooled presets + aggregates, random inputs ----
+  const posP=[0,0,0,0]; TR.forEach((T,i)=>{ T.states.filter(s=>!s.auto&&!s.done).forEach(s=>posP[s.choices.indexOf(s.rule)]++); const g=aggFor(T); posP[g.choices.indexOf(g.answer)]++; });
+  const nP=posP.reduce((a,b)=>a+b,0); want(Math.max(...posP)-Math.min(...posP)<=2,`preset answer positions ${posP} (n=${nP})`);
+  const GR=guesserStats(RAND), GP=guesserStats(PRESET_SRC);
+  want(GR.n>=200,`random inputs give only ${GR.n} asked steps`);
+  want(Math.max(...GR.pos)/GR.n<0.27&&Math.min(...GR.pos)/GR.n>0.23,`random answer positions ${GR.pos}`);
+  // ---- no leak through the choice set: every guesser stays near chance, pooled and per step kind ----
+  // rtUnchanged ("R_T stays") is the fast-recovery rule itself, so it is judged only on the other kinds.
+  // AI / HI have a structural floor: their wrong values rarely fall on all four sides of the answer while every option
+  // keeps R_C < R_T (R_AI, R_HAI vs the small R_T - R_C gap), so a side guesser can reach 1/3 (AI) or about 1/2 (HI, rare).
+  const LIM={CUT:0.05,FR:0.05,AI:0.15,HI:0.25};
+  for(const g in GUESSERS){ const pct=x=>(x*100).toFixed(1)+'%';
+    if(g!=='rtUnchanged') want(GR.rate[g]<=GR.chance+0.04,`guesser ${g} ${pct(GR.rate[g])} on random inputs (chance ${pct(GR.chance)})`);
+    for(const kd in GR.kind){ const K=GR.kind[kd]; if(K.n<50||(g==='rtUnchanged'&&kd==='FR')) continue;
+      want(K.rate[g]<=K.chance+LIM[kd],`guesser ${g} ${pct(K.rate[g])} on random ${kd} steps (n=${K.n}, chance ${pct(K.chance)})`); }
+    const hp=g==='rtUnchanged'?GP.hit[g]-(GP.kind.FR?GP.kind.FR.hit[g]:0):GP.hit[g], np=g==='rtUnchanged'?GP.n-(GP.kind.FR?GP.kind.FR.n:0):GP.n;
+    want(hp<=Math.ceil(np*GP.chance)+1,`guesser ${g} ${hp}/${np} on presets (chance ${(np*GP.chance).toFixed(1)})`); }
+  // on the presets the AI and HI steps use different sides (corners) of the 2x2, so their structural floor does not show there
+  for(const kd of ['AI','HI']){ const cs=TR.flatMap(T=>T.states.filter(s=>!s.auto&&!s.done&&kindOf(s)===kd).map(s=>{ const n=T.states[s.no], p=s.choices.map(parseOpt);
+      const rc=p.find(o=>f2(o.rc)!==f2(n.RC)).rc, rt=p.find(o=>f2(o.rt)!==f2(n.RT)).rt; return (rc>n.RC?1:0)+''+(rt>n.RT?1:0); }));
+    want(new Set(cs).size===cs.length,`preset ${kd} steps repeat a corner: ${cs}`); }
+  // experiment 2's aggregate answer ("never exactly 50%") must not rule out an option of its scored steps
+  want(TR[2].states.filter(s=>!s.auto&&!s.done).every(s=>s.wrong.rc!=='half'),'exp alpha: no "half" distractor after the aggregate');
+  want(GR.rate.onScreen<=GR.chance+0.04,`on-screen guesser ${(GR.rate.onScreen*100).toFixed(1)}% on random inputs`);
+  want(GR.kind.CUT.pos.every(x=>x/GR.kind.CUT.n>0.2)&&GR.kind.FR.pos.every(x=>x/GR.kind.FR.n>0.2),`answer positions per kind ${GR.kind.CUT.pos} / ${GR.kind.FR.pos}`);
+  // ---- aggregate questions ----
+  const AG=TR.map(aggFor);
+  want(AG.every(a=>a&&a.choices.length===4&&new Set(a.choices).size===4&&a.choices.includes(a.answer)),'aggregates well-formed');
+  want(AG.map(a=>a.answer).join('|')===['仍低于它','additive increase','逐次变大，但都不到 50%','约 1/16','增速定时器到期（T 越过 F）','增速定时器计数 T'].join('|'),'aggregate answers: '+AG.map(a=>a.answer));
+  want(aggFor(trace(parseInput('g=1/16 cnp=0,130 end=520')))===null&&parseInput('g=1/16 cnp=0,130 end=520').ask===null,'custom input: no aggregate, generic step choice');
+  for(const g of ['first','last','longest','shortest']) want(AG.filter(a=>GUESSERS[g](a.choices)===a.choices.indexOf(a.answer)).length<=3,`aggregate guesser ${g}`);
+  // ---- numbers quoted in the prose ----
+  const D=TR[0].states; const A=k=>D[k]; // A(k) = state after step k; D[k-1] = step k itself
+  want(D.length===12,'default has 11 steps');
+  want(D[0].time===0&&D[0].ev.cnp&&f2(A(1).RC)==='50.00'&&f2(A(1).RT)==='100.00'&&A(1).a===1,'step 1: CNP 100->50, alpha stays 1');
+  want(D[1].time===55&&D[1].ev.alpha&&D[1].ev.timer&&f2(A(2).RC)==='75.00'&&f4(A(2).a)==='0.9375','step 2 t=55 FR 75, alpha .9375');
+  want(D[2].time===110&&f2(A(3).RC)==='87.50'&&f4(A(3).a)==='0.8789','step 3 t=110 FR 87.5, alpha .8789');
+  want(D[3].time===120&&D[3].ev.cnp&&!D[3].ev.timer&&f2(A(4).RT)==='87.50'&&f2(A(4).RC)==='49.05'&&f4(A(4).a)==='0.8865','step 4: CNP RT=87.5 RC=49.05 alpha .8865');
+  const P0=parseInput(PRESET_SRC[0]), W=(k,w)=>applyStep({...D[k-1]},D[k-1].ev,D[k-1].time,P0,w);
+  want(f2(W(4,'half').RC)==='43.75'&&f2(W(4,'fullAlpha').RC)==='10.60'&&f2(W(4,'noRT').RT)==='100.00'&&f2(W(4,'newAlpha').RC)==='48.72'&&f4(W(4,null).a)==='0.8865','step 4 wrong rules: 43.75, 10.60, R_T stays 100, 48.72 with alpha .8865');
+  want(f2(W(5,'frAdd').RC)==='49.09'&&f2(W(5,'staleRT').RC)==='74.52'&&f2(W(5,'toLine').RC)==='74.52','step 5 wrong rules: 49.09, 74.52');
+  want(D.slice(0,-1).filter(s=>s.auto).map(s=>s.no).join()==='1,2,3,6,7,8,11','default auto-plays steps 1-3, 6-8, 11');
+  // the walkthrough explains the distractors actually on screen
+  const opt=(S,no)=>S[no-1].choices.map(parseOpt), has=(S,no,k,v)=>opt(S,no).some(o=>f2(o[k])===v);
+  want(has(D,4,'rc','51.45')&&has(D,4,'rt','56.05')&&f2(W(4,'extraDecay').RC)==='51.45'&&f2(W(4,'cutRT').RT)==='56.05','step 4 options: 51.45 (extra decay), 56.05 (cut target)');
+  want(has(D,5,'rc','74.52')&&has(D,5,'rt','87.46')&&f2(W(5,'rtDown').RT)==='87.46','step 5 options: 74.52, R_T 87.46 (rtDown)');
+  want(has(D,9,'rc','86.32')&&has(D,9,'rt','87.54')&&f2(W(9,'earlyAI').RC)==='86.32'&&f2(W(9,'earlyAI').RT)==='87.54'&&D[8].Tc===4,'step 9 options: 86.32 / 87.54 = early additive increase at T=5');
+  want(has(D,10,'rc','86.90')&&has(D,10,'rt','87.50')&&f2(W(10,'alwaysFR').RC)==='86.90'&&f2(W(10,'alwaysFR').RT)==='87.50','step 10 options: 86.90 / 87.50 = still fast recovery');
+  want([4,5,6,7,8].every(k=>D[k].acts.join()==='α,FR')&&[5,6,7,8,9].map(k=>f2(A(k).RC)).join()==='68.27,77.89,82.69,85.10,86.30','steps 5-9 FR 68.27..86.30');
+  want(D[4].time===175&&D[8].time===395,'steps 5-9 at 175..395');
+  want(closeTo(87.5-A(9).RC,(87.5-A(4).RC)/32)&&f2(87.5-A(4).RC)==='38.45'&&f2(87.5-A(9).RC)==='1.20','gap 38.45 -> 38.45/32 = 1.20');
+  want(D[9].time===450&&D[10].time===505,'steps 10-11 at 450, 505');
+  want(D[9].acts.join()==='α,AI'&&A(10).Tc===6&&f2(A(10).RT)==='87.54'&&f2(A(10).RC)==='86.92'&&D[10].acts.join()==='α,AI'&&A(11).Tc===7&&f2(A(11).RT)==='87.58'&&f2(A(11).RC)==='87.25','steps 10-11 AI');
+  want(f2(A(11).RC)==='87.25'&&f2(A(3).RC)==='87.50'&&A(11).RC<A(3).RC,'default aggregate: final 87.25 below 87.50');
+  want(D.slice(0,-1).every(s=>!s.ev.byte),'default: byte counter never fills');
+  want(f2((1-A(4).RC/87.5)*100)==='43.95','second cut 43.95%');
+  // exp FR: single CNP from 100
+  const E1=TR[1].states; const r1=[1,2,3,4,5,6,7].map(k=>E1[k].RC);
+  want(r1.map(x=>+x.toFixed(4)).join()==='50,75,87.5,93.75,96.875,98.4375,99.2188','exp FR sequence');
+  want(f2(E1[7].RC)==='99.22'&&f2(E1[8].RC)==='99.61'&&E1[8].RT===100,'exp FR: 99.22 at step 7, 99.61 at step 8, R_T stays 100');
+  want(E1[5].acts.join()==='α,FR'&&E1[6].acts.join()==='α,AI'&&E1[7].RT===100&&E1[6].time===330&&6*55===330,'exp FR: step 7 (t=330) AI, RT capped at 100');
+  want(f2(50/32)==='1.56'&&(50/32).toFixed(4)==='1.5625','exp FR gap 50/32');
+  const nc=applyStep({...E1[6]},E1[6].ev,330,TR[1].P,'noCap');
+  want(f2(nc.RT)==='100.04'&&f2(nc.RC)==='99.24'&&has(E1,7,'rc','99.24')&&has(E1,7,'rt','100.04'),'exp FR: without the cap R_T 100.04, R_C 99.24 (both on screen)');
+  want(TR[1].P.ask.join()==='7','exp FR asks only step 7');
+  // exp alpha memory
+  const E2=TR[2].states, E3=TR[3].states;
+  const c2=cutsOf(E2), c3=cutsOf(E3);
+  want(c2.length===5&&c2[1].t===560&&f4(c2[1].a)==='0.5245'&&f2(c2[1].f*100)==='26.22','exp alpha: alpha .5245 at 560, cut 26.22%');
+  want(c2.map(c=>f2(c.f*100)).join()==='50.00,26.22,27.71,29.10,30.41','exp alpha: cuts 50,26.22,27.71,29.10,30.41');
+  want(E2.slice(11,15).map(s=>f4(s.a)).join()==='0.5245,0.5542,0.5820,0.6082','exp alpha: alpha before each cut');
+  want(f2(E2[11].RC)==='99.95'&&f2(E2[12].RC)==='73.74','exp alpha: 99.95 before, 73.74 after the t=560 cut');
+  want(c3.map(c=>f2(c.f*100)).join()==='50.00,48.08,48.09,48.10,48.10'&&f4(c3[1].a)==='0.9616','exp g=1/256 cuts');
+  want(E2.findIndex(s=>s.time===560)===11,'exp alpha: CNP at 560 is step 12');
+  want(f2(E2.at(-1).RC)==='26.30'&&f2(E3.at(-1).RC)==='7.26','exp g: final RC 26.30 vs 7.26');
+  want((E2.at(-1).RC/E2[11].RC*100).toFixed(0)==='26'&&(E3.at(-1).RC/E3[11].RC*100).toFixed(1)==='7.3','exp g: remaining 26% vs 7.3%');
+  want(E2.slice(11,15).every(st=>st.ev.cnp&&!st.ev.alpha),'exp alpha: steps 12-15 are CNPs only, no alpha timer');
+  const half=g=>Math.log(0.5)/Math.log(1-g);
+  want(half(1/16).toFixed(1)==='10.7'&&(half(1/16)*55/1000).toFixed(2)==='0.59'&&half(1/256).toFixed(0)==='177'&&(half(1/256)*55/1000).toFixed(1)==='9.7','alpha half-life 10.7 periods/0.59 ms vs 177/9.7 ms');
+  want(f4(Math.pow(15/16,10))==='0.5245'&&f4(Math.pow(255/256,10))==='0.9616','alpha decays');
+  const red=q=>q<=5?0:q>200?1:(q-5)/(200-5)*0.01; want((red(100)*100).toFixed(3)==='0.487','RED p(100KB)=0.487%');
+  want((10e6*8/50e9*1e3).toFixed(1)==='1.6'&&Math.round(1.6e3/55)===29,'B=10MB at 50Gb/s = 1.6 ms, ~29 timer periods');
+  want(f2(100e9*1e-6/8/1e3)==='12.50','queue grows 12.5 KB per us');
+  want(Math.floor(40e9*50e-6/8/1500)===166,'40G x 50us = 166 full-size (1500 B) packets');
+  want(f4(E2.at(-1).a)==='0.6327','exp g: alpha back to 0.6327');
+  const P3=TR[3].P, W3=w=>applyStep({...E3[12]},E3[12].ev,E3[12].time,P3,w);
+  want(E3[12].time===610&&E3[12].ev.cnp&&f2(E3[13].RT)==='51.89'&&f2(E3[13].RC)==='26.94'&&P3.ask.join()==='13','exp g=1/256: step 13 (t=610) R_T 51.89, R_C 26.94');
+  want(f2(W3('extraDecay').RC)==='27.04'&&f2(W3('noRT').RT)==='99.95'&&has(E3,13,'rc','27.04')&&has(E3,13,'rt','99.95'),'exp g=1/256 step 13 options: 27.04 (extra decay), 99.95 (no R_T update)');
+  // exp two flows (byte counter)
+  const F1=TR[4].states, F2=TR[5].states;
+  const nb=S=>S.filter(s=>s.ev&&s.ev.byte).length;
+  want(nb(F1)===9&&nb(F2)===2,'flows: byte events 9 vs 2');
+  want(f2(F1.at(-1).RC)==='81.69'&&f2(F1.at(-1).RT)==='82.08'&&f2(F2.at(-1).RC)==='20.11'&&f2(F2.at(-1).RT)==='20.16','flows: final rates');
+  want(F1.findIndex(s=>s.acts&&s.acts.includes('HI'))===13&&F1[13].time===330,'flows: fast flow hyper at step 14, t=330');
+  want(F1.slice(0,-1).filter(s=>s.acts.includes('FR')).length===10&&F2.slice(0,-1).filter(s=>s.acts.includes('FR')).length===6,'flows: FR events 10 vs 6');
+  want(F2.slice(0,-1).every(s=>!s.acts.includes('HI')),'flows: slow never hyper');
+  want(F1[11].time===283&&F1[11].ev.byte&&F1[11].acts.join()==='AI'&&F1[12].BCc===6&&F1[12].Tc===5,'flows: fast flow leaves FR at t=283 with BC=6');
+  want(F1[12].time===323&&F1[12].acts.join()==='AI'&&F1[13].Tc===5&&F1[13].BCc===7,'flows: step 13 (t=323) AI with T=5, BC=7');
+  want(F2[7].time===330&&F2[7].acts.join()==='α,AI'&&F2[8].Tc===6&&F2[8].BCc===1,'flows: slow flow leaves FR at t=330 with T=6');
+  want(F2[4].time===211&&F2[4].ev.byte&&F2[4].acts.join()==='FR'&&F2[4].Tc===3,'flows: slow flow step 5 (t=211) first byte event, T=3, FR');
+  want(F2[8].time===373&&F2[8].ev.byte&&F2[8].acts.join()==='AI'&&F2[9].BCc===2&&F2[9].Tc===6,'flows: slow flow step 9 (t=373) BC 1->2 with T=6 is AI');
+  want(TR[4].P.ask.join()==='14,17'&&TR[5].P.ask.join()==='5,9','flows: asked steps fast 14,17 / slow 5,9');
+  want(F1[2].time===72&&F1[2].ev.byte&&F1[2].acts.join()==='FR','flows: fast flow first byte event at t=72 is FR');
+  want((F1.at(-1).RC/F2.at(-1).RC).toFixed(2)==='4.06','flows: ratio 4.06');
+  want(F1[13].ev.timer&&!F1[13].ev.byte&&F1[14].Tc===6&&F1[14].BCc===7,'flows: fast flow enters hyper at t=330 by the timer (T=6, BC=7)');
+  want((P0.AI/1000).toFixed(2)==='0.04'&&D.slice(9,11).every((st,i)=>closeTo(D[10+i].RT-st.RT,0.04)),'additive increase raises R_T by 0.04 Gb/s');
+  // timer-only presets never reach hyper increase (min(T,BC)=0)
+  want([0,1,2,3].every(i=>TR[i].states.every(s=>!s.acts||!s.acts.includes('HI'))),'timer-only never hyper');
+  return {fails,GR,GP};
+}
+if(typeof window==='undefined'){ const {fails:f}=selfTest(); console.log(f.length?'FAIL\n'+f.join('\n'):'self-test ok'); if(f.length) process.exitCode=1; }
+</script>
+<script>
+const $=s=>document.querySelector(s);
+const TEXCOL={'#000001':'var(--blue)','#000002':'var(--yellow)','#000003':'var(--teal)','#000004':'var(--red)'};
+function renderTex(){
+  document.querySelectorAll('.tex').forEach(el=>{
+    const tex=el.dataset.src||el.textContent; el.dataset.src=tex;
+    if(window.katex){ try{ katex.render(tex,el,{output:'mathml',displayMode:el.classList.contains('display'),throwOnError:false,colorIsTextColor:true});
+      el.querySelectorAll('[mathcolor]').forEach(n=>{const c=TEXCOL[n.getAttribute('mathcolor').toLowerCase()]; if(c){n.removeAttribute('mathcolor'); n.style.color=c;}}); return; }catch(e){} }
+    el.textContent=tex;
+  });
+}
+$('#openAll').addEventListener('click',()=>document.querySelectorAll('details.more').forEach(d=>d.open=true));
+$('#closeAll').addEventListener('click',()=>document.querySelectorAll('details.more').forEach(d=>d.open=false));
+
+const PRESETS=[{name:'默认：两次 CNP',src:PRESET_SRC[0]},{name:'fast recovery',src:PRESET_SRC[1]},{name:'α 的记忆 g=1/16',src:PRESET_SRC[2]},{name:'同上 g=1/256',src:PRESET_SRC[3]},{name:'快流 + 字节计数器',src:PRESET_SRC[4]},{name:'慢流 + 字节计数器',src:PRESET_SRC[5]}];
+// rec: first attempt per question (k, or 'agg'): {guess, ok}; guess null = passed without answering (shown, never scored)
+let T,P,k=0,k0=0,agg=null,rec=new Map(),flash=null;
+const presetBox=$('#presets'), choiceBox=$('#choices');
+PRESETS.forEach((p,j)=>{const b=document.createElement('button');b.className='chip';b.textContent=p.name;b.dataset.p=j;b.addEventListener('click',()=>load(p.src));presetBox.append(b,' ')});
+document.querySelectorAll('[data-load]').forEach(b=>b.addEventListener('click',()=>{load(PRESETS[+b.dataset.load].src);$('#lab').scrollIntoView({behavior:'smooth',block:'start'})}));
+$('#custom').addEventListener('submit',e=>{e.preventDefault();load($('#customInput').value)});
+
+function load(src){
+  let tr; try{ const p=parseInput(src); tr=trace(p); }catch(err){ const e=$('#err'); e.textContent=err.message; e.hidden=false; return; }
+  $('#err').hidden=true; $('#customInput').value=src; T=tr; P=tr.P; agg=aggFor(T);
+  k0=Math.max(0,T.states.findIndex(s=>s.time>=P.start)); k=k0; rec=new Map(); flash=null;
+  presetBox.querySelectorAll('.chip').forEach(b=>b.setAttribute('aria-pressed',String(PRESETS[+b.dataset.p].src===src)));
+  render();
+}
+const last=()=>T.states.length-1;
+const predOn=()=>$('#predict').checked;
+const askable=j=>j>=k0&&j<last()&&!T.states[j].auto;
+const aggPending=()=>predOn()&&!!agg&&k===k0&&!rec.has('agg');
+const predicting=()=>predOn()&&askable(k)&&!rec.has(k)&&!aggPending();
+const answered=()=>predOn()&&askable(k)&&rec.has(k);
+const autoNext=()=>predOn()&&k<last()&&T.states[k].auto;
+const scoreOf=()=>{ const r=[...rec.values()].filter(x=>x.guess!==null); return {n:r.length,ok:r.filter(x=>x.ok).length}; };
+// every question passed by any route (skip, jump, predict off) is closed: later answers cannot score
+function closeUpTo(nk){ if(agg&&k<=k0&&nk>k0&&!rec.has('agg')) rec.set('agg',{guess:null,ok:false});
+  for(let j=k;j<nk;j++) if(askable(j)&&!rec.has(j)) rec.set(j,{guess:null,ok:false}); }
+const esc=t=>String(t).replace(/&/g,'&amp;').replace(/</g,'&lt;');
+function evTag(ev){ const xs=[]; if(ev.alpha) xs.push('α'); if(ev.timer) xs.push('T'); if(ev.byte) xs.push('BC'); if(ev.cnp) xs.push('CNP'); return xs.join('·'); }
+
+function chartSVG(){
+  const W=380, H=250, L=34, R=10, top=12, mainH=160, aTop=196, aH=36;
+  const S=T.states, tEnd=Math.max(P.end,1), x=t=>L+(W-L-R)*t/tEnd, y=v=>top+mainH*(1-v/P.C), ya=a=>aTop+aH*(1-a);
+  let g='';
+  for(const f of [0,0.5,1]){ g+=`<line class="grid" x1="${L}" x2="${W-R}" y1="${y(P.C*f)}" y2="${y(P.C*f)}"/><text x="${L-4}" y="${y(P.C*f)+3}" text-anchor="end">${+(P.C*f).toFixed(1)}</text>`; }
+  g+=`<line class="axis" x1="${L}" x2="${W-R}" y1="${top+mainH}" y2="${top+mainH}"/><text x="${W-R}" y="${top+mainH+12}" text-anchor="end">${tEnd} µs</text><text x="${L}" y="${top+mainH+12}">0</text>`;
+  g+=`<line class="axis" x1="${L}" x2="${W-R}" y1="${aTop+aH}" y2="${aTop+aH}"/><text x="${L-4}" y="${aTop+4}" text-anchor="end">α 1</text><text x="${L-4}" y="${aTop+aH+3}" text-anchor="end">0</text>`;
+  // step paths over the past: state j holds values after step j-1, valid from S[j-1].time
+  const pts=key=>{ let d=`M${x(0)},${key==='a'?ya(S[0].a):y(S[0][key])}`;
+    for(let j=1;j<=k;j++){ const tj=S[j-1].time, v=S[j][key]; d+=` H${x(tj)} V${key==='a'?ya(v):y(v)}`; }
+    const tNow=k>0?S[k-1].time:0; return d+` H${x(tNow)}`; };
+  for(let j=0;j<k;j++){ const st=S[j];
+    if(st.ev.cnp) g+=`<line class="cnp" x1="${x(st.time)}" x2="${x(st.time)}" y1="${top}" y2="${aTop+aH}"/>`;
+    if(st.ev.timer||st.ev.byte) g+=`<circle class="ev" cx="${x(st.time)}" cy="${top+mainH-4}" r="${st.ev.timer&&st.ev.byte?3.6:2.6}"/>`; }
+  g+=`<path class="rt" d="${pts('RT')}"/><path class="rc" d="${pts('RC')}"/><path class="al" d="${pts('a')}"/>`;
+  const tNow=k>0?S[k-1].time:0, s=S[k];
+  g+=`<line class="now" x1="${x(tNow)}" x2="${x(tNow)}" y1="${top}" y2="${aTop+aH}"/>`;
+  g+=`<circle class="dot-rt" cx="${x(tNow)}" cy="${y(s.RT)}" r="3.5"/><circle class="dot-rc" cx="${x(tNow)}" cy="${y(s.RC)}" r="3.5"/><circle class="dot-a" cx="${x(tNow)}" cy="${ya(s.a)}" r="3"/>`;
+  const anc=x(tNow)>W-90?'end':'start', dx=anc==='end'?-6:6;
+  const yRC=y(s.RC), yRT=Math.min(y(s.RT),yRC-12);
+  g+=`<text class="lbl-rt" x="${x(tNow)+dx}" y="${yRT-3}" text-anchor="${anc}">R_T ${f2(s.RT)}</text><text class="lbl-rc" x="${x(tNow)+dx}" y="${yRC+12}" text-anchor="${anc}">R_C ${f2(s.RC)}</text>`;
+  g+=`<text class="lbl-a" x="${x(tNow)+dx}" y="${ya(s.a)-4}" text-anchor="${anc}">α ${f4(s.a)}</text>`;
+  return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="R_C ${f2(s.RC)}，R_T ${f2(s.RT)}，α ${f4(s.a)}">${g}</svg>`;
+}
+function calcLines(st){
+  if(!st||!st.log) return ['<li class="ph">（尚未开始）</li>'];
+  const g=P.g, gs=Number.isInteger(1/g)?`1/${1/g}`:String(+g.toFixed(4));
+  return st.log.map(e=>{ const b=e.b, a=e.e;
+    if(e.k==='α') return `<li><span class="ph">α 定时器：</span><span class="c-a">α</span> ← (1−${gs})·<span class="c-a">${f4(b.a)}</span> = <span class="c-a">${f4(a.a)}</span></li>`;
+    if(e.k==='CUT') return `<li><span class="ph">CNP：</span><span class="c-rt">R_T</span> ← <span class="c-rc">${f2(b.RC)}</span>；<span class="c-rc">R_C</span> ← <span class="c-rc">${f2(b.RC)}</span>×(1 − <span class="c-a">${f4(b.a)}</span>/2) = <span class="c-rc">${f2(a.RC)}</span>；<span class="c-a">α</span> ← (1−${gs})·<span class="c-a">${f4(b.a)}</span> + ${gs} = <span class="c-a">${f4(a.a)}</span>；<span class="c-ev">T、BC</span> 清零</li>`;
+    const who=a.Tc!==b.Tc?`<span class="c-ev">T=${a.Tc}</span>`:`<span class="c-ev">BC=${a.BCc}</span>`;
+    const cond=`max(T,BC)=${Math.max(a.Tc,a.BCc)}，min(T,BC)=${Math.min(a.Tc,a.BCc)}，F=${P.F}`;
+    if(e.k==='FR') return `<li><span class="ph">${who}，${cond} → fast recovery：</span><span class="c-rc">R_C</span> ← (<span class="c-rt">${f2(b.RT)}</span> + <span class="c-rc">${f2(b.RC)}</span>)/2 = <span class="c-rc">${f2(a.RC)}</span></li>`;
+    const step=e.k==='HI'?P.HAI:P.AI, nm=e.k==='HI'?'hyper increase':'additive increase';
+    return `<li><span class="ph">${who}，${cond} → ${nm}：</span><span class="c-rt">R_T</span> ← min(${P.C}, <span class="c-rt">${f2(b.RT)}</span> + ${(step/1000).toFixed(3)}) = <span class="c-rt">${f2(a.RT)}</span>；<span class="c-rc">R_C</span> ← (<span class="c-rt">${f2(a.RT)}</span> + <span class="c-rc">${f2(b.RC)}</span>)/2 = <span class="c-rc">${f2(a.RC)}</span></li>`;
+  });
+}
+const stepLine=j=>`第 ${j+1} 步 · t = ${T.states[j].time} µs：${T.states[j].desc}`;
+// option text with the quantity names in their colors; the values stay as they are
+const optHTML=c=>esc(c).replace(/^R_C /,'<span class="c-rc">R_C</span> ').replace(/ R_T /,' <span class="c-rt">R_T</span> ');
+// draw a choice list; r = {guess, ok} marks the guess and the answer, open = clickable
+function drawChoices(list,ans,r,open){
+  choiceBox.innerHTML='';
+  list.forEach(c=>{ const b=document.createElement('button'); b.type='button'; b.className='choice'; b.innerHTML=optHTML(c); b.tabIndex=open?0:-1;
+    if(r){ if(r.guess!==null&&c===r.guess) b.classList.add(r.ok?'good':'bad'); if(c===ans&&r.guess!==c) b.classList.add('good'); }
+    else if(ans!==null&&c===ans) b.classList.add('fired');
+    if(open) b.addEventListener('click',()=>guess(c)); choiceBox.append(b); });
+}
+function render(){
+  const s=T.states[k], prev=k>0?T.states[k-1]:null, fb=!!flash;
+  const aq=!fb&&aggPending(), pred=!fb&&predicting(), seen=!fb&&answered(), auto=!fb&&!aq&&autoNext();
+  $('#lab').classList.toggle('predicting',aq||pred);
+  // only past and current events are drawn, then one uncounted placeholder: how many events follow (e.g. how often the
+  // byte counter fills) would answer the aggregate questions
+  $('#ops').innerHTML=T.states.slice(0,Math.min(k+1,last())).map((st,j)=>`<span class="op${st.ev.cnp?' cnp':(st.ev.timer||st.ev.byte?' inc':'')}${j<k?' past':''}${j===k&&!s.done?' cur':''}">${st.time} ${evTag(st.ev)}</span>`).join('')+(k<last()-1?'<span class="op fut">…</span>':'');
+  $('#view').innerHTML=chartSVG();
+  const ch=key=>prev&&Math.abs(prev[key]-s[key])>1e-12?' chg':'';
+  $('#regs').innerHTML=`<span class="k">t</span><span class="v">${k>0?prev.time:0} µs</span>`+
+    `<span class="k c-rc">R_C</span><span class="v c-rc${ch('RC')}">${f2(s.RC)} Gb/s</span>`+
+    `<span class="k c-rt">R_T</span><span class="v c-rt${ch('RT')}">${f2(s.RT)} Gb/s</span>`+
+    `<span class="k c-a">α</span><span class="v c-a${ch('a')}">${f4(s.a)}</span>`+
+    `<span class="k c-ev">T · BC</span><span class="v c-ev${ch('Tc')||ch('BCc')}">${s.Tc} · ${s.BCc}　（F = ${P.F}）</span>`+
+    `<span class="k">参数</span><span class="v">C=${P.C} g=${Number.isInteger(1/P.g)?'1/'+(1/P.g):+P.g.toFixed(4)} K=${P.K} τ=${P.T} R_AI=${P.AI} R_HAI=${P.HAI} Mb/s B=${P.B>=1e6?(P.B/1e6)+'MB':(P.B/1e3)+'KB'}</span>`;
+  $('#calc').innerHTML=calcLines(prev).join('');
+  $('#calcTitle').textContent=prev?`第 ${k} 步的计算${prev.auto?'（自动演示，不计分）':''}`:'这一步的计算';
+  let title='', next='';
+  if(fb&&flash.agg){ title='整体预测'; next=agg.q; drawChoices(agg.choices,agg.answer,flash,false); }
+  else if(aq){ title='整体预测'; next=agg.q; drawChoices(agg.choices,null,null,true); }
+  else if(pred){ title='这些事件之后，R_C 和 R_T 变成多少？'; next=stepLine(k); drawChoices(s.choices,null,null,true); }
+  else if(seen){ title='这一步已经揭晓（只计第一次作答）'; next=stepLine(k); drawChoices(s.choices,s.rule,rec.get(k),false); }
+  else if(auto){ title='下一步（自动演示，不计分）'; next=stepLine(k); choiceBox.innerHTML=''; }
+  else if(prev){ title=fb?'刚才这一步的结果':prev.auto?'刚才这一步（自动演示，不计分）':'刚才这一步的结果'; next=stepLine(k-1);
+    drawChoices(prev.choices,prev.rule,fb?flash:(rec.get(k-1)||null),false); }
+  else { title='下一步'; choiceBox.innerHTML=''; }
+  $('#choicesTitle').textContent=title;
+  $('#nextop').textContent=next; $('#nextop').hidden=!next;
+  $('#bBack').disabled=k===0; $('#bEnd').disabled=k>=last();
+  $('#bNext').disabled=k>=last()&&!fb; $('#bNext').textContent=fb?'继续 →':((aq||pred)?'跳过，直接看答案 →':'下一步 →');
+  const st=$('#status'), where=s.done?`共 ${last()} 步`:`已走 ${k} 步`;
+  if(flash) st.innerHTML=(flash.guess===null?`答案是绿框的那一项（未作答，不计分）`:flash.ok?`<span class="good">✓ 正确</span>`:`<span class="bad">✗ 不对</span>，绿色的是正确结果`)+` · ${where}`;
+  else if(s.done) st.textContent=`结束（t = ${s.time} µs）· R_C ${f2(s.RC)} · R_T ${f2(s.RT)} · α ${f4(s.a)}`;
+  else st.textContent=where;
+  const sc=scoreOf(), passed=[...rec.values()].filter(x=>x.guess===null).length;
+  $('#score').textContent=[sc.n?`预测 ${sc.ok}/${sc.n}`:'',passed?`未答 ${passed}`:''].filter(Boolean).join(' · ');
+}
+function guess(c){
+  if(flash) return;
+  if(aggPending()){ const r={guess:c,ok:c===agg.answer}; rec.set('agg',r); flash={...r,agg:true}; render(); return; }
+  if(!predicting()) return;
+  const r={guess:c,ok:c===T.states[k].rule}; rec.set(k,r); flash={...r}; k++; render();
+}
+function step(d){
+  if(flash&&d>0){ flash=null; render(); return; }
+  flash=null;
+  if(d>0&&aggPending()){ rec.set('agg',{guess:null,ok:false}); flash={guess:null,ok:false,agg:true}; render(); return; }
+  if(d>0&&predicting()){ rec.set(k,{guess:null,ok:false}); flash={guess:null,ok:false}; k++; render(); return; } // skipped: reveal, never score
+  const nk=Math.max(0,Math.min(last(),k+d)); if(nk>k) closeUpTo(nk); k=nk; render();
+}
+$('#bNext').addEventListener('click',()=>step(1));
+$('#bBack').addEventListener('click',()=>step(-1));
+$('#bReset').addEventListener('click',()=>{k=k0;flash=null;rec=new Map();render()});
+$('#bEnd').addEventListener('click',()=>{flash=null;closeUpTo(last());k=last();render()});
+$('#predict').addEventListener('change',()=>{flash=null;render()});
+document.addEventListener('keydown',e=>{ if(e.target.closest('input,textarea'))return; if(e.key==='ArrowRight')step(1); if(e.key==='ArrowLeft')step(-1); });
+renderTex();
+load(PRESETS[0].src);
+</script>

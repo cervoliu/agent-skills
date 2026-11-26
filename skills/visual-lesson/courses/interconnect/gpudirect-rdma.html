@@ -1,0 +1,934 @@
+<meta charset="utf-8">
+<title>GPUDirect RDMA</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Noto+Sans+SC:wght@400;500;700&family=Noto+Serif+SC:wght@600;900&display=swap">
+<style>
+/* Layout: one reading column (≤720px) interleaved with wide "stage" widgets (≤1080px); sticky top bar */
+:root{
+  --bg:#f3f5f6; --panel:#ffffff; --stage:#e9eef1; --ink:#1a1e23; --muted:#5a6570; --line:#d3dae0;
+  --blue:#1b7aa0; --yellow:#a07400; --teal:#0d7c66; --red:#c0392b; --green:#3b8226; --brown:#985a1c;
+  --f-body:"Noto Sans SC", -apple-system, "PingFang SC", system-ui, sans-serif;
+  --f-head:"Noto Serif SC", "Songti SC", serif;
+  --f-mono:"JetBrains Mono", ui-monospace, Menlo, monospace;
+}
+@media (prefers-color-scheme: dark){ :root:not([data-theme="light"]){
+  --bg:#101317; --panel:#171b21; --stage:#0b0e11; --ink:#e7e5e0; --muted:#97a1ab; --line:#29303a;
+  --blue:#58c4dd; --yellow:#f0d25a; --teal:#5cd0b3; --red:#fc6255; --green:#83c167; --brown:#d1955b; color-scheme:dark } }
+:root[data-theme="dark"]{
+  --bg:#101317; --panel:#171b21; --stage:#0b0e11; --ink:#e7e5e0; --muted:#97a1ab; --line:#29303a;
+  --blue:#58c4dd; --yellow:#f0d25a; --teal:#5cd0b3; --red:#fc6255; --green:#83c167; --brown:#d1955b; color-scheme:dark }
+
+body{background:var(--bg);color:var(--ink);font-family:var(--f-body);font-size:16px;line-height:1.75;
+  padding-left:max(16px, env(safe-area-inset-left, 0px));padding-right:max(16px, env(safe-area-inset-right, 0px))}
+body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top, 0px);z-index:10;background:var(--bg)}
+.top{position:sticky;top:env(safe-area-inset-top, 0px);z-index:5;background:var(--bg);border-bottom:1px solid var(--line);
+  display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;justify-content:space-between;padding-block:10px;max-width:1080px;margin:0 auto}
+.crumb{font-size:13px;color:var(--muted);letter-spacing:.04em}
+.crumb b{color:var(--ink);font-weight:500}
+main{max-width:1080px;margin:0 auto;padding-block:8px 80px}
+.col{max-width:720px;margin:0 auto}
+.kicker{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--blue);margin:40px 0 4px}
+h1{font-family:var(--f-head);font-weight:900;font-size:clamp(30px,5vw,44px);line-height:1.2;margin:0 0 12px;text-wrap:balance}
+h2{font-family:var(--f-head);font-weight:600;font-size:22px;margin:48px 0 8px;text-wrap:balance}
+h3{font-size:12px;font-weight:500;letter-spacing:.1em;color:var(--muted);margin:0 0 8px}
+p{margin:10px 0}
+.lede{font-size:18px;color:var(--muted)}
+code,.mono{font-family:var(--f-mono);font-size:.9em}
+.tex.display{display:block;overflow-x:auto;padding:6px 0;margin:6px 0;font-size:1.12em}
+math{font-family:"STIX Two Math","Cambria Math","Latin Modern Math",math}
+.k-blue{color:var(--blue)} .k-yellow{color:var(--yellow)} .k-teal{color:var(--teal)} .k-red{color:var(--red)}
+.takeaway{border-top:2px solid var(--ink);border-bottom:1px solid var(--line);padding:10px 0;margin:24px 0;font-weight:500}
+pre.code{font-family:var(--f-mono);font-size:13px;line-height:1.6;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 12px;overflow-x:auto}
+ul.plain{padding-left:1.2em;margin:8px 0} ul.plain li{margin:4px 0}
+.loadrow{margin:12px 0 4px}
+
+/* content tree: expandable nodes sit right under the paragraph they deepen; nesting draws the tree */
+details.more{margin:10px 0;border-left:1px solid var(--line);padding-left:14px}
+details.more>summary{cursor:pointer;list-style:none;color:var(--blue);font-weight:500;font-size:15px;padding:2px 0;display:flex;gap:8px;align-items:baseline}
+details.more>summary::-webkit-details-marker{display:none}
+details.more>summary::before{content:"+";font-family:var(--f-mono);color:var(--muted);width:1ch;flex:none}
+details.more[open]>summary::before{content:"−"}
+details.more>summary:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+details.more>.body{padding:2px 0 6px}
+details.more>.body>p:first-child{margin-top:4px}
+details.more details.more>summary{font-size:14.5px}
+.treebtns{display:flex;gap:6px}
+
+/* stage widget (stepper) */
+.stage{background:var(--stage);border:1px solid var(--line);border-radius:14px;padding:18px;margin:24px 0;position:relative}
+.stage-head{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:14px}
+.chip{font:inherit;font-size:13px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:4px 10px;cursor:pointer}
+.chip[aria-pressed="true"]{border-color:var(--blue);color:var(--blue)}
+.chip:focus-visible,.btn:focus-visible,.choice:focus-visible,input:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+#custom{display:flex;gap:6px;flex:1 1 260px;min-width:0}
+#custom input{flex:1;min-width:0;font-family:var(--f-mono);font-size:13px;padding:4px 8px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--ink)}
+.err{color:var(--red);font-size:13px;margin:0 0 10px}
+.pane{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px;min-width:0}
+.lab{display:grid;grid-template-columns:minmax(0,1fr) 260px;gap:14px;align-items:start}
+@media (max-width:760px){.lab{grid-template-columns:minmax(0,1fr)}}
+.choices{display:grid;gap:6px}
+.choice{font:inherit;text-align:left;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:6px 10px;cursor:default}
+.predicting .choice{cursor:pointer}
+.predicting .choice:hover{border-color:var(--yellow)}
+.choice.fired{border-color:var(--ink);box-shadow:0 0 0 1px var(--ink)}
+.choice.good{border-color:var(--green);box-shadow:0 0 0 2px var(--green)}
+.choice.bad{border-color:var(--red);box-shadow:0 0 0 2px var(--red)}
+.controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:16px}
+.btn{font:inherit;font-size:14px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:5px 12px;cursor:pointer}
+.btn.primary{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.btn:disabled{opacity:.4;cursor:default}
+.toggle{display:flex;gap:6px;align-items:center;font-size:14px;margin-left:4px}
+.status{flex:1 1 220px;font-size:14px;color:var(--muted);min-width:0}
+.status .good{color:var(--green)} .status .bad{color:var(--red)}
+.score{font-family:var(--f-mono);font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
+.prereq{font-size:13px;color:var(--muted);margin:-2px 0 0}
+.prereq:empty{display:none}
+.prereq a,.dag a{color:var(--blue)}
+.dag{margin-top:56px;border-top:1px solid var(--line);padding-top:14px;display:grid;gap:6px;font-size:13px;color:var(--muted)}
+.dag .row{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline}
+.dag .lbl{min-width:3.5em}
+.dag .none{opacity:.7}
+@media (prefers-reduced-motion: reduce){*{animation:none!important;transition:none!important}}
+/* ---- gpudirect-rdma: two-socket PCIe tree, address windows, TLP path ----
+   lesson colors: blue = TLP address, yellow = port window [base, limit], teal = path taken / link bytes,
+   red = Root Complex crossings (B_RC; an RC box turns red only once a TLP passes it); brown = socket-link crossings (B_sock);
+   ink = current focus (where the TLP is now). TeX: #000001 blue a, #000002 yellow base/limit, #000003 teal B_PCIe, #000004 red B_RC, #000005 brown B_sock */
+.syntax{font-size:12px;color:var(--muted);margin:-4px 0 10px;font-family:var(--f-mono)}
+.predicting .choice:hover{border-color:var(--ink)}
+.choice{font-size:14px;line-height:1.5}
+.ops{display:flex;flex-wrap:wrap;gap:4px;margin:0 0 12px}
+.op{font-family:var(--f-mono);font-size:12px;line-height:1.4;padding:2px 6px;border:1px solid var(--line);border-radius:6px;background:var(--panel);color:var(--muted)}
+.op .ad{color:var(--blue)}
+.op.past{opacity:.5}
+.op.cur{border-color:var(--ink);box-shadow:0 0 0 2px var(--ink);color:var(--ink)}
+.op.ur{text-decoration:line-through;text-decoration-color:var(--muted)}
+.nextop{font-family:var(--f-mono);font-size:13px;margin:0 0 10px;padding:6px 8px;border:1px dashed var(--muted);border-radius:8px;overflow-wrap:anywhere}
+.nextop .ad{color:var(--blue);font-weight:600}
+.topo{overflow-x:auto}
+.topo svg{display:block;width:100%;min-width:540px;height:auto}
+.topo text{font-family:var(--f-mono);fill:var(--ink)}
+.topo .ln{stroke:var(--line);stroke-width:2.5;fill:none}
+.topo .ln.sock{stroke-width:5;stroke-dasharray:2 4;stroke-linecap:round}
+.topo .ln.old{stroke:color-mix(in oklab,var(--teal) 40%,var(--line))}
+.topo .ln.on{stroke:var(--teal);stroke-width:5}
+.topo .ln.sock.on{stroke:var(--brown)}
+.topo .ln.sock.old{stroke:color-mix(in oklab,var(--brown) 40%,var(--line))}
+.topo .ln.cpl{stroke-dasharray:6 4}
+.topo .nd rect{fill:var(--panel);stroke:var(--muted);stroke-width:1.5}
+.topo .nd.mem rect{fill:var(--stage)}
+.topo .nd.sw rect{fill:color-mix(in oklab,var(--muted) 10%,var(--panel))}
+.topo .nd.visited rect{stroke:var(--teal);stroke-width:2.5}
+.topo .nd.rc.visited rect{fill:color-mix(in oklab,var(--red) 16%,var(--panel));stroke:var(--red)}
+.topo .nd.cur rect{stroke:var(--ink);stroke-width:3.5}
+.topo .nd.fail rect{stroke:var(--muted);stroke-width:3.5;stroke-dasharray:5 3}
+.topo .nm{font-size:13px;font-weight:600}
+.topo .sm{font-size:10px;fill:var(--muted)}
+.topo .pt{font-size:9.5px;fill:var(--muted)}
+.topo .pkt{fill:var(--ink)} .topo .pkttx{fill:var(--bg);font-size:10px;font-weight:600}
+.topo .sockbox{fill:none;stroke:var(--line);stroke-dasharray:3 4}
+.legend{display:flex;flex-wrap:wrap;gap:4px 12px;font-size:12px;color:var(--muted);margin-top:6px}
+.legend i{display:inline-block;width:16px;height:0;border-top:4px solid;margin-right:4px;vertical-align:3px}
+.lg-on{border-color:var(--teal)!important} .lg-old{border-color:color-mix(in oklab,var(--teal) 40%,var(--line))!important} .lg-sock{border-color:var(--brown)!important;border-top-style:dotted!important} .lg-sockold{border-color:color-mix(in oklab,var(--brown) 40%,var(--line))!important;border-top-style:dotted!important}
+table.win{border-collapse:collapse;font-size:12.5px;width:100%;margin:0 0 10px}
+table.win td{padding:2px 4px;border-bottom:1px dotted var(--line);vertical-align:top}
+table.win td.w{font-family:var(--f-mono);color:var(--yellow);white-space:nowrap}
+table.win tr.self td{color:var(--muted)}
+table.win tr.self td.w{color:color-mix(in oklab,var(--yellow) 70%,var(--muted))}
+.acsflag{font-size:12px;color:var(--muted);margin:-4px 0 8px}
+.acsflag b{color:var(--ink)}
+.sub{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:14px;margin-top:14px}
+@media (max-width:760px){.sub{grid-template-columns:minmax(0,1fr)}}
+table.res{border-collapse:collapse;font-size:12.5px;min-width:520px;width:100%}
+table.res th,table.res td{padding:3px 6px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
+table.res th{font-weight:500;color:var(--muted)}
+table.res td.n{font-family:var(--f-mono);font-variant-numeric:tabular-nums;text-align:right}
+table.res .pth{font-family:var(--f-mono);font-size:11.5px;color:var(--teal)}
+table.res .bad{color:var(--muted);font-weight:600}
+table.res tr.pend td{color:var(--muted)}
+.ctrs{font-family:var(--f-mono);font-size:12.5px;line-height:1.9;font-variant-numeric:tabular-nums}
+.ctrs .t{color:var(--teal);font-weight:600} .ctrs .r{color:var(--red);font-weight:600} .ctrs .b{color:var(--brown);font-weight:600} .ctrs .m{color:var(--muted)}
+.ctrs b{font-weight:600}
+table.cmp{border-collapse:collapse;font-size:14px;margin:8px 0;min-width:440px}
+table.cmp th,table.cmp td{border-bottom:1px solid var(--line);padding:4px 10px;text-align:left}
+table.cmp td.n{font-family:var(--f-mono);font-variant-numeric:tabular-nums;text-align:right}
+table.cmp td.w{font-family:var(--f-mono);color:var(--yellow);white-space:nowrap}
+.tscroll{overflow-x:auto}
+.lab{grid-template-columns:minmax(0,1fr) 340px}
+@media (max-width:760px){.lab{grid-template-columns:minmax(0,1fr)}}
+</style>
+
+<div class="top">
+  <div class="crumb">高性能网络与互联课程 · <b>GPUDirect RDMA</b></div>
+  <div class="treebtns"><button class="chip" id="openAll">全部展开</button><button class="chip" id="closeAll">全部收起</button></div>
+</div>
+
+<main>
+<div class="col">
+  <p class="kicker">GPUDirect RDMA · PCIe peer-to-peer</p>
+  <h1>显存也只是一段 PCIe 地址</h1>
+  <p class="lede">网卡不知道什么是 GPU。它只会对一个总线地址发 DMA 写。GPUDirect RDMA 做的事情，是让显存在 PCIe 上拥有地址，并把这些地址交给网卡。剩下的路由由 PCIe 交换机和 Root Complex 完成：每个端口有一段地址窗口，TLP（Transaction Layer Packet，PCIe 上传输的请求包）的地址落进哪个窗口，就从哪个端口出去。</p>
+  <p class="prereq"><!--PREREQ-->前置：<a href="https://claude.ai/artifact/5QAZ7hhMUt9gDj8KQQzsXg">PCIe 事务：TLP、Posted 与 Non-Posted</a> <span aria-hidden="true">·</span> <a href="https://claude.ai/artifact/35wswfBdYCQa1oPGtqD55g">内存注册：lkey、rkey 与地址翻译</a><!--/PREREQ--></p>
+
+  <h2>问题：数据到了本机，却先进了主存</h2>
+  <p>两台机器做梯度交换。远端把一块梯度用 RDMA WRITE 写过来，本机 GPU 上的 kernel 要用它。不用 GPUDirect 时，网卡只能写进注册过的主存，接下来还要 CPU 再发起一次拷贝：</p>
+<pre class="code">// 接收端：先落到主存里的 bounce buffer（中转缓冲区）
+char *host_buf;
+cudaMallocHost((void **)&amp;host_buf, n);   // 页锁定主存：GPU 的拷贝引擎（专做 DMA 搬运的硬件单元）可以直接 DMA 读它
+struct ibv_mr *mr = ibv_reg_mr(pd, host_buf, n, IBV_ACCESS_LOCAL_WRITE | IBV_ACCESS_REMOTE_WRITE);
+/* ... 远端 RDMA WRITE 写进 host_buf，等到完成通知 ... */
+cudaMemcpy(d_grad, host_buf, n, cudaMemcpyHostToDevice);   // 第二次搬运：GPU 的拷贝引擎读主存
+my_kernel&lt;&lt;&lt;grid, block&gt;&gt;&gt;(d_grad);</pre>
+  <p>同一份字节过了两遍 PCIe：一遍是网卡写主存，一遍是 GPU 读主存；主存带宽也被用了两遍（写入一次、读出一次），中间还多一次同步。有了 GPUDirect RDMA，注册的直接就是显存指针：</p>
+<pre class="code">cudaMalloc(&amp;d_grad, n);
+struct ibv_mr *mr = ibv_reg_mr(pd, d_grad, n, IBV_ACCESS_LOCAL_WRITE | IBV_ACCESS_REMOTE_WRITE);
+/* 远端 RDMA WRITE 直接写进显存 */</pre>
+  <p>第二段代码能工作，要回答一个问题：<b>网卡发出的 MemWr（内存写请求 TLP；读请求叫 MemRd）带着一个地址，这个地址怎样把它引到 GPU 而不是主存？</b>答案不在网卡里，在 PCIe 拓扑里。</p>
+  <details class="more"><summary>两条注册路径：nvidia-peermem 与 dma-buf</summary><div class="body">
+    <p>上面直接把 <code>cudaMalloc</code> 得到的指针交给 <code>ibv_reg_mr</code>，靠的是 NVIDIA 驱动包里的内核模块 <code>nvidia-peermem</code>，它让 InfiniBand 网卡可以直接读写显存；前提是内核具备 RDMA peer memory 支持。注册时由 GPU 驱动把对应的显存页 pin 住并给出总线地址。NVIDIA 文档还提到 GitHub 上的 <code>nv_peer_mem</code> 模块，两者同一时刻只能加载一个。</p>
+    <p>另一条路走 Linux 通用的 dma-buf 框架，不经过 <code>nvidia-peermem</code>：CUDA 把一段显存导出成 dma-buf 文件描述符，网卡驱动按描述符注册。</p>
+<pre class="code">int fd;   // d_grad 与 n 需按主机页大小对齐
+cuMemGetHandleForAddressRange(&amp;fd, (CUdeviceptr)d_grad, n,
+                              CU_MEM_RANGE_HANDLE_TYPE_DMA_BUF_FD, 0);
+struct ibv_mr *mr = ibv_reg_dmabuf_mr(pd, /*offset*/0, n, /*iova*/(uintptr_t)d_grad,
+                                      fd, IBV_ACCESS_LOCAL_WRITE | IBV_ACCESS_REMOTE_WRITE);</pre>
+    <p>CUDA 用设备属性 <code>CU_DEVICE_ATTRIBUTE_DMA_BUF_SUPPORTED</code> 报告是否支持导出。<code>iova</code> 是这个 MR 被 lkey/rkey 访问时的虚拟起始地址，按 man page 的要求，它和 <code>offset</code> 的页内偏移必须相同。两条路的结果一样：网卡的翻译表里装的是显存在 PCIe 上的总线地址。</p>
+  </div></details>
+
+  <h2>出处：PCIe peer-to-peer 加上一张翻译表</h2>
+  <p>GPUDirect RDMA 由 NVIDIA 在 2012 年随 Kepler 架构的 GPU 和 CUDA 5.0 推出，是 GPUDirect 系列的第三步。最早的 GPUDirect 让 GPU 驱动和网卡驱动共用同一块 pinned（页锁定：物理位置固定、不会被换出或迁移）主存，省掉一次主存内的拷贝；CUDA 4.0 的 GPUDirect Peer-to-Peer 让共享同一个 Root Complex 的 GPU 互相读写显存。GPUDirect RDMA 把“对端”换成了第三方 PCIe 设备，比如网卡。</p>
+  <p>它没有发明新的总线事务，依赖的是 PCIe 早就允许的 peer-to-peer：任何设备都可以对另一台设备的地址发 MemWr / MemRd，只要那段地址被映射成了总线地址。“PCIe 事务：TLP、Posted 与 Non-Posted”讲了一次 DMA 怎样变成一串 TLP；这里关心的是每个 TLP 的地址字段怎样决定它的去向。</p>
+  <p>另一半来自“内存注册：lkey、rkey 与地址翻译”。那里网卡用 MTT（Memory Translation Table，地址翻译表）把 MR（Memory Region，注册给网卡的一段内存）内的虚拟地址翻译成主存的物理页。GPUDirect RDMA 唯一的变化是 MTT 里填的不是主存页，而是显存页在 GPU BAR 窗口里的总线地址。网卡照常查表、照常发 TLP，它看不出差别。</p>
+
+  <h2>定义：BAR、窗口和总线地址</h2>
+  <p>PCI 设备可以请求操作系统或 BIOS 把一段物理地址空间分配给它，这段区域叫 <b>BAR</b>（Base Address Register 所描述的地址区域）。CPU 访问这段地址时，访问被送到设备上，而不是内存条上。GPU 有一个 BAR 可以映射任意一段显存（<code>nvidia-smi</code> 里叫 BAR1），GPUDirect RDMA 用的就是它。</p>
+  <p>注册时，GPU 驱动把要用的显存页映射进 BAR，把它们 pin 住（保证这些页在 BAR 中的映射在注销前不变），并把每页对应的总线地址交给网卡驱动写进 MTT。从此显存的那几页在 PCIe 上就是一段普通地址 <span class="tex">\color{#000001}{a}</span>。</p>
+  <details class="more"><summary>为什么显存也要 pin</summary><div class="body">
+    <p>理由和主存一样：网卡拿到的是物理（总线）地址，之后不再经过任何页表。GPU 驱动如果把这页显存迁走、回收或换给别的分配，网卡还会往旧地址写。所以注册时 GPU 驱动要保证这些页在 BAR 中的映射保持不变，直到注销。</p>
+    <p>NVIDIA 的 GPUDirect RDMA 文档描述的内核接口是 <code>nvidia_p2p_get_pages()</code>：把一段 GPU 虚拟地址翻译成物理页列表并准备好被第三方设备访问。文档提醒这一步很贵（可达毫秒级），应尽量少做；Kepler 架构上 GPU 页大小是 64 KB，地址要按 64 KB 对齐。这也是通信库倾向于一次注册一大块显存、反复使用的原因。</p>
+  </div></details>
+  <details class="more"><summary>写进显存之后，kernel 什么时候看得见</summary><div class="body">
+    <p>网卡的 MemWr 到达 GPU 不等于正在运行的 kernel 立刻能读到。GPUDirect RDMA 文档的说法是：只有 CUDA 的同步 API 和提交工作的 API 能为 GPUDirect RDMA 写入提供内存顺序保证；正在运行的 kernel 或拷贝可能看到旧数据或乱序到达的数据。文档还要求对用于 GPUDirect RDMA 的地址调用 <code>cuPointerSetAttribute()</code> 设置 <code>CU_POINTER_ATTRIBUTE_SYNC_MEMOPS</code>，让该区域上的同步内存操作保持正确。</p>
+    <p>由此可以推出一个稳妥的做法：等到 RDMA 的完成通知（CQE）之后，再通过一次 CUDA 的工作提交（例如启动 kernel）让 GPU 消费数据，而不是指望一个已经在跑的 kernel 及时看到那块显存的变化。</p>
+  </div></details>
+  <details class="more"><summary>BAR1 有多大</summary><div class="body">
+    <p>BAR1 窗口的大小决定了同一时刻能有多少显存被映射给第三方设备。GPUDirect RDMA 文档给出的数字：Kepler 架构上最小的 BAR 是 256 MB，其中 32 MB 保留给驱动内部使用；部分 Tesla 级 GPU 把 BAR1 设为 16 GB 或更大，这在较老的主板上会引起 BIOS 兼容问题。能同时映射给网卡的显存总量受这个窗口限制。</p>
+  </div></details>
+
+  <p>地址有了，下一步是路由。PCIe 是一棵树：根上是 CPU 里的 <b>Root Complex</b>（RC，根复合体，把 CPU 和内存接到 PCIe 上的部件），它有若干 <b>根端口</b>（root port）；根端口下面可以挂设备，也可以挂 <b>PCIe 交换机</b>。交换机有一个朝上的 <b>上行端口</b> 和若干朝下的 <b>下行端口</b>。每个下行端口（以及每个根端口）配置了一段地址窗口 <span class="tex">[\color{#000002}{\mathit{base}_p}, \color{#000002}{\mathit{limit}_p}]</span>，覆盖它下面所有设备的 BAR。</p>
+  <details class="more"><summary>窗口存在哪里</summary><div class="body">
+    <p>在 PCI 的模型里，交换机内部是一组 PCI-to-PCI 桥：上行端口一个，每个下行端口一个。每个桥的配置空间里有记录窗口起止的 base / limit 寄存器（可预取与不可预取的内存各一组）。BIOS 或操作系统在枚举时汇总每个设备的 BAR，给每个桥填窗口，所以窗口是嵌套的：子窗口 ⊆ 父窗口。</p>
+  </div></details>
+
+  <h2>机制：窗口匹配，否则向上</h2>
+  <p>一个请求 TLP 带着地址 <span class="tex">\color{#000001}{a}</span> 到达交换机，从某个端口进来。交换机按下面的顺序决定从哪个端口出去：</p>
+  <div class="tex display">\text{out}(\color{#000001}{a}) = \begin{cases} p &amp; \text{若下行端口 } p \ne \text{入口，且 } \color{#000002}{\mathit{base}_p} \le \color{#000001}{a} \le \color{#000002}{\mathit{limit}_p} \\ \text{上行端口} &amp; \text{若从下行端口进入，且 } \color{#000001}{a} \notin [\color{#000002}{\mathit{base}_{sw}}, \color{#000002}{\mathit{limit}_{sw}}] \\ \text{UR} &amp; \text{其余情况} \end{cases}</div>
+  <p>第一行是“落进谁的窗口就给谁”，两端都要比：只比 <span class="tex">\color{#000002}{\mathit{base}}</span> 会把高于某个窗口末端的地址错交给它。第二行说明交换机不需要知道整棵树：地址不归我下面管，就交给上游。第三行最容易漏掉：地址落在交换机自己的窗口里、却不属于任何一个下行端口（窗口之间的空洞），说明这段地址本该在我下面却没有人认领，交换机以 <b>Unsupported Request</b>（UR）结束这个请求，而不是往上推。</p>
+  <p>Root Complex 的规则是同一个思路，只是“上游”换成了内存和另一颗 CPU。本课把它建成如下 <b>模型</b>（RC 内部的结构因平台而异）：地址落进某个根端口的窗口，就从该根端口下去；落进本 socket 的内存范围，交给内存控制器；落进另一个 socket 的内存或根端口窗口，就走 socket 间互联（QPI/UPI 一类链路）；否则 UR。</p>
+  <p>因为窗口是嵌套的，一个请求走过的路径正好是树上从源设备到目的设备的唯一路径：先向上走到两者的最近公共祖先（LCA），再向下。</p>
+  <div class="tex display">\text{path}(s, d) = s \uparrow \mathrm{LCA}(s,d) \downarrow d,\qquad \color{#000003}{B_{\text{PCIe}}} = L \times \#\{\text{经过的 PCIe 链路}\},\qquad \color{#000004}{B_{\text{RC}}} = L \times \#\{\text{经过的 RC}\},\qquad \color{#000005}{B_{\text{sock}}} = L \times \#\{\text{经过的 socket 间互联}\}</div>
+  <p>LCA 落在哪一层，决定了这次传输的代价：在交换机上折返，不碰 CPU；在 RC 里折返，要穿过 CPU 的 I/O 部件；LCA 在两颗 CPU 之上，就要过 socket 间互联。<span class="tex">L</span> 是传输长度；一次 DMA 拆出来的所有 TLP 地址都在同一个窗口里，走同一条路，所以按传输统计字节就够了（TLP 头的开销不计；下文 1 KB = 1024 字节）。</p>
+  <p><code>nvidia-smi topo -m</code> 正是按 LCA 的位置给每一对设备分类：LCA 是一台 PCIe 交换机，记作 <b>PIX</b>；LCA 是 CPU 的 host bridge（本课的 RC），记作 <b>PHB</b>；要跨 socket 间互联，记作 <b>SYS</b>。</p>
+  <details class="more"><summary>nvidia-smi topo -m 的类别就是 LCA 的位置</summary><div class="body">
+    <p><code>nvidia-smi topo -m</code> 打印 GPU 与 GPU、GPU 与网卡之间的连接类别。按它的图例（以下按图例措辞意译）：</p>
+    <ul class="plain">
+      <li><b>PIX</b>：最多经过一个 PCIe 桥（同一台交换机下），不经过 CPU 的 host bridge；</li>
+      <li><b>PXB</b>：经过多个 PCIe 桥（级联的交换机），但不经过 host bridge；</li>
+      <li><b>PHB</b>：经过 PCIe host bridge（通常是 CPU）；</li>
+      <li><b>NODE</b>：在一个 NUMA 节点内，经过多个 host bridge 之间的互联；</li>
+      <li><b>SYS</b>：经过 NUMA 节点之间的 SMP 互联（例如 QPI/UPI）。</li>
+    </ul>
+    <p>这些类别描述的是拓扑结构，也就是 LCA 在哪一层。实验台的拓扑只有一层交换机、每个 socket 一个 host bridge，所以只会出现 PIX、PHB、SYS；有级联交换机的机器上才会看到 PXB，一个 NUMA 节点里有多个 host bridge 时才会看到 NODE。</p>
+  </div></details>
+  <details class="more"><summary>读请求的数据怎样回来</summary><div class="body">
+    <p>MemRd 是 non-posted 请求：它按地址路由到目的地，数据由目的方用 CplD（带数据的完成包）送回。完成包不按地址路由，而是按请求里携带的 Requester ID（发起者的总线号、设备号、功能号）找回发起者，见“PCIe 事务：TLP、Posted 与 Non-Posted”。在树上，这条路就是请求路径反过来。所以本课只跟踪请求的去向；读请求的数据字节记在请求路径反向的同一组链路上。</p>
+    <p>把“按发起者送回”套用到请求上是一种常见的混淆：请求只看地址，不看是谁发的。</p>
+  </div></details>
+
+  <h2>实验台</h2>
+  <p>两个 socket，各有一个 RC；NIC 即网卡。RC0 的根端口 RP00 下挂交换机 SW0（NIC0、GPU0、GPU1），根端口 RP01 直连 GPU4；RC1 的根端口 RP10 下挂 SW1（NIC1、GPU2、GPU3）。DRAM0、DRAM1 是两个 socket 各自的主存。地址是本课设定的示例值：</p>
+  <div class="tscroll"><table class="cmp">
+    <tr><th>区域</th><th>窗口 [base, limit]</th><th>挂在</th></tr>
+    <tr><td>DRAM0</td><td class="w">0x0_0000_0000 – 0x0_FFFF_FFFF</td><td>RC0 内存控制器</td></tr>
+    <tr><td>DRAM1</td><td class="w">0x1_0000_0000 – 0x1_FFFF_FFFF</td><td>RC1 内存控制器</td></tr>
+    <tr><td>SW0（= RP00）</td><td class="w">0x4_0000_0000 – 0x4_FFFF_FFFF</td><td>RC0</td></tr>
+    <tr><td>　NIC0</td><td class="w">0x4_0000_0000 – 0x4_01FF_FFFF</td><td>SW0</td></tr>
+    <tr><td>　GPU0</td><td class="w">0x4_4000_0000 – 0x4_7FFF_FFFF</td><td>SW0</td></tr>
+    <tr><td>　GPU1</td><td class="w">0x4_8000_0000 – 0x4_BFFF_FFFF</td><td>SW0</td></tr>
+    <tr><td>GPU4（= RP01）</td><td class="w">0x5_0000_0000 – 0x5_3FFF_FFFF</td><td>RC0</td></tr>
+    <tr><td>SW1（= RP10）</td><td class="w">0x5_4000_0000 – 0x5_FFFF_FFFF</td><td>RC1</td></tr>
+    <tr><td>　GPU2</td><td class="w">0x5_4000_0000 – 0x5_7FFF_FFFF</td><td>SW1</td></tr>
+    <tr><td>　GPU3</td><td class="w">0x5_8000_0000 – 0x5_BFFF_FFFF</td><td>SW1</td></tr>
+    <tr><td>　NIC1</td><td class="w">0x5_C000_0000 – 0x5_C1FF_FFFF</td><td>SW1</td></tr>
+  </table></div>
+  <p>默认例子里 NIC0 收到四个 RDMA WRITE，按 MTT 翻译后发出四个 4 KB 的 MemWr，地址依次是 <span class="tex">\color{#000001}{\texttt{0x4\_4000\_1000}}</span>、<span class="tex">\color{#000001}{\texttt{0x5\_0000\_2000}}</span>、<span class="tex">\color{#000001}{\texttt{0x5\_8000\_3000}}</span>、<span class="tex">\color{#000001}{\texttt{0x0\_8000\_0000}}</span>。每个 TLP 每到一台交换机或一个 RC，从哪个端口出去？</p>
+</div>
+
+<section class="stage" id="lab" aria-label="PCIe 地址路由实验台">
+  <div class="stage-head">
+    <div role="group" aria-label="预设" id="presets"></div>
+    <form id="custom"><input id="customInput" aria-label="自定义 TLP 列表" placeholder="NIC0 W 0x4_4000_1000 4K; GPU0 R 0x0_8000_0000 64K" spellcheck="false"><button class="chip" type="submit">载入</button></form>
+  </div>
+  <p class="syntax">[acs;] 源设备 W|R 地址 [长度]; … · 源设备 NIC0 NIC1 GPU0–GPU4 · W = MemWr，R = MemRd · acs = 交换机下行端口开启 ACS（Access Control Services）的 P2P Request Redirect · 最多 8 条 · 每步 = TLP 在一个交换机或 RC 上的一次转发决定 · 自动 = 不计分</p>
+  <p class="err" id="err" hidden></p>
+  <div class="ops" id="ops" aria-label="TLP 列表"></div>
+  <div class="lab">
+    <div class="pane"><h3>拓扑 · 黑框 = TLP 当前所在节点 · 红框 = 当前 TLP 经过的 Root Complex</h3><div class="topo" id="view"></div>
+      <div class="legend"><span><i class="lg-on"></i>当前 TLP 走过的链路</span><span><i class="lg-old"></i>之前的 TLP</span><span><i class="lg-sock"></i>socket 间互联（当前 TLP）</span><span><i class="lg-sockold"></i>之前的 TLP 经过的 socket 间互联</span><span>虚线 = 读请求的数据沿原路返回</span></div>
+    </div>
+    <div class="pane"><h3 id="choicesTitle">下一步</h3><p class="nextop" id="nextop"></p>
+      <p class="acsflag" id="acsflag" hidden></p>
+      <div class="tscroll"><table class="win" id="wins" aria-label="当前节点各端口的地址窗口"></table></div>
+      <div class="choices" id="choices"></div></div>
+  </div>
+  <div class="sub">
+    <div class="pane"><h3>每个 TLP 的结果 · 字节为载荷（模型）</h3><div class="tscroll"><table class="res" id="res"></table></div></div>
+    <div class="pane"><h3>累计</h3><div class="ctrs" id="ctrs"></div></div>
+  </div>
+  <div class="controls">
+    <button class="btn" id="bReset" title="重置">⟲</button>
+    <button class="btn" id="bBack" title="上一步 (←)">← 上一步</button>
+    <button class="btn primary" id="bNext" title="下一步 (→)">下一步 →</button>
+    <button class="btn" id="bEnd">跳到结尾</button>
+    <label class="toggle"><input type="checkbox" id="predict" checked> 先预测</label>
+    <span class="status" id="status" aria-live="polite"></span>
+    <span class="score" id="score"></span>
+  </div>
+</section>
+
+<div class="col">
+  <h2>默认例子走一遍</h2>
+  <p>地址的开头一位并不能说明归属：<span class="tex">\color{#000001}{\texttt{0x5\_0000\_2000}}</span> 属于 socket 0 的 GPU4，<span class="tex">\color{#000001}{\texttt{0x5\_8000\_3000}}</span> 属于 socket 1 的 GPU3。</p>
+  <p>第 1 步，地址 <span class="tex">\color{#000001}{\texttt{0x4\_4000\_1000}}</span> 从 NIC0 的端口进入 SW0，落进 GPU0 的窗口 <span class="tex">[\color{#000002}{\texttt{0x4\_4000\_0000}}, \color{#000002}{\texttt{0x4\_7FFF\_FFFF}}]</span>，直接从 GPU0 的下行端口出去。整个传输只用了两条链路，没有经过 CPU。以为 peer-to-peer 必须先送到 CPU 的，会选上行端口。</p>
+  <p>第 2 步，地址 <span class="tex">\color{#000001}{\texttt{0x5\_0000\_2000}}</span> 到达 SW0。它比 GPU1 的 <span class="tex">\color{#000002}{\mathit{base} = \texttt{0x4\_8000\_0000}}</span> 大，只比 base 就会把它交给 GPU1；但它也大于 GPU1 的 <span class="tex">\color{#000002}{\mathit{limit} = \texttt{0x4\_BFFF\_FFFF}}</span>，并且在 SW0 自己的窗口之外，所以走上行端口。第 3 步 RC0 发现它落在根端口 RP01 的窗口里，从 RP01 下去交给 GPU4：LCA 是 RC0，类别 PHB。</p>
+  <p>第三个写的地址 <span class="tex">\color{#000001}{\texttt{0x5\_8000\_3000}}</span> 同样在 SW0 的窗口之外，SW0 送它上行；这一跳与第 2 步相同（第 4 步）。第 5 步在 RC0：看开头一位会以为它和 GPU4 同属 <code>0x5_</code> 开头的那段，应从 RP01 下去；实际上 RP01 的窗口到 <span class="tex">\color{#000002}{\texttt{0x5\_3FFF\_FFFF}}</span> 为止，这个地址属于 socket 1 的 RP10，所以走 socket 间互联。第 6 步 RC1 按窗口把它交给 RP10；以为跨 socket 来的请求都交给内存控制器的，会选 DRAM1。第 7 步 SW1 从上行端口收到它，按窗口交给 GPU3。最后一个写去主存：SW0 向上、RC0 交给内存控制器（第 8、9 步）。</p>
+
+  <h2>实验一：在交换机折返，还是在 RC 折返</h2>
+  <p>NIC0 向 <span class="tex">\color{#000001}{\texttt{0x4\_BFFF\_0000}}</span> 和 <span class="tex">\color{#000001}{\texttt{0x5\_3FFF\_0000}}</span> 各写 64 KB。两次传输各在哪里折返？合计在 PCIe 链路上走多少字节、经过 RC 多少字节？</p>
+  <div class="loadrow"><button class="chip" data-load="1">在实验台载入实验一</button></div>
+  <p>合计：PCIe 链路上 320 KB，经过 RC 64 KB。第 2 步，<span class="tex">\color{#000001}{\texttt{0x4\_BFFF\_0000}}</span> 落在 GPU1 窗口 <span class="tex">[\color{#000002}{\texttt{0x4\_8000\_0000}}, \color{#000002}{\texttt{0x4\_BFFF\_FFFF}}]</span> 的末端，64 KB 正好写到最后一个字节，SW0 直接交给 GPU1；只看开头一位 4 的，会交给排在前面、同样以 4 开头的 GPU0。第二个地址的两跳和默认例子的第 2、3 步一样（第 3、4 步）：出了 SW0 的窗口向上，RC0 从 RP01 交给 GPU4。GPU1 和 NIC0 在同一台交换机下，LCA 是 SW0；GPU4 的 LCA 是 RC0：</p>
+  <div class="tex display">\text{GPU1：}\ \color{#000003}{B_{\text{PCIe}}} = 64\,\text{KB} \times 2 = 128\,\text{KB},\quad \color{#000004}{B_{\text{RC}}} = 0;\qquad \text{GPU4：}\ \color{#000003}{B_{\text{PCIe}}} = 64\,\text{KB} \times 3 = 192\,\text{KB},\quad \color{#000004}{B_{\text{RC}}} = 64\,\text{KB}</div>
+  <p>多出来的不只是一条链路。经过 RC 的 peer-to-peer 要靠 CPU 的 I/O 部件转发，它的吞吐取决于具体 CPU，不同平台差别很大。GPUDirect RDMA 文档把“路径上只有 PCIe 交换机”列为最优的情形。所以为一块 GPU 挑网卡时，应优先挑同一台交换机下的那块。</p>
+
+  <h2>实验二：跨 socket</h2>
+  <p>这次换 socket 1 的网卡：NIC1 向 <span class="tex">\color{#000001}{\texttt{0x4\_8000\_3000}}</span> 和 <span class="tex">\color{#000001}{\texttt{0x5\_8000\_1000}}</span> 各写 64 KB。哪一个要过 socket 间互联？两次合计经过 RC 多少字节、过 socket 间互联多少字节？</p>
+  <div class="loadrow"><button class="chip" data-load="2">在实验台载入实验二</button></div>
+  <p>合计：经过 RC 128 KB，socket 间互联 64 KB。第一个地址属于 socket 0 的 GPU1。它不在 SW1 的窗口里，SW1 送它上行（第 2 步）；第 3 步 RC1 把它送上 socket 间互联；第 4 步 RC0 从互联收到它，按窗口从 RP00 交给 SW0；第 5 步 SW0 交给 GPU1。路径 NIC1 → SW1 → RC1 → RC0 → SW0 → GPU1：4 条 PCIe 链路、1 段 socket 间互联、2 个 RC，<span class="tex">\color{#000003}{B_{\text{PCIe}}} = 256\,\text{KB}</span>，<span class="tex">\color{#000005}{B_{\text{sock}}} = 64\,\text{KB}</span>，<span class="tex">\color{#000004}{B_{\text{RC}}} = 128\,\text{KB}</span>，类别 SYS。第二个地址属于同一台交换机下的 GPU3，第 6 步 SW1 直接交给它，只要 2 条链路，类别 PIX；只看开头一位 5 的，会交给排在前面的 GPU2。</p>
+  <p>本课的 RC 模型让跨 socket 的 peer-to-peer 正常转发，现实没有这么宽松。GPUDirect RDMA 文档要求两台设备共享同一个上游 Root Complex，并按路径上有什么分三种情形：只有 PCIe 交换机（最优）；经过单个 CPU 或 IOH（I/O Hub，较老的 Intel 平台上在 CPU 之外提供 PCIe 根端口的芯片）（能用，但更慢）；经过 CPU 间的 QPI/HT 链路（Intel 的 QuickPath Interconnect、AMD 的 HyperTransport），性能可能极受限，甚至不能可靠工作。所以对一块 GPU 来说，正确的网卡是 LCA 最低的那一块；先看 <code>nvidia-smi topo -m</code> 再决定 GPU 和网卡的配对，类别是 SYS 的组合尽量不用。</p>
+
+  <h2>实验三：没有 GPUDirect</h2>
+  <p>把开头那段 bounce buffer 的代码放到实验台上：NIC0 写 64 KB 到 DRAM0 的 <span class="tex">\color{#000001}{\texttt{0x0\_8000\_0000}}</span>，GPU0 再从同一地址读 64 KB。这里把 <code>cudaMemcpy</code> 建模成 GPU 的拷贝引擎发出 MemRd、数据以 CplD（Completion with Data，带数据的完成包）沿请求路径反向返回（模型）。两段合计在 PCIe 链路上走多少字节？比实验一里同交换机的直写多多少？</p>
+  <div class="loadrow"><button class="chip" data-load="3">在实验台载入实验三</button></div>
+  <p>这里每一跳都没有悬念（向上，或交给内存控制器），要算的只是总量。两段各经过 2 条 PCIe 链路，读的数据走的是读请求路径的反向：</p>
+  <div class="tex display">\color{#000003}{B_{\text{PCIe}}} = \underbrace{64\,\text{KB} \times 2}_{\text{写主存}} + \underbrace{64\,\text{KB} \times 2}_{\text{读主存}} = 256\,\text{KB} \quad\text{vs.}\quad 64\,\text{KB} \times 2 = 128\,\text{KB}\ (\text{同交换机直写})</div>
+  <p>和实验一里同交换机的直写相比，PCIe 上多走一倍字节（放回默认例子的 4 KB 写 GPU0 也一样：直写 8 KB，中转 16 KB，外加 8 KB 主存读写），<span class="tex">\color{#000004}{B_{\text{RC}}}</span> 从 0 变成 128 KB，主存还要多吸收 128 KB 的读写，并且两段之间隔着一次完成通知和一次 CPU 发起的拷贝。如果目标 GPU 本来就挂在 RC 的根端口上（例如 GPU4），中转和直写的链路数相同，省下的是主存流量和那次拷贝。</p>
+
+  <h2>实验四：ACS 把 peer-to-peer 送回 RC</h2>
+  <p>PCIe 的 <b>ACS</b>（Access Control Services，访问控制服务）中有一项 P2P（peer-to-peer）Request Redirect：开启后，交换机下行端口收到的、本该转给另一个下行端口的 peer-to-peer 请求，不再按窗口直接转发，而是送到上行端口，交给 RC 以及其中的 <b>IOMMU</b>（I/O Memory Management Unit：给设备发出的地址再做一次翻译和权限检查的单元）。虚拟化场景下要用它把设备彼此隔离。</p>
+  <p>开启 ACS 后，NIC0 向 <span class="tex">\color{#000001}{\texttt{0x4\_8000\_1000}}</span> 写 64 KB。RC0 收到这个请求后从哪个端口送出？整个传输在 PCIe 链路上走多少字节？</p>
+  <div class="loadrow"><button class="chip" data-load="4">在实验台载入实验四</button></div>
+  <p>这个地址属于 GPU1，和 NIC0 在同一台交换机下。SW0 把它送上去（第 2 步），RC0 发现地址属于 RP00 的窗口，又从 RP00 送回来（第 3 步）。SW0 这次从上行端口收到，ACS 只管下行端口进来的请求，所以按窗口交给 GPU1（第 4 步）；以为 ACS 对任何 peer-to-peer 请求都上送的，会让它再上去一次。路径 NIC0 → SW0 → RC0 → SW0 → GPU1 走了 4 条链路，<span class="tex">\color{#000003}{B_{\text{PCIe}}} = 256\,\text{KB}</span>，与实验三的中转相同，只是不碰主存。拓扑没变，LCA 仍是 SW0，变的是规则。</p>
+  <p>RC 是否允许请求从同一个根端口折返、能以多高的吞吐转发，取决于平台，这里是模型。CUDA 编程指南指出，ACS 会把所有 PCIe 点对点流量重定向经过 CPU 的 Root Complex；点对点流量都要挤过 RC，总带宽下降，可能造成显著的性能损失。</p>
+  <p>IOMMU 本身也有要求。在裸机 Linux 上，CUDA 不支持开启 IOMMU 时的 PCIe peer-to-peer，需要关闭 IOMMU，以免显存被悄悄写坏；虚拟机直通则相反，应开启 IOMMU 并使用 VFIO（Linux 把设备直通给虚拟机或用户态程序的框架）。GPUDirect RDMA 文档也要求 IOMMU 关闭或配置为直通翻译。</p>
+
+  <h2>实验五：地址落进空洞</h2>
+  <p>三个请求：NIC0 写 <span class="tex">\color{#000001}{\texttt{0x4\_2000\_0000}}</span>、GPU4 读 <span class="tex">\color{#000001}{\texttt{0x4\_8000\_0000}}</span>、NIC1 写 <span class="tex">\color{#000001}{\texttt{0x3\_0000\_0000}}</span>。每个请求最后去了哪里？</p>
+  <div class="loadrow"><button class="chip" data-load="5">在实验台载入实验五</button></div>
+  <p>第一个地址在 SW0 的窗口里，却落在 NIC0 窗口末端 <span class="tex">\color{#000002}{\texttt{0x4\_01FF\_FFFF}}</span> 与 GPU0 窗口起点之间的空洞。机制第三行生效：SW0 以 UR 结束它（第 1 步），而不是往上推，因为这段地址本就归 SW0 管。第二个请求是 GPU4 读 GPU1 的显存，第一跳就在 RC0：RC0 把它从 RP00 送下去（第 2 步），SW0 交给 GPU1（第 3 步），类别 PHB，读数据沿原路返回。第三个地址不属于任何窗口，SW1 把它送上去（第 4 步），RC1 也找不到认领者，以 UR 结束（第 5 步）。</p>
+
+  <h2>小结</h2>
+  <p class="takeaway">GPUDirect RDMA 把显存页映射进 GPU 的 BAR，把它们的总线地址填进网卡的 MTT；之后网卡的 TLP 只按地址路由：交换机看 <span class="tex">\color{#000002}{\mathit{base}_p} \le \color{#000001}{a} \le \color{#000002}{\mathit{limit}_p}</span>，不匹配且不归自己管就向上。路径是树上的 <span class="tex">s \uparrow \mathrm{LCA} \downarrow d</span>，LCA 的位置决定代价。</p>
+  <ul class="plain">
+    <li>LCA 是交换机（PIX）：只用两条链路，不经过 CPU，最好。</li>
+    <li>LCA 是 RC（PHB）或跨 socket（SYS）：多走链路、经过 CPU，跨 socket 时文档不保证可靠。</li>
+    <li>不用 GPUDirect：同样的字节两次过 PCIe、两次过主存，外加一次拷贝。</li>
+    <li>ACS 上送：拓扑不变，路由规则变了，peer-to-peer 被迫经过 RC。</li>
+  </ul>
+
+  <h2>接下来</h2>
+  <p>本课的数据面已经绕开了主存，控制面没有：WQE（Work Queue Element，描述一次发送请求的条目）仍由 CPU 写进主存里的发送队列（SQ），门铃（doorbell：写网卡上的一个寄存器，通知它有新请求）仍由 CPU 敲。GPU kernel 算完一块梯度，要先通知 CPU，再由 CPU 发起 RDMA。“IBGDA：GPU 线程自己发 RDMA”把发送队列也搬进显存，并把网卡的门铃映射给 GPU，让 GPU 线程自己完成这一步；它反过来也依赖本课的机制，因为网卡要通过 PCIe 去显存里读 WQE。</p>
+  <p>同一台机器里 GPU 和 GPU 之间的数据，也可以按本课的路由走 PCIe peer-to-peer，但那是带宽最小的选择。“NVLink 与 NVSwitch：拓扑决定带宽”讨论绕开 PCIe 树的 GPU 互联。</p>
+
+  <!-- generated by courses/build_nav.py from the course manifest; do not hand-edit -->
+  <nav class="dag" aria-label="课程图"><!--DAGNAV--><div class="row"><span class="lbl">前置</span><a href="https://claude.ai/artifact/5QAZ7hhMUt9gDj8KQQzsXg">PCIe 事务：TLP、Posted 与 Non-Posted</a> <a href="https://claude.ai/artifact/35wswfBdYCQa1oPGtqD55g">内存注册：lkey、rkey 与地址翻译</a></div><div class="row"><span class="lbl">后续</span><a href="https://claude.ai/artifact/Sazp6gDo9qFBDDB46XPyzi">IBGDA：GPU 线程自己发 RDMA</a></div><div class="row"><span class="lbl">课程图</span><a href="https://claude.ai/artifact/189ok5G174EYoZ7TNtBHQY">高性能网络与互联课程</a></div><!--/DAGNAV--></nav>
+</div>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
+<script id="logic">
+// ---- pure logic: no DOM. Model: two sockets, each a Root Complex; PCIe switches route by [base, limit] windows. ----
+const G=2**32;
+const H=(s)=>parseInt(String(s).replace(/_/g,''),16);
+// address map (example values, a model): every window is [base, limit], inclusive
+const WIN={
+  MEM0:[H('0_0000_0000'),H('0_FFFF_FFFF')], MEM1:[H('1_0000_0000'),H('1_FFFF_FFFF')],
+  SW0:[H('4_0000_0000'),H('4_FFFF_FFFF')],
+  NIC0:[H('4_0000_0000'),H('4_01FF_FFFF')], GPU0:[H('4_4000_0000'),H('4_7FFF_FFFF')], GPU1:[H('4_8000_0000'),H('4_BFFF_FFFF')],
+  GPU4:[H('5_0000_0000'),H('5_3FFF_FFFF')],
+  SW1:[H('5_4000_0000'),H('5_FFFF_FFFF')],
+  NIC1:[H('5_C000_0000'),H('5_C1FF_FFFF')], GPU2:[H('5_4000_0000'),H('5_7FFF_FFFF')], GPU3:[H('5_8000_0000'),H('5_BFFF_FFFF')]
+};
+const DEVS=['NIC0','GPU0','GPU1','GPU4','NIC1','GPU2','GPU3'];
+const MEMS={MEM0:'DRAM0',MEM1:'DRAM1'};
+// decision nodes and their ports (port order matters only for the "prefix" misconception)
+const NODES={
+  SW0:{kind:'sw',sock:0,win:WIN.SW0,ports:[{id:'up',to:'RC0',link:'pcie'},{id:'NIC0',to:'NIC0',link:'pcie'},{id:'GPU0',to:'GPU0',link:'pcie'},{id:'GPU1',to:'GPU1',link:'pcie'}]},
+  SW1:{kind:'sw',sock:1,win:WIN.SW1,ports:[{id:'up',to:'RC1',link:'pcie'},{id:'NIC1',to:'NIC1',link:'pcie'},{id:'GPU2',to:'GPU2',link:'pcie'},{id:'GPU3',to:'GPU3',link:'pcie'}]},
+  RC0:{kind:'rc',sock:0,ports:[{id:'RP00',to:'SW0',link:'pcie'},{id:'RP01',to:'GPU4',link:'pcie'},{id:'MEM',to:'MEM0',link:'mem'},{id:'LINK',to:'RC1',link:'sock'}]},
+  RC1:{kind:'rc',sock:1,ports:[{id:'RP10',to:'SW1',link:'pcie'},{id:'MEM',to:'MEM1',link:'mem'},{id:'LINK',to:'RC0',link:'sock'}]}
+};
+const PARENT={NIC0:'SW0',GPU0:'SW0',GPU1:'SW0',GPU4:'RC0',NIC1:'SW1',GPU2:'SW1',GPU3:'SW1'};
+// ranges a port claims
+function portRanges(nid,p){
+  const n=NODES[nid];
+  if(n.kind==='sw') return p.id==='up'?[]:[WIN[p.to]];
+  if(p.id==='MEM') return [WIN[p.to]];
+  if(p.id==='LINK'){ const o=NODES[p.to]; return o.ports.filter(q=>q.id!=='LINK').map(q=>portRanges(p.to,q)[0]); }
+  return [p.to in NODES?NODES[p.to].win:WIN[p.to]];
+}
+const inR=(a,r)=>a>=r[0]&&a<=r[1];
+const claims=(nid,p,a)=>portRanges(nid,p).some(r=>inR(a,r));
+function fmt(a){ const h=a.toString(16).toUpperCase().padStart(9,'0'); return '0x'+h.slice(0,h.length-8)+'_'+h.slice(-8,-4)+'_'+h.slice(-4); }
+const PORTNAME={RP00:'RP00',RP01:'RP01',RP10:'RP10'};
+function portLabel(nid,pid){
+  if(pid==='UR') return '没有窗口认领：Unsupported Request';
+  const n=NODES[nid], p=n.ports.find(q=>q.id===pid);
+  // the upstream exit is named by the root port it reaches, so every switch option has the same shape and length
+  if(n.kind==='sw') return pid==='up'?`上行端口 → ${NODES[p.to].ports.find(q=>q.to===nid).id}`:`下行端口 → ${p.to}`;
+  if(pid==='MEM') return `内存控制器 → ${MEMS[p.to]}`;
+  if(pid==='LINK') return `socket 间互联 → ${p.to}`;
+  return `根端口 ${pid} → ${p.to}`;
+}
+// ---- the routing rule and its misconception variants ----
+// v: null = correct; otherwise the name of a wrong rule
+function route(nid,ing,a,acs,v){
+  const n=NODES[nid];
+  const fromDown=n.kind==='sw'&&ing!=='up';
+  if(v==='idRoute') return null; // handled in hop() since it needs the requester
+  if(n.kind==='sw'){
+    // misconception: ACS sends every request that some downstream port claims upward, even one arriving from upstream
+    if(v==='acsAlways'&&acs&&n.ports.some(p=>p.id!=='up'&&p.id!==ing&&claims(nid,p,a))) return 'up';
+    // ACS P2P Request Redirect: a request that would go peer-to-peer to another downstream port is sent upstream instead
+    if(acs&&fromDown&&v!=='noACS'&&n.ports.some(p=>p.id!=='up'&&p.id!==ing&&claims(nid,p,a))) return 'up';
+    if(v==='viaCPU'&&fromDown) return 'up';
+    if(v==='hostOnly') return (inR(a,WIN.MEM0)||inR(a,WIN.MEM1))?(fromDown?'up':'UR'):'UR';
+    const cands=n.ports.filter(p=>p.id!=='up'&&p.id!==ing);
+    let m=cands.find(p=>claims(nid,p,a));
+    if(v==='base'){ let best=null; for(const p of cands){ const b=portRanges(nid,p)[0][0]; if(b<=a&&(!best||b>portRanges(nid,best)[0][0])) best=p; } if(best) m=best; }
+    if(v==='prefix'){ const d=Math.floor(a/G); const pm=cands.find(p=>Math.floor(portRanges(nid,p)[0][0]/G)===d); if(pm) m=pm; }
+    if(m) return m.id;
+    if(fromDown&&!inR(a,n.win)&&v!=='noUp') return 'up';
+    return 'UR';
+  }
+  // root complex
+  if(v==='rcMem') return 'MEM';
+  if(v==='hostOnly') return inR(a,WIN.MEM0)||inR(a,WIN.MEM1)?(inR(a,NODES[nid].sock?WIN.MEM1:WIN.MEM0)?'MEM':(ing==='LINK'?'UR':'LINK')):'UR';
+  const cands=n.ports.filter(p=>!(p.id==='LINK'&&ing==='LINK'));
+  let m=cands.find(p=>claims(nid,p,a));
+  if(v==='base'){ let best=null,bb=-1; for(const p of cands) for(const r of portRanges(nid,p)) if(r[0]<=a&&r[0]>bb){bb=r[0];best=p;} m=best; }
+  if(v==='prefix'){ const d=Math.floor(a/G); const pm=cands.find(p=>portRanges(nid,p).some(r=>Math.floor(r[0]/G)===d)); if(pm) m=pm; }
+  return m?m.id:'UR';
+}
+// requester-ID routing (how completions travel): toward the subtree that holds the requester
+function towardReq(nid,src){
+  const n=NODES[nid];
+  if(n.kind==='sw') return PARENT[src]===nid?src:'up';
+  const p=n.ports.find(q=>q.to===src||q.to===PARENT[src]);
+  return p?p.id:'LINK';
+}
+const VARIANTS=['noACS','acsAlways','base','prefix','noUp','viaCPU','rcMem','hostOnly'];
+// the choice set at a node is every exit of that node plus UR, in the order of the window table:
+// it depends on the node only, never on the answer (the ingress port stays in: "send it back" is a misconception, and under ACS the RC's answer)
+function nodeChoices(nid){ const n=NODES[nid];
+  return n.kind==='sw'?[...n.ports.filter(p=>p.id!=='up').map(p=>p.id),'up','UR']:[...n.ports.map(p=>p.id),'UR']; }
+const kb=b=>{ const r=x=>String(Math.round(x*100)/100); return b>=1048576?r(b/1048576)+' MB':(b>=1024?r(b/1024)+' KB':b+' B'); };
+function inPort(nid,from){ const p=NODES[nid].ports.find(q=>q.to===from); return p.id; }
+
+function parseLen(s){
+  if(s===undefined) return 4096;
+  const m=/^(\d+)\s*([KkMm]?)$/.exec(s); if(!m) return NaN;
+  return +m[1]*(m[2]?(m[2].toUpperCase()==='K'?1024:1048576):1);
+}
+function parseInput(src){
+  const parts=String(src).split(/[;；\n]/).map(x=>x.trim()).filter(Boolean);
+  let acs=false; const tlps=[];
+  for(const part of parts){
+    if(/^acs$/i.test(part)){ acs=true; continue; }
+    const t=part.split(/\s+/);
+    if(t.length<3||t.length>4) throw new Error(`“${part}” 看不懂：每条写成“源设备 W|R 地址 [长度]”，例如 NIC0 W 0x4_4000_1000 4K`);
+    const dev=t[0].toUpperCase();
+    if(!DEVS.includes(dev)) throw new Error(`没有设备 “${t[0]}”：可用的源设备是 ${DEVS.join('、')}（DRAM 不会主动发起 DMA）`);
+    const op=t[1].toUpperCase(); if(op!=='W'&&op!=='R') throw new Error(`“${t[1]}” 不是操作：W 表示 MemWr（DMA 写），R 表示 MemRd（DMA 读）`);
+    if(!/^0x[0-9a-f_]+$/i.test(t[2])) throw new Error(`地址 “${t[2]}” 要写成十六进制，例如 0x4_4000_1000（下划线可有可无）`);
+    const a=H(t[2].slice(2)); if(!(a<16*G)) throw new Error(`地址 ${t[2]} 超出模型的 36 位地址空间（最大 0xF_FFFF_FFFF）`);
+    const len=parseLen(t[3]); if(!(len>=1&&len<=16*1048576)) throw new Error(`长度 “${t[3]}” 无效：写成字节数或 4K / 64K / 1M 这样的形式，最大 16M`);
+    if(inR(a,WIN[dev])) throw new Error(`${fmt(a)} 落在 ${dev} 自己的 BAR 里：设备访问自己的内存不会发 TLP 到 PCIe 上，换一个目的地址`);
+    tlps.push({src:dev,op,addr:a,len});
+  }
+  if(!tlps.length) throw new Error('至少要有一条 TLP，例如 NIC0 W 0x4_4000_1000 4K');
+  if(tlps.length>8) throw new Error(`最多 8 条 TLP，现在有 ${tlps.length} 条`);
+  return {acs,tlps};
+}
+// walk one TLP hop by hop with the correct rule; every hop records the outcomes of every wrong rule too
+function walk(t,acs,ti){
+  const hops=[]; let cur=PARENT[t.src], ing=inPort(cur,t.src), prev=t.src; let end=null;
+  for(let guard=0;guard<12;guard++){
+    const out=route(cur,ing,t.addr,acs,null);
+    const outs={}; VARIANTS.forEach(v=>{ outs[v]=route(cur,ing,t.addr,acs,v); }); outs.idRoute=towardReq(cur,t.src);
+    const h={ti,node:cur,ing,out,outs,from:prev};
+    hops.push(h);
+    if(out==='UR'){ end={kind:'UR',at:cur}; break; }
+    const p=NODES[cur].ports.find(q=>q.id===out); h.to=p.to; h.link=p.link;
+    if(!(p.to in NODES)){ end={kind:'deliver',at:p.to}; break; }
+    prev=cur; ing=inPort(p.to,cur); cur=p.to;
+  }
+  return {hops,end};
+}
+// a hop is worth predicting when an address-based misconception (compare base only, match the leading hex digit,
+// peer-to-peer must go via the CPU, ignore ACS) or "the RC sends everything to memory" gives a different exit,
+// or when the request leaves by the port it came in on (ACS). noUp/hostOnly/idRoute do not count: they disagree
+// with almost every hop without needing the address.
+const INF_VARIANTS=['base','prefix','viaCPU','noACS','acsAlways','rcMem'];
+const informative=h=>h.ing===h.out||INF_VARIANTS.some(v=>h.outs[v]!==h.out);
+// near-duplicates are judged structurally: node kind | where it came in | what kind of exit, plus the set of misconceptions
+// that give a different exit (its "traps"). A hop is covered by an earlier scored hop with the same structure whose traps
+// include all of its traps: predicting it would test nothing new.
+const ingCls=h=>h.ing==='up'?'up':h.ing==='LINK'?'LINK':'down';
+const outCls=h=>['up','LINK','MEM','UR'].includes(h.out)?h.out:(h.out===h.ing?'back':'dev');
+const kindStruct=h=>NODES[h.node].kind+'|'+ingCls(h)+'|'+outCls(h);
+const traps=h=>INF_VARIANTS.filter(v=>h.outs[v]!==h.out);
+const kindSig=h=>kindStruct(h)+'|'+traps(h).join(',');
+const covered=(seen,h)=>seen.some(x=>x.st===kindStruct(h)&&traps(h).every(v=>x.tr.includes(v)));
+// an ACS-redirected request at a switch goes up by definition: shown, not asked
+const acsDef=(inp,h)=>inp.acs&&NODES[h.node].kind==='sw'&&h.out==='up'&&h.outs.noACS!==h.out;
+// seeded shuffle (FNV-1a hash of the input, xorshift32, Fisher-Yates): option order is fixed per input and step, unrelated to the answer
+// the salt was picked (from s0..s599) for flat answer positions on the presets; the random-input checks below are the independent evidence
+const SHUFFLE_SALT='s145';
+const hashStr=s=>[...String(s)].reduce((h,c)=>Math.imul(h^c.charCodeAt(0),16777619),2166136261)>>>0;
+function shuffle(a,seed){ a=a.slice(); let x=(seed>>>0)||1;
+  const r=()=>{ x^=x<<13; x>>>=0; x^=x>>>17; x^=x<<5; x>>>=0; return x/4294967296; };
+  for(let i=0;i<5;i++) r();
+  for(let i=a.length-1;i>0;i--){ const j=Math.floor(r()*(i+1)); [a[i],a[j]]=[a[j],a[i]]; } return a; }
+// bytes a transfer moves over each kind of resource (payload only; reads carry payload on the reverse path)
+function cost(nodes,end,len){
+  // nodes: [src, n1, ..., last decision node] ; end.at may be a leaf
+  const seq=nodes.slice(); if(end.kind==='deliver') seq.push(end.at);
+  let pcie=0,sock=0,rc=0,mem=0;
+  for(let i=0;i+1<seq.length;i++){ const a=seq[i], b=seq[i+1];
+    if((a==='RC0'&&b==='RC1')||(a==='RC1'&&b==='RC0')) sock+=len;
+    else if(b in MEMS) mem+=len; else pcie+=len; }
+  seq.forEach(x=>{ if(x==='RC0'||x==='RC1') rc+=len; });
+  return {pcie,sock,rc,mem};
+}
+// structural topology class of a device pair, by the lowest common ancestor
+function topoClass(a,b){
+  if(!(b in PARENT)) return b in MEMS?'主存':'—';
+  const pa=PARENT[a], pb=PARENT[b];
+  if(pa===pb&&NODES[pa].kind==='sw') return 'PIX';
+  const rcOf=x=>NODES[PARENT[x]].kind==='rc'?PARENT[x]:NODES[PARENT[x]].ports[0].to;
+  return rcOf(a)===rcOf(b)?'PHB':'SYS';
+}
+const METRIC={pcie:'PCIe 链路',rc:'经过 RC',sock:'socket 间互联'};
+const ASKQ={pcie:'在 PCIe 链路上走多少字节',rc:'经过 RC 多少字节',sock:'过 socket 间互联多少字节'};
+// options for an aggregate question: the answer sits at a seeded, uniformly drawn rank among the options
+function aggOptions(metrics,C,L,seed){
+  const floor=m=>m==='pcie'?1:0;
+  if(metrics.length===1){ const m=metrics[0];
+    const grid=[-3,-2,-1,0,1,2,3].map(i=>C[m]+i*L).filter(v=>v>=floor(m)); const ci=grid.indexOf(C[m]);
+    const lo=Math.max(0,ci-3), hi=Math.min(ci,grid.length-4); const st=lo+seed%(hi-lo+1);
+    return grid.slice(st,st+4).map(v=>({[m]:v})); }
+  // two quantities: a 2x2 grid; for each quantity the other value is one transfer length above or below (seeded)
+  const alt={}; metrics.forEach((m,i)=>{ const up=(seed>>>(i+3))&1; alt[m]=(up||C[m]-L<floor(m))?C[m]+L:C[m]-L; });
+  const [a,b]=metrics; return [[C[a],C[b]],[C[a],alt[b]],[alt[a],C[b]],[alt[a],alt[b]]].map(([x,y])=>({[a]:x,[b]:y}));
+}
+const aggLabel=o=>Object.keys(o).map(m=>`${METRIC[m]} ${kb(o[m])}`).join(' · ');
+// opts.ask: quantities for an aggregate question asked before the first hop; opts.seen: {st, tr} of hops already scored in earlier presets
+function trace(inp,opts){
+  opts=opts||{};
+  const walks=inp.tlps.map((t,i)=>walk(t,inp.acs,i));
+  const hops=[]; walks.forEach(w=>w.hops.forEach(h=>hops.push(h)));
+  const seed0=hashStr(SHUFFLE_SALT+JSON.stringify(inp));
+  // predicted hops: informative, not fixed by the ACS definition, not covered by an earlier scored hop (this trace or an earlier preset)
+  const seen=(opts.seen||[]).slice();
+  hops.forEach((h,j)=>{ h.choiceIds=nodeChoices(h.node); h.inf=informative(h);
+    h.pred=h.inf&&!acsDef(inp,h)&&!covered(seen,h); if(h.pred) seen.push({st:kindStruct(h),tr:traps(h)});
+    h.labels=shuffle(h.choiceIds.map(id=>portLabel(h.node,id)),hashStr(seed0+'#'+j)); });
+  const tl=inp.tlps.map((t,i)=>{ const w=walks[i], nodes=[t.src,...w.hops.map(h=>h.node)];
+    const c=cost(nodes,w.end,t.len);
+    let alt=null;
+    if(t.op==='W'&&w.end.kind==='deliver'&&/^GPU/.test(w.end.at)){
+      // same bytes without GPUDirect: DMA into a bounce buffer in the requester's local DRAM, then the GPU reads it (cudaMemcpy)
+      const sockOf=x=>{ const p=PARENT[x]; return NODES[p].sock; };
+      const ba=(sockOf(t.src)?WIN.MEM1[0]:WIN.MEM0[0])+H('8000_0000');
+      const w1=walk({src:t.src,op:'W',addr:ba,len:t.len},inp.acs,-1), w2=walk({src:w.end.at,op:'R',addr:ba,len:t.len},inp.acs,-1);
+      const c1=cost([t.src,...w1.hops.map(h=>h.node)],w1.end,t.len), c2=cost([w.end.at,...w2.hops.map(h=>h.node)],w2.end,t.len);
+      alt={pcie:c1.pcie+c2.pcie,sock:c1.sock+c2.sock,rc:c1.rc+c2.rc,mem:c1.mem+c2.mem};
+    }
+    return {...t,nodes,end:w.end,cost:c,alt,cls:w.end.kind==='deliver'?topoClass(t.src,w.end.at):'—',first:hops.indexOf(w.hops[0]),n:w.hops.length};
+  });
+  // bounce-buffer pattern (a write into DRAM, then a GPU reads the same address): ask the aggregate first, auto-play the hops
+  const bounce=inp.tlps.some((w,i)=>w.op==='W'&&tl[i].end.kind==='deliver'&&(tl[i].end.at in MEMS)&&
+    inp.tlps.some((q,j)=>j>i&&q.op==='R'&&/^GPU/.test(q.src)&&q.addr===w.addr));
+  const states=[];
+  // the aggregate question comes first; a bounce-buffer pattern always asks for the PCIe bytes and auto-plays every hop
+  const ask=opts.ask||(bounce?['pcie']:null);
+  if(ask){
+    const C={pcie:0,rc:0,sock:0}; tl.forEach(t=>{ for(const m in C) C[m]+=t.cost[m]; });
+    const L=Math.min(...inp.tlps.map(t=>t.len));
+    const opt=shuffle(aggOptions(ask,C,L,seed0),hashStr(seed0+'#agg')), lab=opt.map(aggLabel);
+    const ans={}; ask.forEach(m=>ans[m]=C[m]);
+    states.push({agg:true,h:0,apply:[0,0],hop:null,rule:aggLabel(ans),choices:lab,aggOpts:opt,ask,
+      desc:`${inp.tlps.length>1?'这几个请求合计':'这个请求'}${ask.map(m=>ASKQ[m]).join('、')}？`+(inp.tlps.some(t=>t.op==='R')?'（读请求的数据沿请求路径反向返回，也算链路字节）':'')});
+  }
+  // one state per hop: predicted hops are scored, the others are auto-played (shown with the answer, never scored)
+  hops.forEach((h,j)=>{ const t=inp.tlps[h.ti];
+    states.push({h:j, apply:[j,j+1], hop:j, auto:bounce||!h.pred, rule:portLabel(h.node,h.out), choices:h.labels,
+      desc:`TLP${h.ti+1} ${t.op==='W'?'MemWr':'MemRd'} ${fmt(t.addr)} 到达 ${h.node}（从${h.ing==='up'?'上行端口':h.ing==='LINK'?' socket 间互联':(NODES[h.node].kind==='rc'?'根端口 '+h.ing+' ':'下行端口 '+h.ing+' ')}进入）`}); });
+  states.push({h:hops.length,done:true});
+  // state k shows hops [0, states[k].h) applied
+  return {states,hops,tl,acs:inp.acs,bounce};
+}
+// presets: source and aggregate question; a hop covered by a scored hop of an earlier preset (in page order) is not asked again
+const PRESET_SRC=[
+  'NIC0 W 0x4_4000_1000 4K; NIC0 W 0x5_0000_2000 4K; NIC0 W 0x5_8000_3000 4K; NIC0 W 0x0_8000_0000 4K',
+  'NIC0 W 0x4_BFFF_0000 64K; NIC0 W 0x5_3FFF_0000 64K',
+  'NIC1 W 0x4_8000_3000 64K; NIC1 W 0x5_8000_1000 64K',
+  'NIC0 W 0x0_8000_0000 64K; GPU0 R 0x0_8000_0000 64K',
+  'acs; NIC0 W 0x4_8000_1000 64K',
+  'NIC0 W 0x4_2000_0000 4K; GPU4 R 0x4_8000_0000 4K; NIC1 W 0x3_0000_0000 4K'
+];
+const PRESET_ASK=[null,['pcie','rc'],['rc','sock'],['pcie'],['pcie'],null];
+const scoredHops=T=>T.states.filter(s=>!s.done&&!s.agg&&!s.auto).map(s=>T.hops[s.hop]);
+// preset i's trace depends only on i (memoised), never on the order in which presets are loaded
+const PRESET_T=[];
+function presetTrace(i){ if(PRESET_T[i]) return PRESET_T[i];
+  const seen=[]; for(let j=0;j<i;j++) scoredHops(presetTrace(j)).forEach(h=>seen.push({st:kindStruct(h),tr:traps(h)}));
+  return PRESET_T[i]=trace(parseInput(PRESET_SRC[i]),{ask:PRESET_ASK[i],seen}); }
+function traceSrc(src){ const i=PRESET_SRC.indexOf(src); return i>=0?presetTrace(i):trace(parseInput(src)); }
+// ---- independent oracle: subtree ranges + lowest common ancestor, no port tables ----
+const TREE={NIC0:'SW0',GPU0:'SW0',GPU1:'SW0',SW0:'RC0',GPU4:'RC0',MEM0:'RC0',NIC1:'SW1',GPU2:'SW1',GPU3:'SW1',SW1:'RC1',MEM1:'RC1',RC0:'ROOT',RC1:'ROOT'};
+function anc(x){ const out=[x]; while(TREE[out[out.length-1]]) out.push(TREE[out[out.length-1]]); return out; }
+function treePath(a,b){
+  const A=anc(a), B=anc(b); const l=A.find(x=>B.includes(x));
+  const up=A.slice(0,A.indexOf(l)+1), down=B.slice(0,B.indexOf(l)).reverse();
+  return [...up,...down].filter(x=>x!=='ROOT');
+}
+function oracle(t,acs){
+  const leaves=[...DEVS,'MEM0','MEM1'];
+  const tgt=leaves.find(x=>inR(t.addr,WIN[x]));
+  let T,kind;
+  if(tgt){ T=tgt; kind='deliver'; }
+  else { const sw=['SW0','SW1'].find(x=>inR(t.addr,WIN[x])); T=sw||anc(t.src).find(x=>/^RC/.test(x)); kind='UR'; }
+  let path;
+  const p=TREE[t.src];
+  // ACS detour only for a peer-to-peer request between two devices under the same switch
+  if(acs&&/^SW/.test(p)&&kind==='deliver'&&TREE[T]===p){ const rc=TREE[p]; path=[t.src,p,...treePath(rc,T)]; }
+  else path=treePath(t.src,T);
+  return {path,kind};
+}
+// ---- answer-leak guessers: they ignore the address and the windows ----
+const GTOK=c=>c.split(/[\s→：·]+/).filter(Boolean);
+const GUESSERS={
+  first:s=>s.choices[0], second:s=>s.choices[1], third:s=>s.choices[2], last:s=>s.choices[s.choices.length-1],
+  middle:s=>s.choices[Math.floor(s.choices.length/2)],
+  longest:s=>s.choices.reduce((a,b)=>b.length>a.length?b:a), shortest:s=>s.choices.reduce((a,b)=>b.length<a.length?b:a),
+  majorityKind:s=>{ const kind=c=>GTOK(c)[0]; const n={}; s.choices.forEach(c=>n[kind(c)]=(n[kind(c)]||0)+1);
+    const mk=Object.keys(n).sort((x,y)=>n[y]-n[x])[0]; return s.choices.find(c=>kind(c)===mk); },
+  sharedToken:s=>{ const n={}; s.choices.forEach(c=>new Set(GTOK(c)).forEach(t=>n[t]=(n[t]||0)+1));
+    let best=s.choices[0],bs=-1; s.choices.forEach(c=>{ const v=GTOK(c).reduce((x,t)=>x+n[t],0); if(v>bs){bs=v;best=c;} }); return best; }
+};
+// mechanism-free topology prior (reported, not a UI leak): from below go up; from above take the first GPU port; RC from a root port -> socket link, from the link -> its first root port
+function heurGuess(T,s){ const h=T.hops[s.hop], n=NODES[h.node];
+  if(n.kind==='sw') return portLabel(h.node,h.ing==='up'?n.ports.find(p=>/^GPU/.test(p.id)).id:'up');
+  return portLabel(h.node,h.ing==='LINK'?n.ports[0].id:'LINK'); }
+function selfTest(){
+  const fails=[];
+  // window nesting: children inside their switch, no overlaps between distinct claimers at one node
+  const ov=(r,s)=>r[0]<=s[1]&&s[0]<=r[1];
+  [['SW0',['NIC0','GPU0','GPU1']],['SW1',['NIC1','GPU2','GPU3']]].forEach(([sw,ch])=>{
+    ch.forEach(c=>{ if(!(WIN[c][0]>=WIN[sw][0]&&WIN[c][1]<=WIN[sw][1])) fails.push(`${c} not inside ${sw}`); });
+    ch.forEach((c,i)=>ch.forEach((d,j)=>{ if(i<j&&ov(WIN[c],WIN[d])) fails.push(`${c} overlaps ${d}`); })); });
+  const top=['MEM0','MEM1','SW0','GPU4','SW1'];
+  top.forEach((c,i)=>top.forEach((d,j)=>{ if(i<j&&ov(WIN[c],WIN[d])) fails.push(`${c} overlaps ${d}`); }));
+  const SCORED=[], POSN={}, AGGPOS={}, HEUR={ok:0,n:0}, HEURP={ok:0,n:0};
+  const sortedSet=a=>a.slice().sort().join('|');
+  const check=(src,T,isPreset)=>{ const inp=parseInput(src);
+    inp.tlps.forEach((t,i)=>{ const o=oracle(t,inp.acs), r=T.tl[i];
+      const mine=[...r.nodes, ...(r.end.kind==='deliver'?[r.end.at]:[])];
+      if(mine.join()!==o.path.join()) fails.push(`${src} #${i}: path ${mine.join('>')} vs oracle ${o.path.join('>')}`);
+      if(r.end.kind!==o.kind) fails.push(`${src} #${i}: end ${r.end.kind} vs ${o.kind}`);
+    });
+    const nAgg=T.states.filter(s=>s.agg).length;
+    if(T.states.length!==nAgg+T.hops.length+1||!T.states[T.states.length-1].done) fails.push(`${src}: one state per hop expected`);
+    T.states.forEach((s,k)=>{ if(s.done) return;
+      if(!s.choices.includes(s.rule)) fails.push(`${src} step ${k+1}: answer not in choices`);
+      if(new Set(s.choices).size!==s.choices.length) fails.push(`${src} step ${k+1}: duplicate choices`);
+      if(s.choices.length<4) fails.push(`${src} step ${k+1}: fewer than 4 choices`);
+      if(k+1<T.states.length&&T.states[k+1].h!==s.apply[1]) fails.push(`${src} step ${k+1}: apply range`);
+      if(s.agg){ if(k>=nAgg||s.h!==0||s.apply[1]!==0) fails.push(`${src}: aggregate state must come first and apply nothing`);
+        const i=s.choices.indexOf(s.rule); AGGPOS[i]=(AGGPOS[i]||0)+1; SCORED.push({s,T}); return; }
+      const hp=T.hops[s.hop];
+      if(s.hop!==k-nAgg||s.h!==s.hop||s.apply[0]!==s.hop) fails.push(`${src} step ${k+1}: state/hop mismatch`);
+      // the choice set depends on the node only, never on the answer; only the (seeded) order changes
+      if(sortedSet(s.choices)!==sortedSet(nodeChoices(hp.node).map(id=>portLabel(hp.node,id)))) fails.push(`${src} step ${k+1}: choice set not the node's fixed set`);
+      if(s.auto) return;   // auto-played: shown, never scored
+      if(!hp.inf) fails.push(`${src} step ${k+1}: scored hop is not informative`);
+      if(acsDef(inp,hp)) fails.push(`${src} step ${k+1}: ACS redirect hop is fixed by the definition, must be auto`);
+      const n=s.choices.length, i=s.choices.indexOf(s.rule); (POSN[n]=POSN[n]||{})[i]=(POSN[n][i]||0)+1;
+      const hg=heurGuess(T,s)===s.rule; HEUR.n++; HEUR.ok+=hg; if(isPreset){ HEURP.n++; HEURP.ok+=hg; }
+      SCORED.push({s,T});
+    });
+    if(T.bounce&&T.states.some(s=>!s.done&&!s.agg&&!s.auto)) fails.push(`${src}: bounce hops must be auto-played`);
+    // no scored step of one trace is covered by an earlier scored step of the same trace
+    const sh=scoredHops(T); sh.forEach((h,i)=>{ if(covered(sh.slice(0,i).map(x=>({st:kindStruct(x),tr:traps(x)})),h)) fails.push(`${src}: near-duplicate prediction ${kindSig(h)}`); });
+    return T; };
+  const PT=PRESET_SRC.map((_,i)=>presetTrace(i));
+  PRESET_SRC.forEach((src,i)=>check(src,PT[i],true));
+  // across the page: no scored step of a preset is covered by a scored step of an earlier preset, and no two share kindSig
+  { const all=[]; PT.forEach((T,i)=>scoredHops(T).forEach(h=>{ if(covered(all.filter(x=>x.i<i),h)) fails.push(`preset ${i}: ${kindSig(h)} repeats an earlier experiment`); all.push({i,st:kindStruct(h),tr:traps(h),sig:kindSig(h)}); }));
+    if(new Set(all.map(x=>x.sig)).size!==all.length) fails.push('two scored preset steps share kindSig');
+    // memoised preset traces equal fresh ones (loading order cannot change what is scored)
+    PT.forEach((T,i)=>{ const seen=[]; for(let j=0;j<i;j++) scoredHops(PT[j]).forEach(h=>seen.push({st:kindStruct(h),tr:traps(h)}));
+      const F=trace(parseInput(PRESET_SRC[i]),{ask:PRESET_ASK[i],seen}); if(JSON.stringify(F.states)!==JSON.stringify(T.states)) fails.push(`preset ${i}: memoised trace differs`); }); }
+  // every experiment has its own scored interaction
+  PT.forEach((T,i)=>{ if(!T.states.some(s=>!s.done&&!s.auto)) fails.push(`preset ${i}: nothing to predict`); });
+  const nPresetScored=SCORED.length;
+  let seed=11; const rnd=()=>{ seed=(seed*1103515245+12345)%2147483648; return seed/2147483648; };
+  const pick=a=>a[Math.floor(rnd()*a.length)];
+  const randAddr=s=>{ for(;;){ let a; const r=rnd(); if(r<0.7){ const w=WIN[pick([...DEVS,'MEM0','MEM1'])]; a=w[0]+Math.floor(rnd()*(w[1]-w[0]+1)); }
+    else a=Math.floor(rnd()*7*G); if(!inR(a,WIN[s])) return a; } };
+  let nUR=0,nACS=0,nRand=0;
+  for(let it=0;it<400;it++){
+    const n=1+Math.floor(rnd()*4); const parts=[]; const acs=rnd()<0.3; if(acs){parts.push('acs'); nACS++;}
+    for(let i=0;i<n;i++){ const s=pick(DEVS); parts.push(`${s} ${rnd()<0.5?'W':'R'} ${fmt(randAddr(s))} ${pick(['4K','64K','256'])}`); }
+    const src=parts.join('; '), T=check(src,trace(parseInput(src)),false); nRand++; if(T.tl.some(x=>x.end.kind==='UR')) nUR++;
+  }
+  if(nUR<20||nACS<50) fails.push(`random coverage too thin: UR ${nUR}, ACS ${nACS}`);
+  // random bounce-buffer inputs: a write into DRAM, then a GPU reads the same address (lengths vary)
+  const RANK={}; let nB=0;
+  for(let it=0;it<240;it++){
+    const parts=[]; if(rnd()<0.3) parts.push('acs');
+    const w=WIN[pick(['MEM0','MEM1'])], a=w[0]+Math.floor(rnd()*(w[1]-w[0]+1)), wr=pick(DEVS), rd=pick(DEVS.filter(d=>/^GPU/.test(d)));
+    parts.push(`${wr} W ${fmt(a)} ${pick(['4K','64K','16K'])}`, `${rd} R ${fmt(a)} ${pick(['4K','64K','16K'])}`);
+    if(rnd()<0.3){ const s=pick(DEVS); parts.push(`${s} W ${fmt(randAddr(s))} 4K`); }
+    const src=parts.join('; '), T=check(src,trace(parseInput(src)),false);
+    if(!T.bounce||!T.states[0].agg){ fails.push(`${src}: bounce not detected`); continue; } nB++;
+    const s0=T.states[0], vals=s0.aggOpts.map(o=>o.pcie), C=vals[s0.choices.indexOf(s0.rule)];
+    const r=vals.slice().sort((x,y)=>x-y).indexOf(C); RANK[r]=(RANK[r]||0)+1;
+  }
+  if(nB<200) fails.push(`only ${nB} random bounce inputs`);
+  const maxRank=Math.max(...Object.values(RANK))/nB;
+  if(maxRank>0.4) fails.push(`aggregate answer rank leaks: ${JSON.stringify(RANK)}`);
+  // answer position: for every choice count n, no index holds more than 1/n + 0.12 of the answers
+  Object.entries(POSN).forEach(([n,h])=>{ const tot=Object.values(h).reduce((a,b)=>a+b,0), mx=Math.max(...Object.values(h))/tot;
+    if(tot>=30&&mx>1/n+0.12) fails.push(`answer position leaks for ${n} choices: ${JSON.stringify(h)}`); });
+  { const tot=Object.values(AGGPOS).reduce((a,b)=>a+b,0), mx=Math.max(...Object.values(AGGPOS))/tot; if(mx>0.25+0.12) fails.push(`aggregate position leaks: ${JSON.stringify(AGGPOS)}`); }
+  // UI-only guessers stay near chance on presets + random inputs
+  const chance=SCORED.reduce((a,x)=>a+1/x.s.choices.length,0)/SCORED.length, GS={};
+  for(const g in GUESSERS){ const ok=SCORED.filter(x=>GUESSERS[g](x.s)===x.s.rule).length/SCORED.length; GS[g]=ok;
+    if(ok>chance+0.1) fails.push(`guesser ${g} scores ${(ok*100).toFixed(1)}% vs chance ${(chance*100).toFixed(1)}%`); }
+  // and on the presets alone (small sample, so a looser margin)
+  const SP=SCORED.slice(0,nPresetScored), chP=SP.reduce((a,x)=>a+1/x.s.choices.length,0)/SP.length, GP={};
+  for(const g in GUESSERS){ const ok=SP.filter(x=>GUESSERS[g](x.s)===x.s.rule).length/SP.length; GP[g]=ok;
+    if(ok>chP+0.12) fails.push(`guesser ${g} scores ${(ok*100).toFixed(1)}% on presets vs chance ${(chP*100).toFixed(1)}%`); }
+  // mechanism-free topology prior (ignores address and windows) on the presets' scored hops
+  const chH=SP.filter(x=>!x.s.agg).reduce((a,x)=>a+1/x.s.choices.length,0)/HEURP.n;
+  if(HEURP.ok/HEURP.n>chH+0.12) fails.push(`topology prior leaks on presets: ${HEURP.ok}/${HEURP.n} vs chance ${(chH*100).toFixed(1)}%`);
+  // ---- numbers quoted in the prose ----
+  const want=(c,m)=>{ if(!c) fails.push('prose: '+m); };
+  const T0=PT[0], S=T0.states, HP=T0.hops;
+  const st=(T,k)=>T.states[k-1], at=(T,k)=>T.hops[st(T,k).hop];   // "第 k 步" = state k-1
+  const scoredIdx=T=>T.states.map((s,k)=>(!s.done&&!s.auto)?k+1:0).filter(Boolean);
+  want(S.length===10&&scoredIdx(T0).join()==='1,2,3,5,6,7','default: 9 steps, scored 1 2 3 5 6 7');
+  want(at(T0,1).node==='SW0'&&at(T0,1).out==='GPU0'&&at(T0,1).outs.viaCPU==='up','step 1 SW0 -> GPU0, via-CPU misconception picks up');
+  want(at(T0,2).node==='SW0'&&at(T0,2).out==='up'&&at(T0,2).outs.base==='GPU1','step 2 up, base-only picks GPU1');
+  want(at(T0,3).node==='RC0'&&at(T0,3).out==='RP01'&&at(T0,3).outs.rcMem==='MEM','step 3 RC0 -> RP01, rcMem misconception');
+  want(at(T0,4).ti===2&&at(T0,4).node==='SW0'&&at(T0,4).out==='up'&&st(T0,4).auto,'step 4 TLP3 at SW0 auto (same as step 2)');
+  want(at(T0,5).node==='RC0'&&at(T0,5).out==='LINK'&&at(T0,5).outs.prefix==='RP01','step 5 RC0 link, prefix picks RP01');
+  want(at(T0,6).node==='RC1'&&at(T0,6).ing==='LINK'&&at(T0,6).out==='RP10'&&at(T0,6).outs.rcMem==='MEM','step 6 RC1 -> RP10, rcMem picks DRAM1');
+  want(T0.tl.length===4&&T0.tl.every(t=>t.len===4096&&t.src==='NIC0'&&t.op==='W'),'default: four 4 KB MemWr from NIC0');
+  want(at(T0,7).node==='SW1'&&at(T0,7).ing==='up'&&at(T0,7).out==='GPU3'&&at(T0,7).outs.prefix==='NIC1','step 7 SW1 -> GPU3, prefix picks NIC1');
+  want(at(T0,8).ti===3&&at(T0,8).out==='up'&&st(T0,8).auto&&at(T0,9).out==='MEM'&&st(T0,9).auto,'steps 8-9 TLP4: SW0 up, RC0 -> MEM, both auto');
+  const tl0=T0.tl; want(tl0[0].cls==='PIX'&&tl0[1].cls==='PHB'&&tl0[2].cls==='SYS'&&tl0[3].cls==='主存','default classes');
+  const K=1024, L=64*K;
+  const T1=PT[1], E1=T1.tl;
+  want(E1[0].end.at==='GPU1'&&E1[0].cls==='PIX'&&E1[0].cost.pcie===2*L&&E1[0].cost.rc===0&&E1[1].end.at==='GPU4'&&E1[1].cls==='PHB'&&E1[1].cost.pcie===3*L&&E1[1].cost.rc===L,'exp1: GPU1 PIX 128K 0 RC, GPU4 PHB 192K 64K RC');
+  want(st(T1,1).agg&&st(T1,1).rule===aggLabel({pcie:5*L,rc:L})&&scoredIdx(T1).join()==='1,2'&&at(T1,2).out==='GPU1'&&at(T1,2).outs.prefix==='GPU0'&&st(T1,3).auto&&st(T1,4).auto,'exp1: aggregate 320K/64K, step 2 SW0 -> GPU1 (prefix picks GPU0), steps 3-4 auto');
+  want(kindSig(at(T1,3))===kindSig(at(T0,2))&&kindSig(at(T1,4))===kindSig(at(T0,3))&&at(T1,3).out==='up'&&at(T1,4).out==='RP01','exp1: steps 3-4 are default steps 2-3 again (SW0 up, RC0 -> RP01)');
+  want(H('4_BFFF_0000')+L-1===WIN.GPU1[1]&&H('5_3FFF_0000')+L-1===WIN.GPU4[1],'exp1: both transfers end exactly at the window limit');
+  const T2=PT[2], E2=T2.tl;
+  want(E2[0].nodes.join()==='NIC1,SW1,RC1,RC0,SW0'&&E2[0].end.at==='GPU1'&&E2[0].cost.pcie===4*L&&E2[0].cost.sock===L&&E2[0].cost.rc===2*L&&E2[0].cls==='SYS'&&E2[1].end.at==='GPU3'&&E2[1].cost.pcie===2*L&&E2[1].cost.rc===0&&E2[1].cls==='PIX','exp2: NIC1->GPU1 SYS 256K PCIe, 64K socket, 128K RC; NIC1->GPU3 PIX 128K');
+  want(st(T2,1).agg&&st(T2,1).rule===aggLabel({rc:2*L,sock:L})&&scoredIdx(T2).join()==='1'&&st(T2,2).auto&&at(T2,2).node==='SW1'&&at(T2,2).out==='up'&&!inR(H('4_8000_3000'),WIN.SW1)&&inR(H('4_8000_3000'),WIN.GPU1)&&inR(H('5_8000_1000'),WIN.GPU3)&&at(T2,3).node==='RC1'&&at(T2,3).out==='LINK'&&at(T2,4).node==='RC0'&&at(T2,4).ing==='LINK'&&at(T2,4).out==='RP00'&&at(T2,5).out==='GPU1'&&at(T2,5).outs.prefix==='NIC0'&&at(T2,6).out==='GPU3'&&at(T2,6).outs.prefix==='GPU2','exp2 step numbers');
+  const T3=PT[3], E3=T3.tl;
+  const b3={pcie:E3[0].cost.pcie+E3[1].cost.pcie,rc:E3[0].cost.rc+E3[1].cost.rc,mem:E3[0].cost.mem+E3[1].cost.mem};
+  want(b3.pcie===4*L&&b3.rc===2*L&&b3.mem===2*L&&E1[0].cost.mem===0,'exp3: bounce 256K PCIe, 128K RC, 128K DRAM vs direct 128K');
+  want(T3.bounce&&st(T3,1).agg&&st(T3,1).rule===aggLabel({pcie:4*L})&&scoredIdx(T3).join()==='1'&&T3.states.length===6,'exp3: aggregate 256 KB, then 4 auto hops');
+  const T4=PT[4], E4=T4.tl;
+  want(E4[0].nodes.join()==='NIC0,SW0,RC0,SW0'&&E4[0].end.at==='GPU1'&&E4[0].cost.pcie===4*L&&E4[0].cost.pcie===b3.pcie&&E4[0].cost.rc===L&&E4[0].cost.mem===0&&E4[0].cls==='PIX'&&inR(H('4_8000_1000'),WIN.GPU1),'exp4: ACS path to GPU1, 4 links = 256K, same as exp3 bounce, no DRAM');
+  want(st(T4,1).agg&&st(T4,1).rule===aggLabel({pcie:4*L})&&scoredIdx(T4).join()==='1,3,4'&&st(T4,2).auto&&at(T4,2).out==='up'&&at(T4,2).outs.noACS==='GPU1'&&at(T4,3).node==='RC0'&&at(T4,3).ing==='RP00'&&at(T4,3).out==='RP00'&&at(T4,4).node==='SW0'&&at(T4,4).ing==='up'&&at(T4,4).out==='GPU1'&&at(T4,4).outs.acsAlways==='up','exp4: aggregate 256K, step 2 auto up, step 3 RC0 back out RP00, step 4 SW0 -> GPU1');
+  const T5=PT[5], E5=T5.tl;
+  want(E5[0].end.kind==='UR'&&E5[0].end.at==='SW0'&&E5[1].end.kind==='deliver'&&E5[1].end.at==='GPU1'&&E5[1].cls==='PHB'&&E5[2].end.kind==='UR'&&E5[2].end.at==='RC1','exp5: gap UR at SW0, GPU4 reads GPU1 (PHB), unmapped UR at RC1');
+  want(scoredIdx(T5).join()==='1,5'&&st(T5,2).auto&&st(T5,3).auto&&at(T5,1).node==='SW0'&&at(T5,1).out==='UR'&&at(T5,1).outs.viaCPU==='up'&&at(T5,2).node==='RC0'&&at(T5,2).out==='RP00'&&at(T5,3).out==='GPU1'&&at(T5,4).node==='SW1'&&at(T5,4).out==='up'&&st(T5,4).auto&&at(T5,5).node==='RC1'&&at(T5,5).out==='UR','exp5 step numbers');
+  want(H('4_2000_0000')>WIN.NIC0[1]&&H('4_2000_0000')<WIN.GPU0[0]&&inR(H('4_8000_0000'),WIN.GPU1)&&inR(H('4_4000_1000'),WIN.GPU0),'exp5 gap between NIC0 limit and GPU0 base; exp5/exp4 targets');
+  want(fmt(H('5_8000_3000'))==='0x5_8000_3000','fmt');
+  want(tl0[0].cost.pcie===8*K&&tl0[0].alt.pcie===16*K&&tl0[0].alt.mem===8*K,'exp3 prose: default TLP1 direct 8K, bounce 16K + 8K DRAM');
+  want(tl0[1].alt.pcie===tl0[1].cost.pcie&&tl0[1].alt.mem>0,'GPU4: bounce and direct use the same number of links');
+  want(H('5_0000_2000')>WIN.GPU1[0]&&H('5_0000_2000')>WIN.GPU1[1]&&!inR(H('5_0000_2000'),WIN.SW0)&&inR(H('5_0000_2000'),WIN.GPU4)&&inR(H('5_8000_3000'),WIN.GPU3)&&!inR(H('5_8000_3000'),WIN.GPU4)&&WIN.GPU4[1]===H('5_3FFF_FFFF'),'default walk-through window facts');
+  // ACS redirects only peer-to-peer requests: a gap address still ends in UR at the switch
+  { const g=trace(parseInput('acs; NIC0 W 0x4_2000_0000 4K')).tl[0]; if(!(g.end.kind==='UR'&&g.end.at==='SW0'&&g.nodes.join()==='NIC0,SW0')) fails.push('acs gap: '+g.nodes.join('>')); }
+  // parser errors are actionable
+  ['', 'NIC9 W 0x0 4K', 'NIC0 X 0x0', 'NIC0 W 12', 'GPU0 W 0x4_4000_0000', 'NIC0 W 0x0 5Q'].forEach(s=>{ try{ parseInput(s); fails.push('parser accepted: '+s); }catch(e){ if(!/[一-龥]/.test(e.message)) fails.push('parser msg not Chinese: '+s); } });
+  if(typeof window==='undefined'){
+    const pct=x=>(x*100).toFixed(1)+'%';
+    console.log(`scored steps: presets ${nPresetScored}, total ${SCORED.length} (random traces ${nRand}, bounce ${nB}); chance ${pct(chance)}`);
+    console.log('guessers (all)', Object.entries(GS).map(([g,v])=>g+' '+pct(v)).join(', '));
+    console.log(`guessers (presets, chance ${pct(chP)})`, Object.entries(GP).map(([g,v])=>g+' '+pct(v)).join(', '));
+    console.log('answer positions by choice count', JSON.stringify(POSN), 'aggregate', JSON.stringify(AGGPOS), 'aggregate rank', JSON.stringify(RANK));
+    console.log(`topology prior (address-free policy): presets ${HEURP.ok}/${HEURP.n} (chance ${pct(chH)}), all ${pct(HEUR.ok/HEUR.n)}`);
+  }
+  return fails;
+}
+if(typeof window==='undefined'){ const f=selfTest(); console.log(f.length?'FAIL\n'+f.join('\n'):'self-test ok'); if(f.length) process.exitCode=1; }
+</script>
+<script>
+const $=s=>document.querySelector(s);
+const TEXCOL={'#000001':'var(--blue)','#000002':'var(--yellow)','#000003':'var(--teal)','#000004':'var(--red)','#000005':'var(--brown)'};
+function renderTex(){
+  document.querySelectorAll('.tex').forEach(el=>{
+    const tex=el.dataset.src||el.textContent; el.dataset.src=tex;
+    if(window.katex){ try{ katex.render(tex,el,{output:'mathml',displayMode:el.classList.contains('display'),throwOnError:false,colorIsTextColor:true});
+      el.querySelectorAll('[mathcolor]').forEach(n=>{const c=TEXCOL[n.getAttribute('mathcolor').toLowerCase()]; if(c){n.removeAttribute('mathcolor'); n.style.color=c;}}); return; }catch(e){} }
+    el.textContent=tex;
+  });
+}
+$('#openAll').addEventListener('click',()=>document.querySelectorAll('details.more').forEach(d=>d.open=true));
+$('#closeAll').addEventListener('click',()=>document.querySelectorAll('details.more').forEach(d=>d.open=false));
+
+const PRESETS=[{name:'默认：NIC0 的四个写',src:PRESET_SRC[0]},{name:'NIC0 写两处',src:PRESET_SRC[1]},{name:'NIC1 写两处',src:PRESET_SRC[2]},{name:'经主存中转',src:PRESET_SRC[3]},{name:'ACS 开启',src:PRESET_SRC[4]},{name:'三个地址',src:PRESET_SRC[5]}];
+// rec: first attempt per step (k -> {guess, ok, late}); late = the step's answer was already shown (skipped past), so it is not scored
+let T,INP,k=0,flash=null,hw=0; const rec=new Map();
+const presetBox=$('#presets'), choiceBox=$('#choices');
+PRESETS.forEach((p,j)=>{const b=document.createElement('button');b.className='chip';b.textContent=p.name;b.dataset.p=j;b.addEventListener('click',()=>load(p.src));presetBox.append(b,' ')});
+document.querySelectorAll('[data-load]').forEach(b=>b.addEventListener('click',()=>{load(PRESETS[+b.dataset.load].src);$('#lab').scrollIntoView({behavior:'smooth',block:'start'})}));
+$('#custom').addEventListener('submit',e=>{e.preventDefault();load($('#customInput').value)});
+
+function load(src){
+  let inp; try{ inp=parseInput(src); }catch(err){ const e=$('#err'); e.textContent=err.message; e.hidden=false; return; }
+  $('#err').hidden=true; $('#customInput').value=src; INP=inp; T=traceSrc(src); k=0; hw=0; rec.clear(); flash=null;
+  presetBox.querySelectorAll('.chip').forEach(b=>b.setAttribute('aria-pressed',String(PRESETS[+b.dataset.p].src===src)));
+  render();
+}
+const last=()=>T.states.length-1;
+const predOn=()=>$('#predict').checked;
+const predicting=()=>predOn()&&k<last()&&!T.states[k].auto;
+const esc=t=>String(t).replace(/&/g,'&amp;').replace(/</g,'&lt;');
+
+// ---- topology drawing ----
+const POS={MEM0:[62,40],RC0:[215,40],RC1:[455,40],MEM1:[600,40],SW0:[130,140],GPU4:[290,140],SW1:[520,140],
+  NIC0:[50,240],GPU0:[130,240],GPU1:[210,240],NIC1:[440,240],GPU2:[520,240],GPU3:[600,240]};
+const LABEL={MEM0:'DRAM0',MEM1:'DRAM1'};
+const EDGES=[['NIC0','SW0'],['GPU0','SW0'],['GPU1','SW0'],['SW0','RC0','RP00'],['GPU4','RC0','RP01'],['MEM0','RC0'],['RC0','RC1'],
+  ['NIC1','SW1'],['GPU2','SW1'],['GPU3','SW1'],['SW1','RC1','RP10'],['MEM1','RC1']];
+const ek=(a,b)=>a<b?a+'|'+b:b+'|'+a;
+// how far each TLP has got when the first h hops are applied; seq = nodes it has reached so far
+function progress(h){
+  const curTi=h<T.hops.length?T.hops[h].ti:-1;
+  return T.tl.map((t,i)=>{ const done=Math.max(0,Math.min(t.n,h-t.first)), full=done===t.n;
+    let seq=[];
+    if(full){ seq=t.nodes.slice(); if(t.end.kind==='deliver') seq.push(t.end.at); }
+    else if(i===curTi){ seq=[t.src]; for(let j=0;j<=done;j++) seq.push(T.hops[t.first+j].node); }
+    return {t,done,full,seq,cur:i===curTi}; });
+}
+function topoSVG(st){
+  const h=st.h, P=progress(h);
+  const live=h<T.hops.length?T.hops[h].ti:T.tl.length-1;
+  const edgeCls={}, visited=new Set(); let failAt=null;
+  P.forEach((p,i)=>{ if(p.seq.length<2) return; const on=i===live;
+    for(let j=0;j+1<p.seq.length;j++){ const key=ek(p.seq[j],p.seq[j+1]); const c=(on?'on':'old')+(p.full&&p.t.op==='R'?' cpl':'');
+      if(!edgeCls[key]||on) edgeCls[key]=c; }
+    if(on){ p.seq.forEach(x=>visited.add(x)); if(p.full&&p.t.end.kind==='UR') failAt=p.t.end.at; } });
+  const curNode=h<T.hops.length?T.hops[h].node:null;
+  let g=`<rect class="sockbox" x="8" y="6" width="320" height="270" rx="10"/><rect class="sockbox" x="372" y="6" width="282" height="270" rx="10"/>`+
+        `<text class="sm" x="16" y="270">socket 0</text><text class="sm" x="380" y="270">socket 1</text>`;
+  EDGES.forEach(([a,b,pt])=>{ const [x1,y1]=POS[a],[x2,y2]=POS[b]; const c=edgeCls[ek(a,b)]||''; const sock=(a==='RC0'&&b==='RC1');
+    g+=`<line class="ln${sock?' sock':''}${c?' '+c:''}" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}"/>`;
+    if(pt){ const tx=x2+(x1-x2)*0.3, ty=y2+(y1-y2)*0.3; g+=`<text class="pt" x="${tx+(x1<x2?-5:5)}" y="${ty}" text-anchor="${x1<x2?'end':'start'}">${pt}</text>`; } });
+  g+=`<text class="pt" x="335" y="30" text-anchor="middle">socket 间互联</text>`;
+  Object.keys(POS).forEach(n=>{ const [x,y]=POS[n]; const kind=n in NODES?NODES[n].kind:(n in MEMS?'mem':'ep');
+    const w=kind==='rc'?84:(kind==='mem'?66:60), hh=kind==='rc'?38:30;
+    const cls=['nd',kind, visited.has(n)?'visited':'', n===curNode?'cur':'', n===failAt?'fail':''].filter(Boolean).join(' ');
+    g+=`<g class="${cls}"><rect x="${x-w/2}" y="${y-hh/2}" width="${w}" height="${hh}" rx="6"/><text class="nm" x="${x}" y="${y+(kind==='rc'?0:5)}" text-anchor="middle">${LABEL[n]||n}</text>`+
+       (kind==='rc'?`<text class="sm" x="${x}" y="${y+13}" text-anchor="middle">Root Complex</text>`:'')+`</g>`; });
+  if(curNode){ const [x,y]=POS[curNode]; const dx=NODES[curNode].kind==='rc'?30:22; g+=`<g><rect class="pkt" x="${x+dx}" y="${y-34}" width="40" height="16" rx="8"/><text class="pkttx" x="${x+dx+20}" y="${y-22.5}" text-anchor="middle">TLP${T.hops[h].ti+1}</text></g>`; }
+  return `<svg viewBox="0 0 660 282" role="img" aria-label="两个 socket 的 PCIe 拓扑">${g}</svg>`;
+}
+// ---- port windows of the node the TLP sits at ----
+function winTable(nid){
+  const n=NODES[nid]; const rng=r=>`${fmt(r[0])} – ${fmt(r[1])}`; let rows='';
+  if(n.kind==='sw') rows+=`<tr class="self"><td>${nid} 自己的窗口</td><td class="w">${rng(n.win)}</td></tr>`;
+  n.ports.forEach(p=>{ const rs=portRanges(nid,p); if(!rs.length) return;
+    rows+=`<tr><td>${esc(portLabel(nid,p.id))}</td><td class="w">${rs.map(rng).join('<br>')}</td></tr>`; });
+  if(n.kind==='sw') rows+=`<tr class="self"><td>${esc(portLabel(nid,'up'))}</td><td>—</td></tr>`;
+  return rows;
+}
+function resTable(h){
+  const P=progress(h);
+  let r='<tr><th>#</th><th>请求</th><th>路径</th><th>结果</th><th>类别</th><th class="n">PCIe 链路字节</th><th class="n">经 RC 字节</th></tr>';
+  P.forEach((p,i)=>{ const t=p.t;
+    if(!p.full){ r+=`<tr class="pend"><td>${i+1}</td><td>${t.src} ${t.op==='W'?'MemWr':'MemRd'} <span class="k-blue">${fmt(t.addr)}</span> ${kb(t.len)}</td><td class="pth">${p.cur?p.seq.join(' → ')+' …':''}</td><td>${p.cur?'途中':'等待'}</td><td></td><td></td><td></td></tr>`; return; }
+    const end=t.end.kind==='UR'?`<span class="bad">UR @ ${t.end.at}</span>`:`→ ${LABEL[t.end.at]||t.end.at}${t.op==='R'?'，数据原路返回':''}`;
+    r+=`<tr><td>${i+1}</td><td>${t.src} ${t.op==='W'?'MemWr':'MemRd'} <span class="k-blue">${fmt(t.addr)}</span> ${kb(t.len)}</td><td class="pth">${p.seq.map(x=>LABEL[x]||x).join(' → ')}</td><td>${end}</td><td>${t.cls}</td>`+
+       `<td class="n k-teal">${kb(t.cost.pcie)}</td><td class="n k-red">${kb(t.cost.rc)}</td></tr>`; });
+  return r;
+}
+function totals(h){
+  const s={pcie:0,sock:0,rc:0,mem:0}; progress(h).forEach(p=>{ if(p.full) for(const x in s) s[x]+=p.t.cost[x]; });
+  return `<span class="m">PCIe 链路字节</span> <span class="t">${kb(s.pcie)}</span><br><span class="m">经过 RC 的字节</span> <span class="r">${kb(s.rc)}</span><br>`+
+         `<span class="m">socket 间互联</span> <span class="b">${kb(s.sock)}</span><br><span class="m">主存读写</span> <b>${kb(s.mem)}</b>`;
+}
+function render(){
+  hw=Math.max(hw,k);
+  const s=T.states[k], prev=k>0?T.states[k-1]:null, fb=!!flash, pred=predicting()&&!fb;
+  const autoNow=!fb&&predOn()&&k<last()&&!!s.auto;   // an auto-played hop: shown with its answer, not scored
+  $('#lab').classList.toggle('predicting',pred);
+  const curTi=s.h<T.hops.length?T.hops[s.h].ti:-1;
+  $('#ops').innerHTML=T.tl.map((t,i)=>{ const full=s.h>=t.first+t.n; return `<span class="op${full?' past':''}${i===curTi?' cur':''}${full&&t.end.kind==='UR'?' ur':''}">TLP${i+1} ${t.src} ${t.op} <span class="ad">${fmt(t.addr)}</span> ${kb(t.len).replace(' ','')}</span>`; }).join('');
+  $('#view').innerHTML=topoSVG(s);
+  $('#res').innerHTML=resTable(s.h);
+  $('#ctrs').innerHTML=totals(s.h);
+  const src=(pred||autoNow)?s:(prev||null);
+  const hop=src&&!src.agg?T.hops[src.hop]:null;
+  $('#wins').innerHTML=hop?winTable(hop.node):''; $('#wins').hidden=!hop;
+  const af=$('#acsflag'); af.hidden=!(hop&&T.acs&&NODES[hop.node].kind==='sw'); af.innerHTML=`ACS P2P Request Redirect：<b>开</b>（下行端口）`;
+  choiceBox.innerHTML='';
+  if(src) src.choices.forEach(c=>{ const b=document.createElement('button'); b.type='button'; b.className='choice'; b.textContent=c; b.tabIndex=pred?0:-1;
+    if(flash){ if(c===flash.guess) b.classList.add(flash.ok?'good':'bad'); if(!flash.ok&&c===flash.ans) b.classList.add('good'); }
+    else if(!pred&&c===src.rule) b.classList.add('fired');
+    b.addEventListener('click',()=>guess(c)); choiceBox.append(b); });
+  $('#choicesTitle').textContent=pred?(s.agg?'先估总量':'它从哪个端口出去？'):autoNow?'自动执行（不计分）':(prev?(prev.agg?'刚才这一问':(prev.auto?'刚才这一跳（自动执行）':'刚才这一跳')):'下一步');
+  const descHTML=d=>esc(d).replace(/(0x[0-9A-F_]+)/,'<span class="ad">$1</span>');
+  $('#nextop').innerHTML=(pred||autoNow)?`第 ${k+1} 步${autoNow?' · 自动':''} · ${descHTML(s.desc)}`:(prev?`第 ${k} 步 · ${descHTML(prev.desc)}`:'');
+  $('#nextop').hidden=!src;
+  $('#bBack').disabled=k===0; $('#bEnd').disabled=k>=last();
+  $('#bNext').disabled=k>=last()&&!fb; $('#bNext').textContent=fb?'继续 →':(pred?'跳过，直接看答案 →':'下一步 →');
+  const st=$('#status'), where=`第 ${k}/${last()} 步${autoNow?' · 自动':''}`;
+  if(flash) st.innerHTML=(flash.ok?`<span class="good">✓ 正确</span>`:`<span class="bad">✗ 不对</span>，绿色的是正确${prev&&prev.agg?'答案':'去向'}`)+` · ${where}`;
+  else if(s.done){ const ur=T.tl.filter(t=>t.end.kind==='UR').length; st.textContent=`结束 · ${T.tl.length} 个请求，${T.tl.length-ur} 个送达${ur?'，'+ur+' 个 UR':''}`; }
+  else st.textContent=where;
+  const sc=[...rec.values()].filter(r=>!r.late), okn=sc.filter(r=>r.ok).length;
+  $('#score').textContent=sc.length?`预测 ${okn}/${sc.length}`:'';
+}
+// only the first attempt at a step counts; a repeat shows the feedback again without touching the score
+function guess(c){ if(flash||!predicting()) return; const ans=T.states[k].rule, ok=c===ans;
+  if(!rec.has(k)) rec.set(k,{guess:c,ok,late:hw>k}); flash={guess:c,ans,ok}; k++; render(); }
+function step(d){ if(flash&&d>0){ flash=null; render(); return; } flash=null; k=Math.max(0,Math.min(last(),k+d)); render(); }
+$('#bNext').addEventListener('click',()=>step(1));
+$('#bBack').addEventListener('click',()=>step(-1));
+$('#bReset').addEventListener('click',()=>{k=0;hw=0;flash=null;rec.clear();render()});
+$('#bEnd').addEventListener('click',()=>{flash=null;k=last();render()});
+$('#predict').addEventListener('change',()=>{flash=null;render()});
+document.addEventListener('keydown',e=>{ if(e.target.closest('input,textarea'))return; if(e.key==='ArrowRight')step(1); if(e.key==='ArrowLeft')step(-1); });
+renderTex();
+load(PRESETS[0].src);
+</script>

@@ -1,0 +1,1228 @@
+<meta charset="utf-8">
+<title>IB 信用流控</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Noto+Sans+SC:wght@400;500;700&family=Noto+Serif+SC:wght@600;900&display=swap">
+<style>
+/* Layout: one reading column (≤720px) interleaved with wide "stage" widgets (≤1080px); sticky top bar */
+:root{
+  --bg:#f3f5f6; --panel:#ffffff; --stage:#e9eef1; --ink:#1a1e23; --muted:#5a6570; --line:#d3dae0;
+  --blue:#1b7aa0; --yellow:#a07400; --teal:#0d7c66; --red:#c0392b; --green:#3b8226; --brown:#985a1c;
+  --f-body:"Noto Sans SC", -apple-system, "PingFang SC", system-ui, sans-serif;
+  --f-head:"Noto Serif SC", "Songti SC", serif;
+  --f-mono:"JetBrains Mono", ui-monospace, Menlo, monospace;
+}
+@media (prefers-color-scheme: dark){ :root:not([data-theme="light"]){
+  --bg:#101317; --panel:#171b21; --stage:#0b0e11; --ink:#e7e5e0; --muted:#97a1ab; --line:#29303a;
+  --blue:#58c4dd; --yellow:#f0d25a; --teal:#5cd0b3; --red:#fc6255; --green:#83c167; --brown:#d1955b; color-scheme:dark } }
+:root[data-theme="dark"]{
+  --bg:#101317; --panel:#171b21; --stage:#0b0e11; --ink:#e7e5e0; --muted:#97a1ab; --line:#29303a;
+  --blue:#58c4dd; --yellow:#f0d25a; --teal:#5cd0b3; --red:#fc6255; --green:#83c167; --brown:#d1955b; color-scheme:dark }
+
+body{background:var(--bg);color:var(--ink);font-family:var(--f-body);font-size:16px;line-height:1.75;
+  padding-left:max(16px, env(safe-area-inset-left, 0px));padding-right:max(16px, env(safe-area-inset-right, 0px))}
+body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top, 0px);z-index:10;background:var(--bg)}
+.top{position:sticky;top:env(safe-area-inset-top, 0px);z-index:5;background:var(--bg);border-bottom:1px solid var(--line);
+  display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;justify-content:space-between;padding-block:10px;max-width:1080px;margin:0 auto}
+.crumb{font-size:13px;color:var(--muted);letter-spacing:.04em}
+.crumb b{color:var(--ink);font-weight:500}
+main{max-width:1080px;margin:0 auto;padding-block:8px 80px}
+.col{max-width:720px;margin:0 auto}
+.kicker{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--blue);margin:40px 0 4px}
+h1{font-family:var(--f-head);font-weight:900;font-size:clamp(30px,5vw,44px);line-height:1.2;margin:0 0 12px;text-wrap:balance}
+h2{font-family:var(--f-head);font-weight:600;font-size:22px;margin:48px 0 8px;text-wrap:balance}
+h3{font-size:12px;font-weight:500;letter-spacing:.1em;color:var(--muted);margin:0 0 8px}
+p{margin:10px 0}
+.lede{font-size:18px;color:var(--muted)}
+code,.mono{font-family:var(--f-mono);font-size:.9em}
+.tex.display{display:block;overflow-x:auto;padding:6px 0;margin:6px 0;font-size:1.12em}
+math{font-family:"STIX Two Math","Cambria Math","Latin Modern Math",math}
+.k-blue{color:var(--blue)} .k-yellow{color:var(--yellow)} .k-teal{color:var(--teal)} .k-red{color:var(--red)}
+.takeaway{border-top:2px solid var(--ink);border-bottom:1px solid var(--line);padding:10px 0;margin:24px 0;font-weight:500}
+pre.code{font-family:var(--f-mono);font-size:13px;line-height:1.6;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 12px;overflow-x:auto}
+ul.plain{padding-left:1.2em;margin:8px 0} ul.plain li{margin:4px 0}
+.loadrow{margin:12px 0 4px}
+
+/* content tree: expandable nodes sit right under the paragraph they deepen; nesting draws the tree */
+details.more{margin:10px 0;border-left:1px solid var(--line);padding-left:14px}
+details.more>summary{cursor:pointer;list-style:none;color:var(--blue);font-weight:500;font-size:15px;padding:2px 0;display:flex;gap:8px;align-items:baseline}
+details.more>summary::-webkit-details-marker{display:none}
+details.more>summary::before{content:"+";font-family:var(--f-mono);color:var(--muted);width:1ch;flex:none}
+details.more[open]>summary::before{content:"−"}
+details.more>summary:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+details.more>.body{padding:2px 0 6px}
+details.more>.body>p:first-child{margin-top:4px}
+details.more details.more>summary{font-size:14.5px}
+.treebtns{display:flex;gap:6px}
+
+/* stage widget (stepper) */
+.stage{background:var(--stage);border:1px solid var(--line);border-radius:14px;padding:18px;margin:24px 0;position:relative}
+.stage-head{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:14px}
+.chip{font:inherit;font-size:13px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:4px 10px;cursor:pointer}
+.chip[aria-pressed="true"]{border-color:var(--blue);color:var(--blue)}
+.chip:focus-visible,.btn:focus-visible,.choice:focus-visible,input:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+#custom{display:flex;gap:6px;flex:1 1 260px;min-width:0}
+#custom input{flex:1;min-width:0;font-family:var(--f-mono);font-size:13px;padding:4px 8px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--ink)}
+.err{color:var(--red);font-size:13px;margin:0 0 10px}
+.pane{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px;min-width:0}
+.lab{display:grid;grid-template-columns:minmax(0,1fr) 260px;gap:14px;align-items:start}
+@media (max-width:760px){.lab{grid-template-columns:minmax(0,1fr)}}
+.choices{display:grid;gap:6px}
+.choice{font:inherit;text-align:left;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:6px 10px;cursor:default}
+.predicting .choice{cursor:pointer}
+.predicting .choice:hover{border-color:var(--yellow)}
+.choice.fired{border-color:var(--ink);box-shadow:0 0 0 1px var(--ink)}
+.choice.good{border-color:var(--green);box-shadow:0 0 0 2px var(--green)}
+.choice.bad{border-color:var(--red);box-shadow:0 0 0 2px var(--red)}
+.controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:16px}
+.btn{font:inherit;font-size:14px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:5px 12px;cursor:pointer}
+.btn.primary{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.btn:disabled{opacity:.4;cursor:default}
+.toggle{display:flex;gap:6px;align-items:center;font-size:14px;margin-left:4px}
+.status{flex:1 1 220px;font-size:14px;color:var(--muted);min-width:0}
+.status .good{color:var(--green)} .status .bad{color:var(--red)}
+.score{font-family:var(--f-mono);font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
+.prereq{font-size:13px;color:var(--muted);margin:-2px 0 0}
+.prereq:empty{display:none}
+.prereq a,.dag a{color:var(--blue)}
+.dag{margin-top:56px;border-top:1px solid var(--line);padding-top:14px;display:grid;gap:6px;font-size:13px;color:var(--muted)}
+.dag .row{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline}
+.dag .lbl{min-width:3.5em}
+.dag .none{opacity:.7}
+@media (prefers-reduced-motion: reduce){*{animation:none!important;transition:none!important}}
+/* ---- ib-credit: link strip, counter line, history ----
+   lesson colors (same in TeX, SVG and prose):
+   blue  #000001 = FCTBS, blocks the sender has sent (data packets on the wire)
+   yellow #000002 = FCCL, the credit limit (flow-control packets)
+   teal  #000003 = ABR, blocks the receiver has taken in (occupied buffer)
+   red   #000004 = free buffer blocks C - occ
+   ink / muted = current focus, neutral */
+.syntax{font-size:12px;color:var(--muted);margin:-4px 0 10px;font-family:var(--f-mono)}
+.nextop{font-family:var(--f-mono);font-size:13px;margin:0 0 10px;padding:6px 8px;border:1px dashed var(--muted);border-radius:8px;overflow-wrap:anywhere}
+.predicting .choice:hover{border-color:var(--ink)}
+.choice{font-size:14px;line-height:1.5}
+.why{font-size:13px;margin:10px 0 0;font-family:var(--f-mono);overflow-wrap:anywhere;min-height:1.4em}
+.why:empty{display:none}
+.svgbox{overflow-x:auto}
+.svgbox svg{width:100%;min-width:340px;max-width:560px;display:block;margin:0 auto;height:auto}
+.svgbox text{font-family:var(--f-mono);fill:var(--ink)}
+.svgbox .lbl{font-size:10.5px;fill:var(--muted)}
+.svgbox .num{font-size:11.5px;font-weight:600}
+.svgbox .c-blue{fill:var(--blue)} .svgbox .c-yellow{fill:var(--yellow)} .svgbox .c-teal{fill:var(--teal)} .svgbox .c-red{fill:var(--red)}
+.svgbox .pk{fill:color-mix(in oklab,var(--blue) 20%,var(--panel));stroke:var(--blue);stroke-width:1.2}
+.svgbox .pk.head{stroke-width:2.4}
+.svgbox .pk.fly{fill:color-mix(in oklab,var(--blue) 35%,var(--panel))}
+.svgbox .pkt{font-size:10px;font-weight:600;fill:var(--ink)}
+.svgbox .wire{stroke:var(--line);stroke-width:2}
+.svgbox .fcp{fill:color-mix(in oklab,var(--yellow) 25%,var(--panel));stroke:var(--yellow);stroke-width:1.4}
+.svgbox .fct{font-size:10px;font-weight:600}
+.svgbox .lostp{opacity:.55;stroke-dasharray:3 2}
+.svgbox .x{stroke:var(--red);stroke-width:2}
+.svgbox .cell{stroke-width:1.2}
+.svgbox .cell.occ{fill:color-mix(in oklab,var(--teal) 40%,var(--panel));stroke:var(--teal)}
+.svgbox .cell.free{fill:var(--panel);stroke:var(--red)}
+.svgbox .sep{stroke:var(--line);stroke-dasharray:4 3}
+.svgbox .axis{stroke:var(--muted);stroke-width:1}
+.svgbox .seg{stroke-width:1.2}
+.svgbox .sg-buf{fill:color-mix(in oklab,var(--teal) 35%,var(--panel));stroke:var(--teal)}
+.svgbox .sg-wire{fill:color-mix(in oklab,var(--blue) 30%,var(--panel));stroke:var(--blue)}
+.svgbox .sg-free{fill:color-mix(in oklab,var(--red) 30%,var(--panel));stroke:var(--red)}
+.svgbox .sg-cred{fill:none;stroke:var(--yellow);stroke-width:1.6;stroke-dasharray:4 2}
+.svgbox .mk{stroke-width:2}
+.svgbox .mkt{font-size:10.5px;font-weight:600}
+.svgbox .m-dr{stroke:var(--muted)} .svgbox text.m-dr{fill:var(--muted);stroke:none}
+.svgbox .m-abr{stroke:var(--teal)} .svgbox text.m-abr{fill:var(--teal);stroke:none}
+.svgbox .m-fctbs{stroke:var(--blue)} .svgbox text.m-fctbs{fill:var(--blue);stroke:none}
+.svgbox .m-fccl{stroke:var(--yellow)} .svgbox text.m-fccl{fill:var(--yellow);stroke:none}
+.svgbox .hl{fill:none;stroke-width:2}
+.svgbox .hl.occ{stroke:var(--teal)} .svgbox .hl.cred{stroke:var(--yellow);stroke-dasharray:4 2}
+.svgbox .hl.v1{opacity:.45}
+.svgbox .now{stroke:var(--muted);stroke-width:1}
+.legend{display:flex;flex-wrap:wrap;gap:4px 12px;font-size:12px;color:var(--muted);margin-top:6px}
+.legend i{display:inline-block;width:11px;height:11px;border-radius:3px;margin-right:4px;vertical-align:-1px;border:1.5px solid}
+.lg-wire{background:color-mix(in oklab,var(--blue) 30%,var(--panel));border-color:var(--blue)!important}
+.lg-fc{background:color-mix(in oklab,var(--yellow) 25%,var(--panel));border-color:var(--yellow)!important;border-radius:6px!important}
+.lg-occ{background:color-mix(in oklab,var(--teal) 40%,var(--panel));border-color:var(--teal)!important}
+.lg-free{background:var(--panel);border-color:var(--red)!important}
+.lg-cred{background:none;border-style:dashed!important;border-color:var(--yellow)!important}
+.lg-line{display:inline-block;width:16px;height:0;border-top:2px solid;vertical-align:3px;margin-right:4px}
+.legend i.lg-line{width:16px;height:0;border:0;border-top:2px solid;border-radius:0;vertical-align:3px}
+.sub{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:14px;margin-top:14px}
+@media (max-width:760px){.sub{grid-template-columns:minmax(0,1fr)}}
+.log{list-style:none;margin:8px 0 0;padding:0;font-family:var(--f-mono);font-size:12px;line-height:1.6;max-height:150px;overflow-y:auto}
+.log li{display:grid;grid-template-columns:3.4em minmax(0,1fr);gap:6px;padding:1px 0;border-bottom:1px dotted var(--line)}
+.log .tk{color:var(--muted)}
+.log .arr{color:var(--teal)} .log .fc{color:var(--yellow)} .log .send{color:var(--blue)} .log .dr{color:var(--muted)} .log .lost{color:var(--red)} .log .blk{color:var(--ink)}
+table.cmp{border-collapse:collapse;font-size:14px;margin:8px 0;min-width:420px}
+table.cmp th,table.cmp td{border-bottom:1px solid var(--line);padding:4px 10px;text-align:left}
+table.cmp td.n{font-family:var(--f-mono);font-variant-numeric:tabular-nums;text-align:right}
+.tscroll{overflow-x:auto}
+</style>
+
+<div class="top">
+  <div class="crumb">高性能网络与互联课程 · <b>IB 信用流控</b></div>
+  <div class="treebtns"><button class="chip" id="openAll">全部展开</button><button class="chip" id="closeAll">全部收起</button></div>
+</div>
+
+<main>
+<div class="col">
+  <p class="kicker">InfiniBand Link Layer</p>
+  <h1>先拿到空位，再发包：一条不会撑爆缓冲的链路</h1>
+  <p class="lede">InfiniBand 的每一跳链路上，接收端事先告诉发送端“你最多可以发到第几块”，发送端只在这个额度之内发包。缓冲因此永远不会溢出，链路层不会因为拥塞丢包。代价是额度要在链路上走一个来回，缓冲必须大到能盖住这段往返时间。</p>
+  <p class="prereq"><!--PREREQ--><!--/PREREQ--></p>
+
+  <h2>问题：缓冲满了怎么办</h2>
+  <p>InfiniBand（下文简称 IB）网络里，一台交换机的某个入端口，上游以线速（链路的最大速率）送来数据，而这些包要去的出端口正忙（比如多个上游同时发往同一台主机）。入端口的缓冲是有限的片上 SRAM（静态随机存储器，几十到几百 KB）。按 IB 的习惯以 64 字节为一“块”计量，时间以 tick（模型里的一个时间步）计：</p>
+<pre class="code">上游：每 tick 送来 4 块   ──►   入端口缓冲：16 块   ──►   下游：每 tick 只能取走 2 块</pre>
+  <p>如果上游不知道下游的情况，缓冲每 tick 净增 <span class="tex">4-2=2</span> 块，</p>
+  <div class="tex display">\frac{16}{4-2} = 8 \text{ tick 之后缓冲满，再来的包只能丢掉}</div>
+  <p>经典以太网交换机就是这么做的：队列满了，新到的帧直接丢弃（tail drop），由端点上的 TCP（传输控制协议）发现丢包后降速、重传。对 RDMA（Remote Direct Memory Access，网卡直接读写远端内存）来说这很昂贵：网卡里的 RC（Reliable Connected，可靠连接）传输一旦发现丢包，要从丢失的那个包开始把后面的包全部重发，见“可靠连接：PSN 与 Go-back-N 重传”。HPC（高性能计算）和 AI 集群里的通信又常常是许多节点同时发往一个节点（incast），恰好是最容易填满缓冲的模式。</p>
+  <p>InfiniBand 的做法是在每一跳上把“丢”改成“等”：<b>发送端在发包之前就知道接收端还有多少空位</b>，没有空位就不发。问题变成：接收端怎样把空位告诉发送端，才能在信息有延迟、甚至偶尔丢失的情况下仍然保证不溢出？</p>
+  <details class="more"><summary>为什么不用“满了喊停”</summary><div class="body">
+    <p>另一种思路是接收端在缓冲快满时发一个“暂停”给上游（XON/XOFF，以太网的 PAUSE 帧和 PFC（Priority-based Flow Control，按优先级的暂停）都属于这一类）。它的问题在于暂停信号要走一段时间才到上游，这段时间里上游仍按线速在发。所以接收端必须在缓冲还剩一大截时就喊停，留出的这一截叫 headroom，大小约等于往返时延乘以线速。</p>
+    <p>信用方案反过来：不是“满了再说”，而是“没给额度就不发”。接收端从不需要为路上的数据预留额外空间，因为路上的数据本来就是它用额度批准过的。在以太网上用 PFC 实现无损时怎样计算 headroom，是“RoCEv2 与 PFC：在以太网上造一张无损网络”的内容。</p>
+  </div></details>
+
+  <h2>出处：从 ATM 到 InfiniBand</h2>
+  <p>基于信用的逐跳流控在 1990 年代的 ATM（Asynchronous Transfer Mode，异步传输模式）网络研究里已经成形，H. T. Kung 与 Robert Morris 1995 年在 IEEE Network 上的 “Credit-Based Flow Control for ATM Networks” 是这条路线的代表。2000 年发布的 InfiniBand 规范把它做进了链路层：第 1 卷第 7.9 节规定每条链路、每个虚拟通道（VL，见下文）都按信用发包。2014 年 3 月的 IEEE 802 全会上，Mellanox 在 802.1 的数据中心桥接任务组（DCB TG）专门做过一次 IB 信用流控的教程，用来和以太网的 PFC（按优先级暂停）做对比；本课的计数器定义和数轴图沿用那份教程。</p>
+  <p>“Verbs 数据通路：队列与门铃”里的发送队列用的是同一个技巧：双方各自维护只增不减的计数器，比较计数器之差，而不是互相传“还剩几个”。</p>
+  <details class="more"><summary>PCIe 用的也是信用</summary><div class="body">
+    <p>PCIe 同样不允许发送方发出接收方缓冲装不下的 TLP：信用记账在事务层，信用更新由数据链路层的 UpdateFC DLLP 传递；接收方按事务类型（posted、non-posted、completion）分别通告头部信用和数据信用，发送方在额度内发送。思想与本课相同，只是计量的对象换成了 TLP 头和数据量。TLP 的分类见“PCIe 事务：TLP、Posted 与 Non-Posted”。</p>
+  </div></details>
+
+  <h2>定义：三个只增不减的计数器</h2>
+  <p>IB 链路层以 <b>64 字节</b>为一块（block）计量缓冲，一个包占用整数块：</p>
+  <div class="tex display">b = \left\lceil \frac{\text{包的总长度}}{64\ \text{B}} \right\rceil</div>
+  <p>本课实验台里的包取 4 块（256 字节）和 16 块（1 KB）两种。接收端和发送端各自维护下面三个数，全部从链路初始化时的 0 开始累计：</p>
+  <ul class="plain">
+    <li><b><span class="k-teal">ABR</span></b>（Adjusted Blocks Received）：接收端，到目前为止收进缓冲的总块数。</li>
+    <li><b><span class="k-yellow">FCCL</span></b>（Flow Control Credit Limit，信用上限）：接收端算出、通过<b>流控包</b>告诉发送端的数：“你发的总块数最多可以到这里”。</li>
+    <li><b><span class="k-blue">FCTBS</span></b>（Flow Control Total Blocks Sent）：发送端，到目前为止发出的总块数。</li>
+  </ul>
+  <p>设接收缓冲有 <span class="tex">C</span> 块，其中 <span class="tex">\mathit{occ}</span> 块已被占用，空闲 <span class="tex">\color{#000004}{C-\mathit{occ}}</span> 块。两条规则：</p>
+  <div class="tex display">\color{#000002}{\mathrm{FCCL}} = \color{#000003}{\mathrm{ABR}} + \color{#000004}{(C-\mathit{occ})},\qquad \text{发 } b \text{ 块的包} \iff \color{#000001}{\mathrm{FCTBS}} + b \le \color{#000002}{\mathrm{FCCL}}_{\text{最近收到的}}</div>
+  <p>发送端手里的“信用”就是两者之差 <span class="tex">\color{#000002}{\mathrm{FCCL}}-\color{#000001}{\mathrm{FCTBS}}</span>。注意流控包传的是<b>绝对值</b>（累计到第几块），不是“又空出了几块”这种增量。</p>
+  <details class="more"><summary>流控包长什么样</summary><div class="body">
+    <p>规范里的流控包只有 6 个字节：4 位操作码、12 位 FCTBS、4 位 VL 号（VL 是虚拟通道，每个 VL 一套计数器）、12 位 FCCL，最后 16 位链路级 CRC（LPCRC）。每个 VL 各发各的。</p>
+    <p>它同时带着 FCTBS 和 FCCL，是因为链路是双向的：一个端口既是对端的发送端，也是对端的接收端。一个流控包里，FCTBS 描述“我往你那边发了多少”，FCCL 描述“你最多可以往我这边发到多少”。对端用这个 FCTBS 校正自己的 ABR，数据包丢失时才用得上。</p>
+  </div></details>
+  <details class="more"><summary>12 位计数器：模 4096 的比较</summary><div class="body">
+    <p>真实硬件里 ABR、FCTBS、FCCL 都是 12 位字段，按模 4096 回绕。回绕之后不能再直接比大小，要看差值落在哪半圈。描述 IB 硬件实现的专利文本里给出的比较是：</p>
+    <div class="tex display">\text{可以发} \iff \bigl(\color{#000002}{\mathrm{FCCL}} - (\color{#000001}{\mathrm{FCTBS}} + b)\bigr) \bmod 4096 \;&lt;\; 2048</div>
+    <p>这个比较只在真实差值不超过半圈时才有意义；与此对应，Mellanox 的教程写明接收端一次最多给出 2048 块的信用，即 2048 × 64 B = 128 KB。实验台里用不回绕的整数；只要真实差值落在半圈（2048）以内，两者等价。</p>
+  </div></details>
+  <p>为什么这两条规则就保证不溢出？设 <span class="tex">\mathit{Dr}</span> 为接收端已交给下游的累计块数（实验台数轴上的“取走”），<span class="tex">W</span> 为还在链路上的块数。按定义 <span class="tex">\mathit{occ} = \color{#000003}{\mathrm{ABR}} - \mathit{Dr}</span>，<span class="tex">\color{#000001}{\mathrm{FCTBS}} = \color{#000003}{\mathrm{ABR}} + W</span>，于是</p>
+  <div class="tex display">\color{#000002}{\mathrm{FCCL}} = \color{#000003}{\mathrm{ABR}} + C - (\color{#000003}{\mathrm{ABR}} - \mathit{Dr}) = \mathit{Dr} + C</div>
+  <p>FCCL 其实就是“已交给下游的块数 + 缓冲容量”，只增不减。发送端看到的是某个旧时刻的 FCCL，它不大于现在的值：</p>
+  <div class="tex display">\mathit{Dr} + \mathit{occ} + W = \color{#000001}{\mathrm{FCTBS}} \le \color{#000002}{\mathrm{FCCL}}_{\text{旧}} \le \mathit{Dr}_{\text{现在}} + C \;\Longrightarrow\; \mathit{occ} + W \le C</div>
+  <p>缓冲里的块加上路上的块永远不超过缓冲容量。延迟只会让发送端更保守，不会让它越界。</p>
+
+  <h2>虚拟通道：一根线，多本账</h2>
+  <p>一条物理链路上可以有多个 <b>VL</b>（Virtual Lane，虚拟通道）。每个 VL 在接收端有自己的缓冲，在两端各有一套独立的 ABR / FCTBS / FCCL。包头里带着 VL 号，所以接收端知道每个包该记在哪个 VL 的账上。应用层面的服务等级 SL（Service Level，16 个）由子网管理器（SM，Subnet Manager：IB 网络里集中配置所有交换机和端口的一个软件实体）配置的 SL→VL 映射表落到某个 VL 上。实验台里发送端按轮询挑 VL：从上次发出的那个 VL 的下一个开始，依次查看各 VL 的队头（模型；真实硬件用子网管理器配置的 VL 仲裁表，按优先级和权重在 VL 之间挑选）。</p>
+  <details class="more"><summary>VL15 与 VL 仲裁</summary><div class="body">
+    <p>数据 VL 是 VL0–VL14，端口实际实现的数据 VL 个数可以是 1、2、4、8 或 15（VL0、VL0–1、VL0–3、VL0–7、VL0–14）。VL15 专门给子网管理报文用，<b>不受信用流控</b>：接收端只需为一个管理包预留缓冲，装不下就丢，丢了由管理软件超时重发。这样即使数据 VL 全部被卡住，子网管理器仍然能和每台设备通信。</p>
+    <p>多个数据 VL 都有包且都有信用时，发送端按 VL 仲裁表挑选：仲裁分高、低两级优先级，每一级是一张由 VL 和权重组成的表，由子网管理器配置。实验台用最简单的轮询代替它（模型）。</p>
+  </div></details>
+
+  <h2>机制：一个 tick 里发生什么</h2>
+  <p>实验台是一个按 tick 推进的模型。链路速率 <span class="tex">R</span> 块/tick，一个 <span class="tex">b</span> 块的包占用链路 <span class="tex">\lceil b/R \rceil</span> 个 tick；单向传播时延 <span class="tex">d</span> 个 tick；接收端每 <span class="tex">P</span> 个 tick 发一次流控包。每个 tick 内按顺序发生（<span class="tex">t</span> 是当前 tick 的编号）：</p>
+  <div class="tscroll"><table class="cmp">
+    <tr><th>顺序</th><th>谁</th><th>动作</th></tr>
+    <tr><td>1</td><td>接收端</td><td>整包到达的数据包进缓冲：<span class="tex">\color{#000003}{\mathrm{ABR}} \mathrel{+}= b</span></td></tr>
+    <tr><td>2</td><td>发送端</td><td>到达的流控包覆盖本地的 <span class="tex">\color{#000002}{\mathrm{FCCL}}</span></td></tr>
+    <tr><td>3</td><td>接收端</td><td>下游取走至多若干块，空位增加</td></tr>
+    <tr><td>4</td><td>接收端</td><td>若 <span class="tex">t \bmod P = 0</span>：发流控包，<span class="tex">\color{#000002}{\mathrm{FCCL}} = \color{#000003}{\mathrm{ABR}} + \color{#000004}{(C-\mathit{occ})}</span>，<span class="tex">d</span> tick 后到达</td></tr>
+    <tr><td>5</td><td>发送端</td><td>若链路空闲：队头包满足 <span class="tex">\color{#000001}{\mathrm{FCTBS}} + b \le \color{#000002}{\mathrm{FCCL}}</span> 就发出，否则等</td></tr>
+  </table></div>
+  <p>链路初始化后的第一轮流控包交换被简化掉了：tick 0 时发送端已知 <span class="tex">\color{#000002}{\mathrm{FCCL}} = C</span>（模型）。</p>
+  <p>信用是一个环：一块缓冲被下游腾出，要等下一个流控包把它报出去（最多 <span class="tex">P-1</span> tick），再走 <span class="tex">d</span> tick 到发送端；发送端用它发出的数据又要 <span class="tex">d</span> tick 才回到这块缓冲。取 <span class="tex">P=1</span>、包一 tick 发完、下游足够快，每块缓冲每 <span class="tex">2d</span> 个 tick 只能周转一次：</p>
+  <div class="tex display">\text{吞吐} \le \frac{C}{2d}\ \text{块/tick} \quad\Longrightarrow\quad U = \min\!\Bigl(1,\ \frac{C}{2d\cdot R}\Bigr)</div>
+  <p>其中 <span class="tex">U</span> 是链路利用率（实际吞吐 / 线速 <span class="tex">R</span>），分母 <span class="tex">2d \cdot R</span> 就是带宽时延积（以块计）。缓冲小于它，链路就跑不满，与下游快不快无关。</p>
+  <details class="more"><summary>换成真实链路的数</summary><div class="body">
+    <p>光在光纤里约 5 ns/m。100 m 的链路单向 0.5 µs，往返 1 µs；200 Gb/s 时往返期间能发 <span class="tex">200\times10^9 \times 10^{-6} / 8 = 25\,000</span> 字节，约 391 块。每个 VL 要跑满线速，接收缓冲至少要这么大，还没算交换芯片内部的处理时间和流控包的发送周期。</p>
+    <p>反过来做一道算术：若块固定为 64 B、单个 VL 的信用上限是 2048 块（128 KB），只算光纤传播时延，200 Gb/s 下这些信用够覆盖的往返时间是 <span class="tex">128\text{ KB} \times 8 / 200\text{ Gb/s} \approx 5.24\ \mu s</span>，对应约 524 m 的单向距离。再远，单个 VL 就跑不满线速。这只是在上述两个假设下的估算；同一份教程也提到块大小正朝可配置的方向演进。</p>
+  </div></details>
+
+  <h2>实验台</h2>
+  <p>默认例子：缓冲 16 块，单向时延 3 tick，链路每 tick 4 块，流控包每 3 tick 一个，下游每 tick 只取 2 块；队列里是 4、4、16、16 块的四个包。每个包什么时候能发出？</p>
+</div>
+
+<section class="stage" id="lab" aria-label="信用流控实验台">
+  <div class="stage-head">
+    <div role="group" aria-label="预设" id="presets"></div>
+    <form id="custom"><input id="customInput" aria-label="自定义：参数 | 各 VL 的包" placeholder="buf=16 d=3 drain=2 fc=3 | 4 4 16 16" spellcheck="false"><button class="chip" type="submit">载入</button></form>
+  </div>
+  <p class="syntax">参数 | VL0 的包 | VL1 的包 … · buf 缓冲块数 · d 单向时延 · rate 链路块/tick（默认 4）· drain 下游块/tick（可逗号分 VL）· fc 流控包周期 · stall=a-b VL0 下游停住 · lose=t,… 丢掉这些 tick 的流控包 · 包写块数，4*6 = 六个 4 块包</p>
+  <p class="err" id="err" hidden></p>
+  <div class="lab">
+    <div class="pane"><h3 id="viewTitle">链路 · 左发送端 · 右接收缓冲（每格 64 B）</h3><div class="svgbox" id="view"></div>
+      <div class="legend"><span><i class="lg-wire"></i>数据包（块数）</span><span><i class="lg-fc"></i>流控包（FCCL）</span><span><i class="lg-occ"></i>已占用</span><span><i class="lg-free"></i>空闲</span></div>
+    </div>
+    <div class="pane"><h3 id="choicesTitle">下一步</h3><p class="nextop" id="nextop"></p><div class="choices" id="choices"></div><p class="why" id="why"></p></div>
+  </div>
+  <div class="sub">
+    <div class="pane"><h3>计数器数轴 · 自链路初始化以来的累计块数</h3><div class="svgbox" id="line"></div>
+      <div class="legend"><span><i class="lg-occ"></i>缓冲里</span><span><i class="lg-wire"></i>路上</span><span><i class="lg-cred"></i>信用 FCCL−FCTBS</span><span><i class="lg-free"></i>接收端空闲</span></div>
+    </div>
+    <div class="pane"><h3>随时间</h3><div class="svgbox" id="hist"></div>
+      <div class="legend"><span><i class="lg-line" style="border-color:var(--teal)"></i>缓冲占用</span><span><i class="lg-line" style="border-color:var(--yellow);border-top-style:dashed"></i>发送端信用 FCCL−FCTBS</span></div>
+      <ul class="log" id="log" aria-label="这一步发生的事"></ul>
+    </div>
+  </div>
+  <div class="controls">
+    <button class="btn" id="bReset" title="重置">⟲</button>
+    <button class="btn" id="bBack" title="上一步 (←)">← 上一步</button>
+    <button class="btn primary" id="bNext" title="下一步 (→)">下一步 →</button>
+    <button class="btn" id="bNextQ" title="下一个要预测的步骤">下一个预测 ⇥</button>
+    <button class="btn" id="bEnd">跳到结尾</button>
+    <label class="toggle"><input type="checkbox" id="predict" checked> 先预测</label>
+    <span class="status" id="status" aria-live="polite"></span>
+    <span class="score" id="score"></span>
+  </div>
+</section>
+
+<div class="col">
+  <h2>默认例子走一遍</h2>
+  <p>tick 0、1 信用充足，两个 4 块的小包直接发出，<span class="tex">\color{#000001}{\mathrm{FCTBS}}</span> 从 0 变成 8。FCTBS 数的是块，不是包。</p>
+  <p>tick 2：队头是 16 块的包，信用只剩 <span class="tex">\color{#000002}{16} - \color{#000001}{8} = 8</span>，卡住。这时接收缓冲其实<b>一块都没被占</b>，两个小包还在路上。只看接收端此刻的空位、或者只看“还有信用”，会答 tick 2；但那 16 个空位里有 8 个已经许给了路上的包。把包拆开先发 8 块也不行：包是整体占用缓冲的，信用必须一次够。它最早在 tick 9 发出：要等 tick 6 的流控包把腾出的空位带回来。</p>
+  <p>tick 3：第一个小包到达，<span class="tex">\color{#000003}{\mathrm{ABR}}=4</span>，下游取走 2 块，占用 2 块：</p>
+  <div class="tex display">\color{#000002}{\mathrm{FCCL}} = \color{#000003}{4} + \color{#000004}{(16-2)} = \color{#000002}{18}</div>
+  <p>只报当前空位会得到 14，丢掉了累计计数；只报 ABR 会得到 4。两者都比 tick 0 的流控包报的 16 还小，而 FCCL = 取走 + C 只增不减，所以都不对。tick 6 两个小包都已到达并被取空，<span class="tex">\color{#000002}{\mathrm{FCCL}} = \color{#000003}{8} + \color{#000004}{16} = \color{#000002}{24}</span>。答 34 的是把当前空位 16 当成增量，加在上一次的上限 18 上；答 40 的把空位算了两次（24 + 16）。</p>
+  <p>tick 6 发送端手里的是 tick 3 发出、刚刚到达的 18，信用 10，仍然卡住。接收端在同一个 tick 已经算出了 24，但那个流控包要到 tick 9 才到：以为发送端立刻就能用上它的，会答 tick 6。tick 9 24 到达，<span class="tex">\color{#000001}{8} + 16 = 24 \le \color{#000002}{24}</span>，正好发出：规则是“不超过”，信用归零并不妨碍发送。</p>
+  <p>tick 13：16 块的包占链路 4 个 tick（tick 9–12），现在链路空了，队头是第二个 16 块的包。接收缓冲 16 格全空，可是 <span class="tex">\color{#000001}{\mathrm{FCTBS}} = \color{#000002}{\mathrm{FCCL}} = 24</span>，信用为 0：这 16 格已经全部许给了还在路上的第一个大包。</p>
+  <p>tick 15：大包整包到达，一下子占满全部 16 格，下游取走 2 块后剩 14：<span class="tex">\color{#000002}{\mathrm{FCCL}} = \color{#000003}{24} + \color{#000004}{(16-14)} = \color{#000002}{26}</span>。tick 18 占用降到 8，流控包报 <span class="tex">\color{#000003}{24} + \color{#000004}{(16-8)} = \color{#000002}{32}</span>。在下游取走这一 tick 的 2 块之前就算的，会得到 30；只把这一 tick 取走的 2 块加到上一次的 26 上的，会得到 28：tick 15 之后已经取走了 6 块，每一块都要算进去。发送端此刻手里是 tick 15 送来的 26，信用 2，卡住。之后 tick 21、24 的流控包报 38、40，发送端在这两个 tick 看到的是 32、38，信用 8、14，仍然凑不够 16。tick 27 看到 40，<span class="tex">\color{#000001}{24} + 16 = \color{#000002}{40}</span>，第二个大包才出发。缓冲在 tick 22 就空了，但空位要等 tick 24 的流控包报出，再走 3 tick。以为流控包要走 d + 1 个 tick 的，会答 28；以为流控包要走一个来回的，会答 24 + 2·3 = 30。</p>
+  <p>两个大包的出发间隔是 18 tick，可以逐项拆开：</p>
+  <div class="tex display">\underbrace{4 + 3 - 1}_{\text{发送 + 传播，tick 15 到达}} + \underbrace{7}_{\text{排空 14 块，tick 22 空}} + \underbrace{2}_{\text{等到 tick 24 的流控包}} + \underbrace{3}_{\text{流控包传回}} = 18</div>
+  <p>吞吐只有 <span class="tex">16/18 \approx 0.89</span> 块/tick，不到下游能力 2 块/tick 的一半。原因是包和缓冲一样大：一个大包必须等整个缓冲腾空、消息再传回来才能出发，等于“停等”。缓冲占用和发送端信用随时间交替涨落，形成锯齿。缓冲要比最大的包大出一个信用往返的量，链路才不会这样空转。</p>
+
+  <h2>实验一：缓冲小于带宽时延积</h2>
+  <p>取 <span class="tex">d=3</span>、<span class="tex">R=4</span>、每 tick 一个流控包、下游足够快，八个 4 块的包。带宽时延积 <span class="tex">2d\cdot R = 24</span> 块。缓冲 8 块时，最后一个包在哪个 tick 发出？缓冲换成 24 块，第 7 个包要用到第 25–28 块信用，这份信用是哪个 tick 发出的流控包带来的？</p>
+  <div class="loadrow"><button class="chip" data-load="1">在实验台载入：缓冲 8 块</button> <button class="chip" data-load="2">载入：缓冲 24 块</button></div>
+
+  <div class="tscroll"><table class="cmp">
+    <tr><th>缓冲</th><th>发出的 tick</th><th>吞吐（块/tick）</th><th><span class="tex">\min(1, C/24)</span></th></tr>
+    <tr><td class="n">8</td><td><code>0 1 · 6 7 · 12 13 · 18 19</code></td><td class="n">8/6</td><td class="n">1/3</td></tr>
+    <tr><td class="n">24</td><td><code>0 1 2 3 4 5 6 7</code></td><td class="n">4</td><td class="n">1</td></tr>
+  </table></div>
+  <p>缓冲 8 块时，发送端两个 tick 就把信用花光，然后干等 4 个 tick。tick 2 缓冲还是空的，信用却已经是 0；第一个包 tick 3 到达、被取走，同一 tick 的流控包 tick 6 才到。每 6 个 tick 发 8 块，正好是线速的 1/3，8 个包里最后一个在 tick 19 才发出。以为信用只走单程 <span class="tex">d</span> 的，会算出 tick 10；以为要等一整批信用都回来才发下一批（停等）的，会算出 tick 22。缓冲里从来没有积压（每个包到达当 tick 就被取走），链路却闲了三分之二的时间。瓶颈不是下游，而是信用在路上的时间。这就是长距离 IB 链路需要大缓冲的原因。</p>
+  <p>缓冲 24 块正好等于带宽时延积：前 6 个包在 tick 0–5 花光 24 块信用。第一个包 tick 3 到达并被取走，同一 tick 的流控包报出 <span class="tex">\color{#000002}{\mathrm{FCCL}} = 4 + 24 = 28</span>，正好盖住第 25–28 块；它 tick 6 到达，第 7 个包当即发出。以为流控包要走一个来回的，会说信用来自 tick 0 的流控包，可那个包报的仍是 24；以为发送端直接用上接收端当下算出的值的，会说 tick 6。链路一个 tick 也不空，最后一个包在 tick 7 发出。停等的直觉会让它在 tick 6–10 空等，算出 tick 12。</p>
+  <h2>实验二：下游停住</h2>
+  <p>下游从 tick 3 到 tick 14 完全停住（比如它自己的出端口被别的流量占着）。缓冲 16 块，<span class="tex">d=2</span>，流控包每 2 tick 一个，八个 4 块的包。下游停住期间，发送端一共停发几个 tick？</p>
+  <div class="loadrow"><button class="chip" data-load="3">在实验台载入：下游停住</button></div>
+  <p>发送端在 tick 0–4 发出 5 个包，<span class="tex">\color{#000001}{\mathrm{FCTBS}} = 20 = \color{#000002}{\mathrm{FCCL}}</span>；缓冲在 tick 2 被取走过 4 块，其余 16 块正好填满缓冲，一块不多。tick 4 的流控包仍然报 20：tick 3、4 又到了两个包（8 块），但下游一块也没取走，FCCL = 取走的块数 + C 没有变。按“到了多少就加多少”算会得到 20 + 8 = 28；照那个规则，发送端只停 1 个 tick，到 tick 8 八个包就全部发出，缓冲要装下 32 − 4 = 28 块，早就溢出了。</p>
+  <p>实际上发送端从 tick 5 起停发，直到 tick 16 的流控包报出 28、在 tick 18 到达才恢复：tick 5–17 一共 13 个 tick。下游只停了 12 个 tick，多出来的是信用传回的时间：下游 tick 15 恢复取包，腾出的空位要等 tick 16 的流控包报出，再走 2 tick。以为停发时间就等于下游停住的 12 个 tick 的，漏掉的正是这段路；以为发送端立刻看到接收端 FCCL 的，会算出 11 个 tick。</p>
+  <p>换成不看信用、满了就丢的链路（以太网的 tail drop），同样的输入下发送端照常每 tick 发一个包，缓冲在 tick 6 满，之后到达的包被丢掉，要靠端到端重传补回来：</p>
+  <div class="tscroll"><table class="cmp">
+    <tr><th>链路</th><th>丢包</th><th>发送端</th></tr>
+    <tr><td>信用</td><td>0</td><td>tick 5–17 停发</td></tr>
+    <tr><td>tail drop</td><td>3 个包（12 块，tick 7、8、9 到达）</td><td>照常每 tick 发</td></tr>
+  </table></div>
+  <p>信用把丢包变成了等待。</p>
+  <details class="more"><summary>等待会向上游传染</summary><div class="body">
+    <p>如果这里的发送端本身是一台交换机，它停发意味着它自己的入端口缓冲不再被取走，它给更上游的信用也随之停涨。一个慢出口能让一棵树上的所有上游端口逐级停下来，连那些并不去往这个出口、只是共用了某段链路和 VL 的流量也会被拖住。这叫拥塞扩散（congestion spreading，也叫 tree saturation）。链路层的无损只保证不丢，不保证公平，端到端的拥塞控制要另外做，见“DCQCN：ECN 标记与速率控制”。</p>
+  </div></details>
+
+  <h2>实验三：两个 VL，各算各的</h2>
+  <p>两个 VL 共用一条链路，各有 16 块缓冲；VL0 和 VL1 各排七个 4 块的包。VL0 的下游完全不动，VL1 的下游每 tick 取 4 块。VL0 自己的最后一个包在哪个 tick 发出？VL0 被堵住以后，链路还能不能为 VL1 发包？</p>
+  <div class="loadrow"><button class="chip" data-load="4">在实验台载入：两个 VL</button></div>
+  <p>VL0 在 tick 0、2、4、6 发满 16 块（4 个包）后再也拿不到信用，它的流控包一直报 16；VL1 在 tick 1、3、5、7 和 tick 8–10 发完全部 7 个包。最后 VL0 还剩 3 个包，缓冲满 16 块，一块不丢。把两个 VL 的信用合在一起算的，会让 VL0 借用 VL1 的额度一直发到 tick 14；以为 VL0 只是要多等一会儿、等 VL1 发完再把剩下的包补发出去的，会答 tick 13（两个 VL 的 14 个包按线速发完）；以为 VL0 独占链路的，会答 tick 3。</p>
+  <p>tick 8 最能说明问题：轮询顺序轮到 VL0，但 VL0 的队头没有信用，链路把这个 tick 让给 VL1。选“这个 tick 不发”，是以为链路必须等轮到的 VL0（队头阻塞：队首的包走不了，后面的也走不了）；选“发 VL0 的 4 块包”，是把两个 VL 的信用加在一起当成整条链路共享。这两种设计下，一个被堵住的 VL 都会连累另一个。每个 VL 有独立缓冲和独立的 FCCL，正是为了让不同等级的流量互不阻塞。</p>
+  <details class="more"><summary>信用环与死锁</summary><div class="body">
+    <p>VL0 在这里卡住只是因为下游不动。在多跳网络里，A 的出端口等 B 的入缓冲腾出信用，B 等 C，C 又等 A：只要缓冲之间的等待关系成了环，每个缓冲都满着、都在等下一个，谁也动不了。这就是信用环（credit loop）造成的死锁。它不需要任何链路坏掉，只需要路由让包的路径在缓冲依赖图上绕了一圈。</p>
+    <p>解决办法有两类：选择不会形成环的路由（比如只允许先向上、再向下的 up*/down* 路由），或者让绕圈的路径换到另一个 VL 上，从而切断环。前者是“Fat-tree 与确定性路由：LFT 与 D-mod-k”的背景。</p>
+  </div></details>
+
+  <h2>实验四：流控包丢失</h2>
+  <p>流控包也会因为误码被丢掉。缓冲 16 块，<span class="tex">d=2</span>，下游每 tick 取 2 块，流控包每 2 tick 一个，八个 4 块的包；tick 4 和 tick 6 发出的流控包都丢了。发送端会不会永久少掉一部分信用？最后一个包在哪个 tick 发出？</p>
+  <div class="loadrow"><button class="chip" data-load="5">在实验台载入：丢两个流控包</button></div>
+  <p>tick 4 和 tick 6 的流控包（FCCL 22 和 26）都丢了。预测 tick 4 的 FCCL 时它还没丢，答案仍然是 22；这时发送端手里的还是 tick 2 送来的 18，信用 2，卡住。tick 8 的流控包报 30，tick 10 到达，发送端恢复发送，tick 10–13 连发四个包，最后一个在 tick 13。没有丢包时它在 tick 6 就能恢复，最后一个包在 tick 12：丢两个流控包让发送端多等了 4 个 tick，到最后只晚了 1 个 tick。以为发送端立刻看到接收端的 FCCL 的，会答 tick 11。</p>
+  <p>能自动恢复，是因为 FCCL 是绝对值：每个流控包都完整地说出“到第几块为止都可以发”，后一个包覆盖前一个。如果流控包传的是增量（“又空出了几块”），丢掉的两个包各带走 4 块信用，同样的输入下发送端永久少了 8 块信用，16 块的缓冲从此只能当 8 块用，而且两端都察觉不到。tick 11 绝对值方案下发送端有 30 − 20 = 10 块信用，增量方案下只剩 2 块，4 块的包发不出去；最后一个包要拖到 tick 18。</p>
+  <p>数据包本身也可能因误码被丢。流控包里同时带着发送端的 <span class="tex">\color{#000001}{\mathrm{FCTBS}}</span>，接收端收到时用它覆盖自己的 <span class="tex">\color{#000003}{\mathrm{ABR}}</span>，把丢掉的块补记上，信用同样不会泄漏。</p>
+  <details class="more"><summary>数据包丢了怎么办</summary><div class="body">
+    <p>数据包也可能因为 CRC 错误在接收端被丢弃。丢掉的块没有进缓冲，也没有计入 ABR，但已经计入了发送端的 FCTBS。此后接收端算出的 FCCL 永远少了这么多，等于信用泄漏。</p>
+    <p>补救的办法就是流控包里那个 FCTBS 字段：接收端收到对端的流控包时，用其中的 FCTBS 覆盖自己的 ABR。流控包和数据包走同一条链路、按顺序到达，在它之前发出的数据要么已经到了，要么已经丢了，所以这时 <span class="tex">\color{#000003}{\mathrm{ABR}} := \color{#000001}{\mathrm{FCTBS}}</span> 正好把丢掉的块补记上（它们反正不占缓冲）。ABR 名字里的 Adjusted（校正过的），按这个机制推断，指的就是这种校正。丢失的数据本身由传输层重传，见“可靠连接：PSN 与 Go-back-N 重传”。</p>
+  </div></details>
+
+  <h2>小结</h2>
+  <p class="takeaway">接收端用绝对计数 <span class="tex">\color{#000002}{\mathrm{FCCL}} = \color{#000003}{\mathrm{ABR}} + \color{#000004}{(C-\mathit{occ})}</span> 发放额度，发送端只在 <span class="tex">\color{#000001}{\mathrm{FCTBS}} + b \le \color{#000002}{\mathrm{FCCL}}</span> 时发包；于是缓冲里的块加上路上的块永远不超过 <span class="tex">C</span>，链路层不会因缓冲溢出丢包。</p>
+  <ul class="plain">
+    <li>信用要走一个往返，缓冲小于带宽时延积时链路跑不满：<span class="tex">U = \min(1, C / (2d\cdot R))</span>（模型）。</li>
+    <li>包整体占用信用；缓冲和最大包一样大时，大包只能停等。</li>
+    <li>每个 VL 一套缓冲、一套计数器，一个 VL 被堵住不影响另一个。</li>
+    <li>绝对值的流控包丢了也能自愈；数据包丢失则靠流控包里的 FCTBS 重新对齐 ABR。</li>
+  </ul>
+
+  <h2>接下来</h2>
+  <p>一条链路之外，整张网络由许多交换机组成，每一跳都在用信用。包走哪条路由子网管理器写进交换机的转发表决定，路由选得不好会让几条流挤在同一根线上，更糟的是让缓冲之间的等待形成环、整网死锁。这是“Fat-tree 与确定性路由：LFT 与 D-mod-k”的内容。</p>
+  <p>以太网没有信用。要让 RDMA 跑在以太网上又不丢包，只能退回“满了喊停”的 PFC，于是接收端要预留一截 headroom（暂停信号在路上时仍会到达的数据量），还要面对暂停帧把无辜的流一起停住的问题。这是“RoCEv2 与 PFC：在以太网上造一张无损网络”的内容。无论哪种无损链路都会把拥塞向上游扩散，端到端的速率控制见“DCQCN：ECN 标记与速率控制”。</p>
+
+  <!-- generated by courses/build_nav.py from the course manifest; do not hand-edit -->
+  <nav class="dag" aria-label="课程图"><!--DAGNAV--><div class="row"><span class="lbl">前置</span><span class="none">无，可以直接开始</span></div><div class="row"><span class="lbl">后续</span><a href="https://claude.ai/artifact/2q2e5rJGEMfdSNhW99W4Te">Fat-tree 与确定性路由：LFT 与 D-mod-k</a> <a href="https://claude.ai/artifact/WckXBcANvrDc3AMQNYDSZj">RoCEv2 与 PFC：在以太网上造一张无损网络</a></div><div class="row"><span class="lbl">课程图</span><a href="https://claude.ai/artifact/189ok5G174EYoZ7TNtBHQY">高性能网络与互联课程</a></div><!--/DAGNAV--></nav>
+</div>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
+<script id="logic">
+// ---- pure logic: no DOM. Model of IB credit-based link-level flow control, one link, 1..4 VLs. ----
+// Model (labelled 模型 in the prose): time in ticks; link rate R blocks/tick; a b-block packet occupies the link ceil(b/R) ticks
+// and arrives whole at tick tS + ceil(b/R) - 1 + d. Order inside tick t: data arrivals -> flow-control (FC) arrivals ->
+// downstream drain -> receiver emits FC (if t % P == 0) -> sender decision (if the link is free).
+// Initially every VL's FCCL seen by the sender equals the buffer size C (as if the init exchange already happened).
+const DEF={buf:16,d:3,rate:4,drain:null,fc:1};
+function parseInput(src){
+  const parts=String(src).split(/[|｜]/);
+  if(parts.length<2) throw new Error('格式是“参数 | VL0 的包 | VL1 的包 …”，例如 buf=16 d=3 drain=2 fc=3 | 4 4 16 4');
+  const p={...DEF, stall:null, lose:[]};
+  const toks=parts[0].trim().split(/\s+/).filter(Boolean);
+  for(const tk of toks){
+    const m=/^([a-z]+)\s*=\s*([0-9,\-–]+)$/i.exec(tk);
+    if(!m) throw new Error('看不懂参数 “'+tk+'”：参数写成 名字=数值，例如 buf=16 d=3');
+    const k=m[1].toLowerCase(), v=m[2].replace('–','-');
+    if(k==='stall'){ const r=/^(\d+)-(\d+)$/.exec(v); if(!r||+r[1]>+r[2]) throw new Error('stall 写成 起始tick-结束tick，例如 stall=4-15'); p.stall=[+r[1],+r[2]]; continue; }
+    if(k==='lose'){ p.lose=v.split(',').filter(Boolean).map(Number); if(p.lose.some(x=>!Number.isInteger(x))) throw new Error('lose 写成逗号分隔的 tick，例如 lose=6,9'); continue; }
+    if(k==='drain'){ const xs=v.split(',').map(Number); if(xs.some(x=>!Number.isInteger(x)||x<0||x>16)) throw new Error('drain 是每 tick 排空的块数，0 到 16；多个 VL 用逗号分开，例如 drain=0,4'); p.drain=xs; continue; }
+    if(!(k in DEF)) throw new Error('不认识的参数 “'+k+'”：可用 buf、d、rate、drain、fc、stall、lose');
+    if(!/^\d+$/.test(v)) throw new Error(k+' 要是一个整数');
+    p[k]=+v;
+  }
+  const lim={buf:[4,48,'接收缓冲 buf（块）'],d:[1,8,'单向时延 d（tick）'],rate:[1,16,'链路速率 rate（块/tick）'],fc:[1,8,'流控包周期 fc（tick）']};
+  for(const k in lim){ const [a,b,nm]=lim[k]; if(p[k]<a||p[k]>b) throw new Error(`${nm} 要在 ${a} 到 ${b} 之间，现在是 ${p[k]}`); }
+  const vls=parts.slice(1).map((seg,v)=>{
+    const out=[];
+    for(const tk of seg.trim().split(/\s+/).filter(Boolean)){
+      const m=/^(\d+)(?:[*×x](\d+))?$/.exec(tk);
+      if(!m) throw new Error(`VL${v} 里的 “${tk}” 不是包大小：写块数，例如 4 或 4*6（6 个 4 块的包）`);
+      const b=+m[1], n=m[2]?+m[2]:1;
+      if(b<1) throw new Error('包至少 1 块');
+      if(b>p.buf) throw new Error(`VL${v} 有 ${b} 块的包，比接收缓冲 ${p.buf} 块还大：它永远凑不够信用，链路会永远卡住`);
+      if(n<1||n>24) throw new Error('重复次数要在 1 到 24 之间');
+      for(let i=0;i<n;i++) out.push(b);
+    }
+    if(!out.length) throw new Error(`VL${v} 没有包：在 | 后面写包的块数，例如 | 4 4 16`);
+    if(out.length>24) throw new Error(`VL${v} 最多 24 个包，现在有 ${out.length} 个`);
+    return out;
+  });
+  if(vls.length>4) throw new Error('模型最多 4 个 VL，现在有 '+vls.length+' 个');
+  if(p.drain===null) p.drain=[p.rate];
+  if(p.drain.length===1) p.drain=vls.map(()=>p.drain[0]);
+  if(p.drain.length!==vls.length) throw new Error(`drain 给了 ${p.drain.length} 个值，但有 ${vls.length} 个 VL：要么给 1 个，要么每个 VL 一个`);
+  return {C:p.buf,d:p.d,R:p.rate,P:p.fc,drain:p.drain,stall:p.stall,lose:p.lose,vls};
+}
+const drainAt=(inp,v,t)=>(v===0&&inp.stall&&t>=inp.stall[0]&&t<=inp.stall[1])?0:inp.drain[v];
+const ser=(inp,b)=>Math.ceil(b/inp.R);
+const NEVER=1e9;
+// seeded shuffle (FNV-1a hash of input + question -> xorshift32 -> Fisher-Yates): the answer's position carries no information
+function hashStr(s){ let h=2166136261; for(let i=0;i<s.length;i++){ h^=s.charCodeAt(i); h=Math.imul(h,16777619)>>>0; } return h>>>0; }
+// the seed is mixed first (murmur3 fmix32): FNV hashes of near-identical strings differ in few bits, and xorshift's
+// first outputs would carry that correlation into the draws
+function fmix32(h){ h^=h>>>16; h=Math.imul(h,0x85ebca6b)>>>0; h^=h>>>13; h=Math.imul(h,0xc2b2ae35)>>>0; h^=h>>>16; return h>>>0; }
+function xs32(seed){ let x=fmix32(seed>>>0)||2463534242; return ()=>{ x^=x<<13; x>>>=0; x^=x>>>17; x^=x<<5; x>>>=0; return x/4294967296; }; }
+function order(labels,seed){ const rnd=xs32(seed); rnd(); rnd(); rnd();
+  const a=labels.slice(); for(let i=a.length-1;i>0;i--){ const j=Math.floor(rnd()*(i+1)); [a[i],a[j]]=[a[j],a[i]]; } return a; }
+// numeric choice set. Every distractor comes from a named wrong rule (tag). The answer's rank among the options
+// (1 = smallest) is drawn uniformly from the ranks this question can realise, so "pick the smallest / the middle /
+// the largest" carries no information; a question that can realise fewer than o.minRanks ranks is auto-played.
+// o.floor: a value the answer is known to be strictly above or (FCCL) never below -- the receiver's previous FCCL, or
+// the current tick for "when does it go" (asked only when it cannot go now). At most one option lies below the floor,
+// and any set with options below the answer includes one strictly between the floor and the answer, so "the
+// smallest option above the floor" is the answer only when the drawn rank is 1.
+// o.must: tags of the misconceptions the question exists for; every option set contains at least one of them
+// (must[0], the experiment's own misconception, is preferred whenever the drawn rank allows it).
+function pickNum(val,cands,seed,usedTags,o){
+  const want=o.want||4, lab=o.lab, must=o.must||[], fl=o.floor===undefined?-Infinity:o.floor;
+  const byV={}, keep=[];
+  for(const c of cands){ if(c.x===val||!(c.x>=0)||c.x>=NEVER) continue; if(byV[c.x]){ byV[c.x].tags.push(c.tag); if(c.prio) byV[c.x].prio=1; } else { byV[c.x]={x:c.x,tags:[c.tag],prio:c.prio?1:0}; keep.push(byV[c.x]); } }
+  const none={choices:[],tags:[],all:[],rank:0,n:0,ranks:[]};
+  if(must.length&&!must.some(t=>keep.some(c=>c.tags.includes(t)))) return none;
+  const fresh=c=>c.tags.some(t=>!usedTags.has(t))?0:1;
+  const rnd=xs32(seed); rnd(); rnd();
+  const shuf=a=>{ for(let i=a.length-1;i>0;i--){ const j=Math.floor(rnd()*(i+1)); [a[i],a[j]]=[a[j],a[i]]; } return a; };
+  const isM=c=>must.some(t=>c.tags.includes(t));
+  const pref=(a,b)=>(isM(b)-isM(a))||(b.prio-a.prio)||fresh(a)-fresh(b);
+  const hi=shuf(keep.filter(c=>c.x>val)).sort(pref), mid=shuf(keep.filter(c=>c.x<val&&c.x>=fl)).sort(pref), lo=shuf(keep.filter(c=>c.x<fl)).sort(pref);
+  const combos=(a,k)=>{ const out=[]; const go=(i,acc)=>{ if(out.length>=400) return; if(acc.length===k){ out.push(acc.slice()); return; } for(let j=i;j<a.length;j++){ acc.push(a[j]); go(j+1,acc); acc.pop(); } }; go(0,[]); return out; };
+  // option sets per rank r: r-1 options below the answer (at most one of them below the floor), n-r above
+  let n=want;
+  const setsFor=r=>{ const out=[], below=[]; const k=r-1;
+    for(const A of combos(mid.slice(0,8),k)) below.push(A);
+    if(k>=1) for(const A of combos(mid.slice(0,8),k-1)) for(const L of lo.slice(0,4)) below.push([...A,L]);
+    // with a floor, an option below the answer must include one strictly between the floor and the answer
+    // (otherwise "the smallest option above the previous FCCL" would be the answer)
+    if(o.floor!==undefined) for(let i=below.length-1;i>=0;i--) if(below[i].length&&!below[i].some(c=>c.x>fl)) below.splice(i,1);
+    for(const A of below) for(const B of combos(hi.slice(0,8),n-r)){ const set=[...A,...B]; if(!must.length||must.some(t=>set.some(c=>c.tags.includes(t)))) out.push(set); if(out.length>=600) return out; }
+    return out; };
+  // every rank 1..n must be realisable, so the drawn rank is uniform; when 4 options cannot do that, 3 options may
+  let ranks=[], S={};
+  for(;n>=(o.minN||3);n--){ ranks=[]; S={}; for(let r=1;r<=n;r++){ const ss=setsFor(r); if(ss.length){ ranks.push(r); S[r]=ss; } } if(ranks.length===n) break; }
+  if(ranks.length!==n||n<(o.minN||3)) return {...none,ranks};
+  const r=ranks[Math.floor(rnd()*ranks.length)];
+  // within the drawn rank: the answer is the option closest to the options' mean only about 1/n of the time
+  // (otherwise "pick the central value" would beat chance), and "pick the longest label" (more digits) wins about 1/n; fewer options below the floor, then misconceptions first
+  const wantCM=rnd()<1/n; let used=null, bestScore=-Infinity, cmOk=false;
+  for(const set of S[r]){ const xs=[val,...set.map(c=>c.x)], m=xs.reduce((a,x)=>a+x,0)/xs.length;
+    const cm=xs.reduce((a,x)=>Math.abs(x-m)<Math.abs(a-m)?x:a,xs[0])===val;
+    const lens=xs.map(x=>lab(x).length), mx=Math.max(...lens), L=lens[0]===mx?1/lens.filter(l=>l===mx).length:0;
+    const score=(cm===wantCM?100:0)-60*Math.abs(L-1/n)+(must.length&&set.some(c=>c.tags.includes(must[0]))?200:0)-30*set.filter(c=>c.x<fl).length+10*set.filter(c=>c.prio).length+set.filter(c=>fresh(c)===0).length;
+    if(score>bestScore){ bestScore=score; used=set; cmOk=cm===wantCM; } }
+  const L=padNums([lab(val),...used.map(c=>lab(c.x))]);
+  return {cmOk,rule:L[0],choices:order(L,posSeed(seed)), tags:used.flatMap(c=>c.tags), all:keep.flatMap(c=>c.tags).sort(), rank:r, n, ranks};
+}
+const tickLab=v=>v>=NEVER?'不会再发出':`tick ${v}`;
+// numbers in one option set are padded to equal width with figure spaces (U+2007), so the longest label is not the
+// one with more digits ("pick the longest" would otherwise favour large answers)
+const FIG='\u2007';
+function padNums(ls){ const w=Math.max(0,...ls.map(l=>Math.max(0,...(l.match(/\d+/g)||[]).map(x=>x.length)))); return ls.map(l=>l.replace(/\d+/g,m=>FIG.repeat(w-m.length)+m)); }
+const unpad=c=>String(c).replace(/\u2007/g,'');
+// salt of the option order (Fisher-Yates); chosen so that the answer's position is spread over the presets too
+// (re-hashed, not XORed: xorshift outputs are linear in the seed, so seed^K would tie the position to the rank draw)
+const POS_SALT='pos27';
+const posSeed=seed=>hashStr(POS_SALT+'|'+seed);
+const Q_SALT='q59';   // salt of the per-step draws (rank, distractor set); both salts picked so the presets spread rank and position too
+const W_OUT={turn:0.85,skip:1,blk:1.15};   // multi-VL send question: weights of the three outcomes (measured by the send guessers)
+function clone(s){ return JSON.parse(JSON.stringify(s)); }
+// sender decision with the REAL rule: round robin from rr, first VL whose head fits FCTBS + b <= FCCL
+function decide(vl,rr){ const V=vl.length; for(let i=0;i<V;i++){ const v=(rr+i)%V, s=vl[v]; if(s.q.length&&s.fctbs+s.q[0]<=s.seen) return v; } return -1; }
+// ---- variant link models: the wrong rules behind the aggregate questions' distractors ----
+// o.fc='arr': receiver advances FCCL by the blocks that ARRIVED; o.fcd: FC flight time (0 = sender sees the receiver at once);
+// o.noLose: FC packets never lost; o.inc: FC packets carry "blocks freed since the last FC" (a lost FC loses them);
+// o.drop: sender ignores credits, receiver drops what does not fit (tail drop); o.vl: 'rr' real round robin,
+// 'hol' only the VL whose turn it is may send (turn stays), 'turnIdle' the link idles on a blocked VL's turn, 'pool' credits pooled;
+// o.strict: FCTBS + b < FCCL; o.P: another FC period; o.full: stop-and-wait sender (after the first window, sends only once the whole buffer's credit is back); o.only: simulate this VL alone.
+function variantSim(inp,o={}){
+  const {C,R}=inp, d=inp.d, fd=o.fcd===undefined?d:o.fcd, P=o.P||inp.P;
+  const idx=o.only===undefined?inp.vls.map((_,v)=>v):[o.only], V=idx.length;
+  const q=idx.map(v=>inp.vls[v].slice()), S=Array(V).fill(0), L=Array(V).fill(C), A=Array(V).fill(0), O=Array(V).fill(0);
+  const last=Array(V).fill(C), since=Array(V).fill(0), Dr=Array(V).fill(0), DrFC=Array(V).fill(0), cred=Array(V).fill(C);
+  const arr={}, fca={}; let busy=0, rr=0, blocked=0; const sends=[];
+  for(let t=0;t<240&&q.some(x=>x.length);t++){
+    (arr[t]||[]).forEach(([i,b])=>{ if(o.drop&&O[i]+b>C) return; A[i]+=b; O[i]+=b; since[i]+=b; }); delete arr[t];
+    (fca[t]||[]).forEach(([i,x])=>{ if(o.inc) cred[i]+=x; else L[i]=x; }); delete fca[t];
+    for(let i=0;i<V;i++){ const m=Math.min(O[i],drainAt(inp,idx[i],t)); O[i]-=m; Dr[i]+=m; }
+    if(t%P===0) for(let i=0;i<V;i++){
+      const val=o.fc==='arr'?last[i]+since[i]:A[i]+C-O[i], inc=Dr[i]-DrFC[i]; last[i]=val; since[i]=0; DrFC[i]=Dr[i];
+      if(!o.noLose&&inp.lose.includes(t)) continue;
+      const x=o.inc?inc:val; if(fd===0){ if(o.inc) cred[i]+=x; else L[i]=x; } else (fca[t+fd]=fca[t+fd]||[]).push([i,x]); }
+    if(busy<=t&&q.some(x=>x.length)){
+      const fits=i=>o.drop||(o.inc?q[i][0]<=cred[i]:(o.strict?S[i]+q[i][0]<L[i]:S[i]+q[i][0]<=L[i])&&(!o.full||L[i]-S[i]>=C||S[i]===0));
+      let u=-1; for(let k=0;k<V;k++){ const i=(rr+k)%V; if(q[i].length){u=i;break;} }
+      let w=-1;
+      if(o.vl==='hol'||o.vl==='turnIdle') w=fits(u)?u:-1;
+      else if(o.vl==='pool') w=S.reduce((a,x)=>a+x,0)+q[u][0]<=L.reduce((a,x)=>a+x,0)?u:-1;
+      else for(let k=0;k<V;k++){ const i=(rr+k)%V; if(q[i].length&&fits(i)){w=i;break;} }
+      if(w>=0){ const b=q[w].shift(); S[w]+=b; cred[w]-=b; const s=Math.ceil(b/R); busy=t+s; (arr[t+s-1+d]=arr[t+s-1+d]||[]).push([w,b]); rr=(w+1)%V; sends.push({t,v:idx[w],b}); }
+      else { blocked++; if(o.vl==='turnIdle') rr=(u+1)%V; }
+    }
+  }
+  return {sends,blocked,left:q.map(x=>x.length)};
+}
+const lastTick=(r,v)=>{ if(r.left[v===undefined?0:(r.left.length>1?v:0)]) return NEVER; const s=r.sends.filter(x=>v===undefined||x.v===v); return s.length?s[s.length-1].t:NEVER; };
+// window model for the "fast downstream, equal small packets" family: a packet sent at t returns its credit at t+loop
+// (all=true: credit comes back only once the whole window has returned, i.e. stop-and-wait)
+function loopSends(inp,loop,all){ const C=inp.C, q=inp.vls[0], b=q[0]; let cred=C, back=0; const ret={}, ts=[];
+  for(let t=0;ts.length<q.length&&t<400;t++){ back+=ret[t]||0; if(!all||cred+back===C){ cred+=back; back=0; }
+    if(b<=cred){ cred-=b; ts.push(t); ret[t+loop]=(ret[t+loop]||0)+b; } }
+  return ts; }
+// ---- aggregate question, asked first; one family per experiment (plus a generic one for long single-VL runs) ----
+const AGG_SALT='agg34';   // salt of the aggregate draws; picked so each experiment preset's set shows its own misconception
+function aggQ(inp,salt){
+  const V=inp.vls.length, q0=inp.vls[0], b=q0[0], d=inp.d, seed=hashStr(salt+'|'+AGG_SALT);
+  const mk=(fam,val,cands,lab,text,why,extra,must)=>{ if(val>=NEVER) return null; const ch=pickNum(val,cands,seed,new Set(),{lab,must});
+    if(ch.choices.length<3) return null;
+    return {q:{kind:'agg',fam,text},rule:ch.rule,choices:ch.choices,tags:ch.tags,why:{kind:'agg',fam,...why},result:{kind:'agg',fam,val,sig:'agg',...extra},...(extra&&extra.noWhen?{noWhen:true}:{})}; };
+  const real=variantSim(inp);
+  const e1=V===1&&q0.length>=4&&q0.every(x=>x===b)&&ser(inp,b)===1&&inp.P===1&&inp.drain[0]>=inp.R&&!inp.stall&&!inp.lose.length;
+  // experiment 1: equal small packets, fast downstream, FC every tick -> the credit loop alone sets the pace
+  if(e1&&inp.C<2*d*inp.R){
+    const L=lp=>{ const ts=loopSends(inp,lp,false); return ts[ts.length-1]; }, ans=L(2*d), stop=loopSends(inp,2*d,true);
+    return mk('last',ans,[
+      {tag:'A-line',x:q0.length-1},                // downstream is fast, so the link runs at line rate
+      {tag:'A-oneway',x:L(d)},                     // credit comes back after the one-way delay d
+      {tag:'A-half',x:L(2*d-1)},                   // forgets the tick in which the FC packet is emitted
+      {tag:'A-stop',x:stop[stop.length-1]},        // stop-and-wait: next window only after the whole window's credit is back
+      {tag:'A-fc',x:L(2*d+1)},                     // one extra tick for the FC packet
+      {tag:'A-fc2',x:L(2*d+2)}],                   // two extra ticks
+      tickLab,`${q0.length} 个 ${b} 块的包排队，下游来多少取多少：最后一个包在哪个 tick 发出？`,
+      {d,C:inp.C,b,R:inp.R,last:ans,full:false},{},['A-stop','A-oneway']);
+  }
+  // experiment 1, buffer >= 2d*R: the first packet that needs returned credit -- which FC packet carried that credit?
+  if(e1&&inp.C>=2*d*inp.R&&q0.length*b>inp.C){
+    const O=oracle(inp), k=Math.floor(inp.C/b), ts=O.sends.filter(x=>x.v>=0)[k].t, need=k*b+b;
+    const src=O.fcs.find(f=>f.v===0&&f.val>=need).t, stop=loopSends(inp,2*d,true);
+    return mk('src',src,[
+      {tag:'A-new',x:ts},                          // the sender uses the FC the receiver emits in the tick it sends
+      {tag:'A-early',x:ts-d+1},                    // counts the FC's emission tick as one tick of its flight
+      {tag:'A-late',x:ts-d-1},                     // counts one tick more for the FC's flight (d + 1)
+      {tag:'A-2d',x:ts-2*d},                       // an FC packet needs a full round trip
+      {tag:'A-stop',x:stop[k]-d}],                 // stop-and-wait: it goes only once the whole buffer's credit is back
+      v=>`tick ${v} 发出的流控包`,`缓冲 ${inp.C} 块：第 ${k+1} 个包要用到第 ${k*b+1}–${need} 块的信用。这份信用是接收端在哪个 tick 发出的流控包带来的？`,
+      {d,C:inp.C,b,R:inp.R,k,ts,src,need,val:O.fcs.find(f=>f.t===src&&f.v===0).val},{k,ts,need},['A-new','A-2d']);
+  }
+  // experiment 2: downstream stalls -> how many ticks does the sender wait
+  if(V===1&&inp.stall){
+    const len=inp.stall[1]-inp.stall[0]+1;
+    return mk('stall',real.blocked,[
+      {tag:'A-drop',x:variantSim(inp,{drop:true}).blocked},      // tail drop: the sender never waits
+      {tag:'A-arr',x:variantSim(inp,{fc:'arr'}).blocked},        // FCCL advances by the blocks that arrived
+      {tag:'A-inst',x:variantSim(inp,{fcd:0}).blocked},          // the sender sees the receiver's FCCL at once
+      {tag:'A-len',x:len},                                       // waits exactly as long as the downstream stalls
+      {tag:'A-len2',x:len+2*d},                                  // stall plus a full round trip
+      {tag:'A-full',x:variantSim(inp,{full:true}).blocked},      // stop-and-wait: resumes only once the whole buffer is free again
+      {tag:'A-slow',x:variantSim(inp,{fcd:2*d}).blocked},        // FC needs a full round trip
+      {tag:'A-strict',x:variantSim(inp,{strict:true}).blocked},  // strict inequality FCTBS + b < FCCL
+      {tag:'A-P1',x:variantSim(inp,{P:1}).blocked}],             // as if an FC packet went out every tick
+      v=>`${v} 个 tick`,`下游从 tick ${inp.stall[0]} 到 tick ${inp.stall[1]} 停住：整个过程中，发送端有几个 tick 因为信用不够而停发？`,
+      {blocked:real.blocked,len},{noWhen:true},['A-arr','A-full']);
+  }
+  // experiment 4: lost FC packets -> when does the last packet go out
+  if(V===1&&inp.lose.length){
+    const ans=lastTick(real);
+    return mk('lose',ans,[
+      {tag:'A-nolose',x:lastTick(variantSim(inp,{noLose:true}))},       // as if nothing had been lost
+      {tag:'A-inc',x:lastTick(variantSim(inp,{inc:true}))},             // incremental credits: lost FCs lose their credit for good
+      {tag:'A-inst',x:lastTick(variantSim(inp,{fcd:0}))},               // the sender sees the receiver's FCCL at once
+      {tag:'A-inst2',x:lastTick(variantSim(inp,{fcd:0,inc:true}))},     // both
+      {tag:'A-slow',x:lastTick(variantSim(inp,{fcd:2*d}))},             // FC needs a full round trip
+      {tag:'A-full',x:lastTick(variantSim(inp,{full:true}))},           // stop-and-wait
+      {tag:'A-drop',x:lastTick(variantSim(inp,{drop:true}))},           // ignores credits (tail drop): line rate
+      {tag:'A-strict',x:lastTick(variantSim(inp,{strict:true}))},       // strict inequality
+      {tag:'A-P1',x:lastTick(variantSim(inp,{P:1}))}],                  // as if an FC packet went out every tick
+      tickLab,`${q0.length} 个包，tick ${inp.lose.join('、')} 的流控包丢失：最后一个包在哪个 tick 发出？`,
+      {last:ans},{noWhen:true},['A-inc','A-nolose']);
+  }
+  // experiment 3: two VLs, one stuck for good -> when does the stuck VL send its last packet
+  if(V===2){
+    const stuck=[0,1].filter(v=>real.left[v]>0);
+    if(stuck.length!==1) return null;
+    const z=stuck[0], last=r=>{ const a=r.sends.filter(x=>x.v===z); return a.length?a[a.length-1].t:-1; }, ans=last(real);
+    if(ans<0) return null;
+    return mk('vl',ans,[
+      {tag:'A-pool',x:last(variantSim(inp,{vl:'pool'}))},        // credits pooled across VLs: the stuck VL borrows the other's
+      {tag:'A-arr',x:last(variantSim(inp,{fc:'arr'}))},          // FCCL advances by the blocks that arrived
+      {tag:'A-alone',x:last(variantSim(inp,{only:z}))},          // as if it had the link to itself
+      {tag:'A-slow',x:last(variantSim(inp,{fcd:2*d}))},          // FC needs a full round trip
+      {tag:'A-full',x:last(variantSim(inp,{full:true}))},        // stop-and-wait
+      {tag:'A-strict',x:last(variantSim(inp,{strict:true}))},    // strict inequality: the packet that exactly fills the buffer waits
+      {tag:'A-drop',x:last(variantSim(inp,{drop:true}))},        // ignores credits (tail drop)
+      {tag:'A-all',x:inp.vls[0].length+inp.vls[1].length-1}],    // the stuck VL only waits: its packets go last, after the other VL's, back to back
+      tickLab,`VL${z} 的下游${inp.drain[z]?'很慢':'完全不动'}：VL${z} 发出的最后一个包在哪个 tick？`,
+      {z,last:ans},{z},['A-pool','A-alone']);
+  }
+  // any other single-VL run of 6 or more packets: when does the last packet go out (the per-packet steps are mostly auto-played)
+  if(V===1&&q0.length>=6&&!inp.stall&&!inp.lose.length&&!e1){
+    const ans=lastTick(real);
+    return mk('last',ans,[
+      {tag:'A-inst',x:lastTick(variantSim(inp,{fcd:0}))},               // the sender sees the receiver's FCCL at once
+      {tag:'A-slow',x:lastTick(variantSim(inp,{fcd:2*d}))},             // FC needs a full round trip
+      {tag:'A-P1',x:lastTick(variantSim(inp,{P:1}))},                   // as if an FC packet went out every tick
+      {tag:'A-strict',x:lastTick(variantSim(inp,{strict:true}))},       // strict inequality
+      {tag:'A-full',x:lastTick(variantSim(inp,{full:true}))},           // stop-and-wait
+      {tag:'A-drop',x:lastTick(variantSim(inp,{drop:true}))},           // ignores credits: line rate
+      {tag:'A-arr',x:lastTick(variantSim(inp,{fc:'arr'}))}],            // FCCL advances by the blocks that arrived
+      tickLab,`${q0.length} 个包排队：最后一个包在哪个 tick 发出？`,
+      {last:ans,gen:true},{},[]);
+  }
+  return null;
+}
+// frozen-sender projection from tick t0 (sender decision point): the receiver keeps evolving while the sender holds;
+// returns the first tick at which the real rule and each wrong rule would let the head packet go
+const SRULES=['S-any','S-true','S-new','S-wire','S-pkt','S-strict','S-inc','S-full','S-2d','S-noP','S-early','S-late','S-pre','S-empty'];
+function project(inp,s0,wire0,fcw0,t0){
+  const C=inp.C, P=inp.P, d=inp.d, s=clone(s0), b=s.q[0];
+  const wire=wire0.filter(x=>x.v===0).map(x=>({...x})), fcw=fcw0.filter(f=>f.v===0).map(f=>({...f}));
+  const rules=()=>({ok:s.fctbs+b<=s.seen,
+    'S-any':s.seen-s.fctbs>0,                 // sends whenever any credit is left
+    'S-true':b<=C-s.occ,                      // looks at the receiver's CURRENT free space
+    'S-new':s.fctbs+b<=s.lastFC,              // uses the FCCL the receiver just emitted (ignores FC flight time)
+    'S-wire':b<=s.seen-s.abr,                 // compares with what the receiver holds, forgetting blocks on the wire
+    'S-pkt':s.fctbs+1<=s.seen,                // counts packets, not 64B blocks
+    'S-strict':s.fctbs+b<s.seen,              // strict inequality FCTBS + b < FCCL
+    'S-inc':b<=C+s.incRecv-s.fctbs,           // incremental credits: lost FC packets lose their credit
+    'S-full':s.seen-s.fctbs>=C,               // stop-and-wait: waits until the whole buffer's credit is back
+    'S-2d':emit.some(e=>e.t+2*d<=t0x&&e.val>=s.fctbs+b),     // thinks an FC packet needs a full round trip 2d
+    'S-noP':lim.some(e=>e.t+d<=t0x&&e.val>=s.fctbs+b),       // forgets the FC period: freed space is reported the moment it is freed
+    'S-early':emit.some(e=>e.t+d-1<=t0x&&e.val>=s.fctbs+b),  // counts the FC's emission tick as one tick of its flight
+    'S-late':emit.some(e=>e.t+d+1<=t0x&&e.val>=s.fctbs+b),   // counts one tick more for the FC's flight (d + 1)
+    'S-pre':emit.some(e=>e.t+d<=t0x&&e.pre>=s.fctbs+b),      // the FC is computed before that tick's drain (order inside a tick)
+    'S-empty':emit.some(e=>e.t+d<=t0x&&e.val>=s.fctbs+b&&e.empty)}); // waits for an FC that reports an empty buffer
+  const first={}; let Lans=null, t0x=t0; const emit=(s0.emitLog||[]).slice(), lim=(s0.limLog||[]).slice();
+  for(let t=t0;t<t0+200;t++){ t0x=t;
+    if(t>t0){
+      wire.filter(x=>x.tA===t).forEach(x=>{ s.abr+=x.b; s.occ+=x.b; });
+      fcw.filter(f=>f.tA===t).forEach(f=>{ s.seen=f.val; s.incRecv+=f.inc; });
+      const m=Math.min(s.occ,drainAt(inp,0,t)); s.occ-=m; s.dr+=m; lim.push({t,val:s.abr+C-s.occ});
+      if(t%P===0){ const val=s.abr+C-s.occ, inc=s.dr-s.drLastFC; s.lastFC=val; s.drLastFC=s.dr; if(!inp.lose.includes(t)){ fcw.push({val,inc,tA:t+d}); emit.push({t,val,pre:val-m,empty:s.occ===0}); } }
+    }
+    const r=rules(); for(const k in r) if(first[k]===undefined&&r[k]){ first[k]=t; if(k==='ok') Lans=s.seen; }
+    if(Object.keys(r).every(k=>first[k]!==undefined)) break;
+  }
+  const g=k=>first[k]===undefined?NEVER:first[k];
+  return {ans:g('ok'),wrong:Object.fromEntries(SRULES.map(k=>[k,g(k)])),Lans,cap:s.lastFC};
+}
+function trace(inp){
+  const {C,d,P}=inp, V=inp.vls.length, salt=JSON.stringify(inp);
+  const vl=inp.vls.map(q=>({q:q.slice(),fctbs:0,seen:C,abr:0,occ:0,dr:0,lastFC:C,arrSince:0,sent:0,drLastFC:0,incRecv:0}));
+  const emitLog=inp.vls.map(()=>[{t:-2*d,val:C,pre:C,empty:true}]), limLog=inp.vls.map(()=>[{t:-2*d,val:C}]);
+  const sends=[]; let wire=[], fcw=[], busy=0, rr=0, lastSent=-1, prevBlocked=false, changed=false, t=0, idle=0, ev=[], hist=[], viol=[], lostShow=[];
+  const snaps=[];
+  const snapBase=(extra)=>({t,vl:clone(vl),wire:clone(wire),fcw:clone(fcw),busy,rr,ev:ev.slice(),hist:hist.slice(),lost:lostShow.slice(),...extra});
+  const allEmpty=()=>vl.every(s=>!s.q.length);
+  const agg=aggQ(inp,salt);
+  snaps.push(snapBase(agg?{agg}:{auto:true,init:true}));
+  let headAsked=-1;
+  // pass 1: simulate; every decision point that could be asked becomes a candidate snapshot, every tick with a
+  // visible event (send, arrival, FC) ends with an auto-played snapshot
+  for(t=0;t<240;t++){
+    lostShow=[]; vl.forEach(s=>{ s.arrNow=0; s.mNow=0; });
+    // 1. data arrivals
+    for(const x of wire.filter(x=>x.tA===t)){ const s=vl[x.v]; s.abr+=x.b; s.occ+=x.b; s.arrSince+=x.b; s.arrNow+=x.b;
+      ev.push({c:'arr',t,txt:`VL${x.v} 的 ${x.b} 块包到达：ABR ${s.abr-x.b}→${s.abr}`}); if(s.occ>C) viol.push(`overflow t${t}`); }
+    wire=wire.filter(x=>x.tA>t);
+    // 2. FC arrivals
+    for(const f of fcw.filter(f=>f.tA===t)){ const s=vl[f.v]; if(s.seen!==f.val){ if(s.q.length) changed=true; ev.push({c:'fc',t,txt:`VL${f.v} 的流控包到达发送端：FCCL ${s.seen}→${f.val}`}); } s.seen=f.val; s.incRecv+=f.inc; }
+    fcw=fcw.filter(f=>f.tA>t);
+    // 3. drain
+    vl.forEach((s,v)=>{ const m=Math.min(s.occ,drainAt(inp,v,t)); s.mNow=m; if(m){ s.occ-=m; s.dr+=m; ev.push({c:'dr',t,txt:`VL${v} 下游取走 ${m} 块`}); } limLog[v].push({t,val:s.abr+C-s.occ}); });
+    // 4. FC emission
+    if(t%P===0) vl.forEach((s,v)=>{
+      const val=s.abr+C-s.occ, lost=inp.lose.includes(t), inc=s.dr-s.drLastFC;
+      if((val!==s.lastFC||s.arrSince>0)&&!allEmpty()){
+        const cands=[
+          {tag:'F-free',x:C-s.occ},                 // reports the current free space only (no cumulative count)
+          {tag:'F-abrC',x:s.abr+C},                 // forgets the blocks still sitting in the buffer
+          {tag:'F-arr',x:s.lastFC+s.arrSince,prio:val===s.lastFC&&s.arrSince>0?1:0}, // advances the limit by what ARRIVED, not by what was freed
+          {tag:'F-sent',x:s.fctbs+C-s.occ},         // uses the sender's count (blocks still on the wire counted as received)
+          {tag:'F-abr',x:s.abr},                    // reports only the blocks received
+          {tag:'F-dr',x:s.dr+C-s.occ},              // counts blocks passed downstream instead of blocks received
+          {tag:'F-res',x:val-(s.fctbs-s.abr)},      // also holds back room for packets still on the wire (already covered by the old FCCL)
+          {tag:'F-add',x:s.lastFC+C-s.occ},         // adds the current free space on top of the previous limit
+          {tag:'F-big',x:val+C-s.occ},              // counts the free space twice
+          {tag:'F-old',x:s.lastFC},                 // repeats the previous FCCL (thinks the limit moves only when the sender has used it up)
+          {tag:'F-pre',x:val-s.mNow},               // computes before this tick's drain (order inside a tick)
+          {tag:'F-drnow',x:s.lastFC+s.mNow},        // adds only what was drained in this tick to the previous FCCL
+          {tag:'F-noarr',x:val-s.arrNow},           // leaves out the packet that arrived in this tick
+          {tag:'F-abrprev',x:val-s.arrSince},       // keeps the ABR of the previous FC packet
+          {tag:'F-seen',x:s.seen},                  // repeats the FCCL the sender holds
+          {tag:'F-seenfree',x:s.seen+inc}];         // adds the blocks freed since the last FC to the FCCL the sender holds
+        const stuck=val===s.lastFC&&s.arrSince>0;
+        snaps.push(snapBase({cand:{kind:'fc',v,val,lost,stuck,cands,floor:s.lastFC,sit:(s.occ===0?'empty':'held')+(s.arrSince>0?':arr':''),flags:(stuck?'=':'')+(drainAt(inp,v,t)===0?'z':'')+(lost?'L':''),
+          why:{kind:'fc',v,abr:s.abr,C,occ:s.occ,val,lost}}}));
+        ev=[];
+      }
+      if(lost){ lostShow.push({v,val}); ev.push({c:'lost',t,txt:`VL${v} 的流控包（FCCL ${val}）在链路上丢失`}); }
+      else { fcw.push({v,val,inc,tS:t,tA:t+d}); emitLog[v].push({t,val,pre:val-s.mNow,empty:s.occ===0}); ev.push({c:'fce',t,txt:`接收端发出 VL${v} 的流控包：FCCL ${val}`}); }
+      s.lastFC=val; s.arrSince=0; s.drLastFC=s.dr;
+    });
+    // 5. sender
+    if(busy<=t&&!allEmpty()){
+      const pick0=decide(vl,rr);
+      if(V===1){
+        const s=vl[0];
+        if(s.sent!==headAsked){ headAsked=s.sent;
+          const pr=project(inp,{...s,emitLog:emitLog[0],limLog:limLog[0]},wire,fcw,t);
+          if((pr.ans===t)!==(pick0===0)) viol.push(`projection disagrees t${t}`);
+          const dis=SRULES.filter(k=>pr.wrong[k]!==pr.ans);
+          if(dis.length){ snaps.push(snapBase({cand:{kind:'when',ans:pr.ans,wrong:pr.wrong,dis,
+            why:{kind:'when',S:s.fctbs,b:s.q[0],L:s.seen,ans:pr.ans,now:pr.ans===t,Lans:pr.Lans,cap:pr.cap}}})); ev=[]; }
+        }
+      } else if(!(prevBlocked&&!changed)){
+        let u=-1; for(let i=0;i<V;i++){ const v=(rr+i)%V; if(vl[v].q.length){u=v;break;} }
+        const out=pick0<0?'blk':(pick0===u?'turn':'skip');
+        const lab=v=>v<0?'这个 tick 不发':`发 VL${v} 的 ${vl[v].q[0]} 块包`;
+        const fits=v=>vl[v].fctbs+vl[v].q[0]<=vl[v].seen;
+        const sumS=vl.reduce((a,s)=>a+s.fctbs,0), sumL=vl.reduce((a,s)=>a+s.seen,0);
+        const first=f=>{ for(let i=0;i<V;i++){ const v=(rr+i)%V; if(vl[v].q.length&&f(v)) return v; } return -1; };
+        const rules={'V-hol':u>=0&&fits(u)?u:-1,                                   // head-of-line: only the VL whose turn it is may send
+          'V-pool':u>=0&&sumS+vl[u].q[0]<=sumL?u:pick0,                             // credits pooled across VLs
+          'V-true':first(v=>vl[v].q[0]<=C-vl[v].occ),                               // receiver's current free space
+          'V-any':first(v=>vl[v].seen-vl[v].fctbs>0),                               // any credit left
+          'V-last':lastSent>=0&&vl[lastSent].q.length&&fits(lastSent)?lastSent:pick0, // no arbitration: keeps sending the VL that sent last
+          'V-big':(()=>{ let w=-1; vl.forEach((s,v)=>{ if(s.q.length&&fits(v)&&(w<0||s.seen-s.fctbs>vl[w].seen-vl[w].fctbs)) w=v; }); return w; })()}; // picks the VL with the most credit
+        const dis=Object.keys(rules).filter(k=>rules[k]!==pick0);
+        if(dis.length&&vl.filter(s=>s.q.length).length>=2){ snaps.push(snapBase({cand:{kind:'send',out,dis,pick:pick0,u,correct:lab(pick0),
+          labels:[...vl.map((s,v)=>s.q.length?lab(v):null).filter(Boolean),lab(-1)],
+          why:{kind:'sendV',rows:vl.map((s,v)=>s.q.length?{v,S:s.fctbs,b:s.q[0],L:s.seen,ok:s.fctbs+s.q[0]<=s.seen}:null).filter(Boolean),pick:pick0,rr}}})); ev=[]; }
+      }
+      if(pick0>=0){ const s=vl[pick0], b=s.q.shift(); s.fctbs+=b; s.sent++; const sr=ser(inp,b); busy=t+sr;
+        wire.push({v:pick0,b,tS:t,tA:t+sr-1+d}); sends.push({t,v:pick0,b}); rr=(pick0+1)%V; lastSent=pick0; prevBlocked=false;
+        ev.push({c:'send',t,txt:`发送端发出 VL${pick0} 的 ${b} 块包：FCTBS ${s.fctbs-b}→${s.fctbs}`}); }
+      else { prevBlocked=true; ev.push({c:'blk',t,txt:`发送端缺信用，这个 tick 不发`}); }
+      changed=false;
+    }
+    vl.forEach(s=>{ if(s.fctbs>s.seen) viol.push(`FCTBS>FCCL t${t}`); });
+    hist.push({t,occ:vl.map(s=>s.occ),cred:vl.map(s=>s.seen-s.fctbs)});
+    const done=allEmpty()&&!wire.length;
+    if(!done&&ev.some(e=>e.c!=='dr'&&e.c!=='blk')){ snaps.push(snapBase({auto:true})); ev=[]; }
+    if(done) break;
+    // fixed point: nothing on the wire, sender blocked, nothing will change any more
+    if(!wire.length&&fcw.every(f=>f.val===vl[f.v].seen)&&prevBlocked&&vl.every((s,v)=>(!s.q.length&&s.occ===0)||s.seen===s.abr+C-s.occ&&(s.occ===0||(drainAt(inp,v,t+1)===0&&!(inp.stall&&t<inp.stall[1]))))){ idle++; if(idle>1) break; } else idle=0;
+  }
+  t++;
+  const fin=snapBase({done:true,stuck:!allEmpty()}); fin.t=t; snaps.push(fin);
+  // pass 2: choose which candidates become predictions. FC: one question per (VL, value); every kind: a situation
+  // (signature) is asked once; the rest is auto-played.
+  const best={}; snaps.forEach((sn,i)=>{ const c=sn.cand; if(!c||c.kind!=='fc') return; const key=c.v+':'+c.val, sc=c.stuck?1:0; if(!(key in best)||sc<best[key].sc) best[key]={i,sc}; });
+  // multi-VL: one "what goes out this tick" question per run, so no sequence of answers can be read; the outcome
+  // (the VL whose turn it is / another VL / nothing) is drawn with weights that keep the three about equally frequent
+  let sendPick=-1; { const firstOf={}; snaps.forEach((sn,i)=>{ const c=sn.cand; if(c&&c.kind==='send'&&!(c.out in firstOf)) firstOf[c.out]=i; });
+    const outs=Object.keys(firstOf); if(outs.length){ const rnd=xs32(hashStr(salt+'|'+Q_SALT+'|send')); rnd(); rnd();
+      const tot=outs.reduce((a,o)=>a+W_OUT[o],0); let u=rnd()*tot; sendPick=firstOf[outs[outs.length-1]];
+      for(const o of outs){ u-=W_OUT[o]; if(u<0){ sendPick=firstOf[o]; break; } } } }
+  const usedTags=new Set(), askedSig={}, cnt={now:0,later:0}, states=[]; let carry=[];
+  const sig=k=>{ if(askedSig[k]) return false; askedSig[k]=1; return true; };
+  const ask=(c,sn,i)=>{
+    const seed=hashStr(salt+'|'+Q_SALT+'|'+c.kind+'|'+(c.v||0)+'|'+sn.t);
+    if(c.kind==='fc'){
+      if(best[c.v+':'+c.val].i!==i) return null;
+      if(agg&&agg.result.fam==='src'&&c.v===0&&sn.t===agg.why.src) return null;   // the aggregate's feedback names its value
+      const ch=pickNum(c.val,c.cands,seed,usedTags,{lab:v=>`FCCL = ${v}`,floor:c.floor});
+      // at most 3 per run, once per situation (buffer empty or holding blocks, packets arrived since the last FC or
+      // not, stuck / stalled / lost); the rest is auto-played
+      const sg=`f:${c.v}:${c.flags}:${c.sit}`;
+      if(ch.choices.length<3||(cnt.fc||0)>=3||!sig(sg)) return null;
+      cnt.fc=(cnt.fc||0)+1;
+      ch.tags.forEach(x=>usedTags.add(x));
+      return {q:{kind:'fc',v:c.v,lost:c.lost},rule:ch.rule,choices:ch.choices,tags:ch.tags,why:c.why,result:{kind:'fc',t:sn.t,v:c.v,val:c.val,lost:c.lost,sig:sg}};
+    }
+    if(c.kind==='when'){
+      if(agg&&(agg.noWhen||agg.result.val===c.ans&&['last','lose','vl'].includes(agg.result.fam))||c.ans>=NEVER) return null;
+      // at most two per run: a long run is covered by its aggregate question, the rest is auto-played
+      if(cnt.now+cnt.later>=2) return null;
+      const now=c.ans===sn.t;
+      if(now) return null;   // "right now" is always the earliest option; asking it would make the rank a tell
+      const ch=pickNum(c.ans,Object.entries(c.wrong).map(([tag,x])=>({tag,x})),seed,usedTags,{lab:tickLab,floor:sn.t});
+      // situation = where each wrong rule lands: now, before the answer, on it, after it, never
+      const rel=SRULES.map(k=>{ const x=c.wrong[k]; return x>=NEVER?'N':x===sn.t?'0':x<c.ans?'<':x===c.ans?'=':'>'; }).join('');
+      const sg=`w:${now?'now':'later'}:${c.ans>=NEVER?'N':''}:${rel}`;
+      if(ch.choices.length<3||!sig(sg)) return null;
+      cnt[now?'now':'later']++; ch.tags.forEach(x=>usedTags.add(x));
+      return {q:{kind:'when',b:c.why.b},rule:ch.rule,choices:ch.choices,tags:ch.tags,why:c.why,result:{kind:'when',t:sn.t,ans:c.ans,sig:sg}};
+    }
+    if(c.kind==='send'){
+      if(i!==sendPick) return null; c.dis.forEach(x=>usedTags.add(x));
+      return {q:{kind:'send'},rule:c.correct,choices:order(c.labels,posSeed(seed)),tags:c.dis,why:c.why,result:{kind:'send',t:sn.t,v:c.pick,out:c.out,sig:'send'}};
+    }
+    return null;
+  };
+  snaps.forEach((sn,i)=>{
+    let q=null;
+    if(sn.agg) q=sn.agg; else if(sn.cand) q=ask(sn.cand,sn,i);
+    if(sn.cand&&!q){ carry=carry.concat(sn.ev); return; }
+    const st={...sn,ev:carry.concat(sn.ev)}; carry=[]; delete st.cand; delete st.agg;
+    if(q) Object.assign(st,q); else if(!st.done){ st.auto=true; st.q={kind:'auto'}; st.rule=null; st.choices=null; }
+    states.push(st);
+  });
+  return {states,viol,inp,sends};
+}
+// ---- independent oracle: per-tick simulation with plain arrays (no question logic), plus invariants ----
+function oracle(inp){
+  const {C,d,P,R}=inp, V=inp.vls.length;
+  const q=inp.vls.map(x=>x.slice()), S=Array(V).fill(0), L=Array(V).fill(C), A=Array(V).fill(0), O=Array(V).fill(0), D=Array(V).fill(0);
+  const arr={}, fca={}; let busy=0, rr=0; const sends=[], fcs=[], bad=[];
+  const inFlight=v=>Object.values(arr).flat().filter(x=>x[0]===v).reduce((a,x)=>a+x[1],0);
+  for(let t=0;t<240;t++){
+    (arr[t]||[]).forEach(([v,b])=>{A[v]+=b;O[v]+=b;}); delete arr[t];
+    (fca[t]||[]).forEach(([v,x])=>{L[v]=x;}); delete fca[t];
+    for(let v=0;v<V;v++){ const dr=(v===0&&inp.stall&&t>=inp.stall[0]&&t<=inp.stall[1])?0:inp.drain[v]; const m=Math.min(O[v],dr); O[v]-=m; D[v]+=m; }
+    if(t%P===0) for(let v=0;v<V;v++){ const x=A[v]+C-O[v]; fcs.push({t,v,val:x}); if(!inp.lose.includes(t)) (fca[t+d]=fca[t+d]||[]).push([v,x]); }
+    if(busy<=t&&q.some(x=>x.length)){
+      let w=-1; for(let i=0;i<V;i++){ const v=(rr+i)%V; if(q[v].length&&S[v]+q[v][0]<=L[v]){w=v;break;} }
+      if(w>=0){ const b=q[w].shift(); S[w]+=b; const s=Math.ceil(b/R); busy=t+s; (arr[t+s-1+d]=arr[t+s-1+d]||[]).push([w,b]); rr=(w+1)%V; sends.push({t,v:w,b}); }
+      else sends.push({t,v:-1});
+    }
+    for(let v=0;v<V;v++){
+      if(O[v]>C) bad.push(`occ>C t${t}`);
+      if(S[v]>L[v]) bad.push(`FCTBS>FCCL t${t}`);
+      if(S[v]!==D[v]+O[v]+inFlight(v)) bad.push(`conservation t${t}`);
+      if(A[v]+C-O[v]!==D[v]+C) bad.push(`FCCL identity t${t}`);
+    }
+  }
+  return {sends,fcs,bad,delivered:D,S,left:q.map(x=>x.length)};
+}
+// ---- comparison models used in the experiments ----
+// Ethernet-like tail drop: sender ignores credits; a packet that does not fit in the buffer on arrival is dropped
+function tailDrop(inp){
+  const {C,d,R}=inp; const q=inp.vls[0].slice(); let busy=0, occ=0, drops=0, dropB=0; const arr={}, at=[];
+  for(let t=0;t<240;t++){ (arr[t]||[]).forEach(b=>{ if(occ+b>C){drops++;dropB+=b;at.push(t);} else occ+=b; }); occ-=Math.min(occ,drainAt(inp,0,t));
+    if(busy<=t&&q.length){ const b=q.shift(), s=Math.ceil(b/R); busy=t+s; (arr[t+s-1+d]=arr[t+s-1+d]||[]).push(b); } }
+  return {drops,dropB,at};
+}
+// incremental credits: FC packets carry "blocks freed since the last FC"; a lost FC loses those credits forever
+function incremental(inp){
+  const {C,d,P,R}=inp; const q=inp.vls[0].slice(); let busy=0, occ=0, cred=C, freed=0, lostCred=0; const arr={}, fca={}, credAt={};
+  for(let t=0;t<240;t++){ (arr[t]||[]).forEach(b=>occ+=b); (fca[t]||[]).forEach(x=>cred+=x);
+    const m=Math.min(occ,drainAt(inp,0,t)); occ-=m; freed+=m;
+    if(t%P===0){ if(inp.lose.includes(t)) lostCred+=freed; else (fca[t+d]=fca[t+d]||[]).push(freed); freed=0; }
+    credAt[t]=cred;
+    if(busy<=t&&q.length&&q[0]<=cred){ const b=q.shift(), s=Math.ceil(b/R); cred-=b; busy=t+s; (arr[t+s-1+d]=arr[t+s-1+d]||[]).push(b); } }
+  return {lostCred, sent:inp.vls[0].length-q.length, credAt};
+}
+// ---- scoring: only the first attempt at each step counts; auto-played steps are never scored ----
+function newScore(){ return {rec:new Map()}; }
+function scoreGuess(sc,k,c,ans,auto){ if(auto) return null; const ok=c===ans, first=!sc.rec.has(k); if(first) sc.rec.set(k,{guess:c,ok}); return {guess:c,ans,ok,first}; }
+// moving past a question without answering it (skip, jump, prediction off) shows its answer: it can no longer be scored
+function scoreReveal(sc,k){ if(!sc.rec.has(k)) sc.rec.set(k,{guess:null,ok:false,revealed:true}); }
+function scoreText(sc){ const v=[...sc.rec.values()].filter(x=>!x.revealed); return v.length?`预测 ${v.filter(x=>x.ok).length}/${v.length}`:''; }
+// ---- small text helpers shared with the UI ----
+const esc=x=>String(x).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+function whyHTML(w){
+  if(!w) return '';
+  if(w.kind==='agg'){
+    if(w.fam==='last'&&w.gen) return `最后一个包在 tick ${w.last} 发出：每个包都要等 FCTBS + b ≤ 发送端手里的 FCCL，而 FCCL 只随下游取走的块数上涨，再晚 d tick 才到发送端`;
+    if(w.fam==='src') return `tick ${w.src} 的流控包报出 FCCL ${w.val} ≥ ${w.need}，tick ${w.src+w.d} 到达，第 ${w.k+1} 个包当即在 tick ${w.ts} 发出：缓冲 ${w.C} ≥ 2d·R = ${2*w.d*w.R} 块，链路不用空等`;
+    if(w.fam==='last') return w.full?`缓冲 ${w.C} ≥ 2d·R = ${2*w.d*w.R} 块：信用回来得和花出去一样快，每 tick 都能发，最后一个包在 tick ${w.last} 发出`
+      :`缓冲 ${w.C} 块小于 2d·R = ${2*w.d*w.R} 块：信用回来之前链路只能空等，最后一个包在 tick ${w.last} 发出`;
+    if(w.fam==='stall') return `下游停了 ${w.len} 个 tick，发送端一共停发 ${w.blocked} 个 tick：腾出的空位要等下一个流控包报出、再走 d tick 才变成信用`;
+    if(w.fam==='lose') return `丢掉的流控包被下一个覆盖：FCCL 是绝对值，信用只是晚到，不会少；最后一个包在 tick ${w.last} 发出`;
+    if(w.fam==='vl') return `VL${w.z} 只能用自己那份缓冲的信用：花光以后它的 FCCL 不再上涨，最后一个包在 tick ${w.last} 发出`;
+  }
+  if(w.kind==='fc') return `FCCL = <span class="k-teal">ABR ${w.abr}</span> + <span class="k-red">空闲 ${w.C}−${w.occ}</span> = <span class="k-yellow">${w.val}</span>`+(w.lost?'（这个包会在链路上丢失）':'');
+  if(w.kind==='when'){ const need=w.S+w.b;
+    if(w.now) return `<span class="k-blue">FCTBS ${w.S}</span> + ${w.b} = ${need} ≤ <span class="k-yellow">FCCL ${w.L}</span>：这个 tick 就能发`;
+    if(w.ans>=NEVER) return `<span class="k-blue">FCTBS ${w.S}</span> + ${w.b} = ${need}，而接收端的 <span class="k-yellow">FCCL</span> 最多涨到 ${w.cap}：不会再发出`;
+    return `<span class="k-blue">FCTBS ${w.S}</span> + ${w.b} = ${need} &gt; <span class="k-yellow">FCCL ${w.L}</span>：要等到一个不小于 ${need} 的 FCCL 传到发送端，最早 tick ${w.ans}`; }
+  return w.rows.map(r=>`VL${r.v}：<span class="k-blue">${r.S}</span> + ${r.b} ${r.ok?'≤':'&gt;'} <span class="k-yellow">${r.L}</span>`).join('；')+(w.pick>=0?`，从 VL${w.rr} 起第一个能发的是 VL${w.pick}`:'，都发不了');
+}
+function describe(s){
+  if(!s.q||s.q.kind==='auto') return '';
+  if(s.q.kind==='agg') return s.q.text;
+  if(s.q.kind==='fc') return `tick ${s.t} · 接收端发出 VL${s.q.v} 的流控包，FCCL 填多少？`;
+  if(s.q.kind==='when') return `tick ${s.t} · 链路空闲，队头是 ${s.q.b} 块的包：它最早在哪个 tick 发出？`;
+  return `tick ${s.t} · 链路空闲，VL 队头：${s.vl.map((x,v)=>x.q.length?`VL${v} ${x.q[0]} 块`:`VL${v} 空`).join('，')}；轮询从 VL${s.rr} 开始。这个 tick 发什么？`;
+}
+// ---- SVG builders (pure strings, exercised by the self-test) ----
+// what the panes hide: open = state s is a question that is still open (also while the previous guess's feedback is shown)
+function viewHide(s,open){ const q=!!(open&&s.q&&s.q.kind!=='auto'); return {link:q, line:q&&s.q.kind==='fc'}; }
+function linkSVG(s,inp,hideCred){
+  const hideFree=hideCred&&s.q&&s.q.kind==='fc';   // while the FCCL is being predicted, the free cells are drawn but not counted for you
+  const V=s.vl.length, W=400, rowH=118, H=rowH*V+6, C=inp.C, d=inp.d;
+  let g='';
+  s.vl.forEach((x,v)=>{
+    const y0=v*rowH+4;
+    // sender queue (right-aligned, head nearest the link)
+    g+=`<text class="lbl" x="2" y="${y0+12}">${V>1?'VL'+v+' ':''}发送端</text>`;
+    let qx=104; const qs=[]; { let room=100; for(const b of x.q){ const w=10+b*1.6; if(room-w-2<0) break; room-=w+2; qs.push(b);} }
+    qs.forEach((b,i)=>{ const w=10+b*1.6; qx-=w+2; g+=`<rect class="pk${i===0?' head':''}" x="${qx}" y="${y0+20}" width="${w}" height="18" rx="3"/>`+`<text class="pkt" x="${qx+w/2}" y="${y0+33}" text-anchor="middle">${b}</text>`; });
+    if(x.q.length>qs.length) g+=`<text class="lbl" x="${qx-3}" y="${y0+33}" text-anchor="end">+${x.q.length-qs.length}</text>`;
+    if(!x.q.length) g+=`<text class="lbl" x="2" y="${y0+33}">（队列空）</text>`;
+    g+=`<text class="num" x="2" y="${y0+56}"><tspan class="c-blue">FCTBS ${x.fctbs}</tspan></text><text class="num" x="2" y="${y0+72}"><tspan class="c-yellow">FCCL ${x.seen}</tspan></text>`;
+    if(!hideCred) g+=`<text class="num" x="2" y="${y0+88}">信用 ${x.seen-x.fctbs}</text>`;
+    // wire: forward lane (data) and reverse lane (FC)
+    const L0=110, L1=262, yf=y0+30, yr=y0+64;
+    g+=`<line class="wire" x1="${L0}" y1="${yf}" x2="${L1}" y2="${yf}"/><line class="wire" x1="${L0}" y1="${yr}" x2="${L1}" y2="${yr}"/>`;
+    g+=`<text class="lbl" x="${(L0+L1)/2}" y="${y0+12}" text-anchor="middle">数据 →（${d} tick）</text><text class="lbl" x="${(L0+L1)/2}" y="${yr+24}" text-anchor="middle">← 流控包</text>`;
+    s.wire.filter(p=>p.v===v).forEach(p=>{ const f=(s.t-p.tS+0.5)/(p.tA-p.tS+1), w=Math.max(10,Math.min(40,p.b*2.2)), cx=L0+8+f*(L1-L0-16);
+      g+=`<rect class="pk fly" x="${cx-w/2}" y="${yf-9}" width="${w}" height="18" rx="3"/><text class="pkt" x="${cx}" y="${yf+4}" text-anchor="middle">${p.b}</text>`; });
+    s.fcw.filter(f=>f.v===v).forEach(f=>{ const fr=(s.t-f.tS+0.5)/(f.tA-f.tS+1), cx=L1-8-fr*(L1-L0-16);
+      g+=`<rect class="fcp" x="${cx-15}" y="${yr-9}" width="30" height="18" rx="9"/><text class="fct" x="${cx}" y="${yr+4}" text-anchor="middle">${f.val}</text>`; });
+    (s.lost||[]).filter(f=>f.v===v).forEach(f=>{ const cx=L1-18; g+=`<rect class="fcp lostp" x="${cx-15}" y="${yr-9}" width="30" height="18" rx="9"/><text class="fct" x="${cx}" y="${yr+4}" text-anchor="middle">${f.val}</text><line class="x" x1="${cx-12}" y1="${yr-9}" x2="${cx+12}" y2="${yr+9}"/>`; });
+    // receiver buffer: C cells, occupied (teal) then free (red outline)
+    const bx=270, cols=Math.min(8,C), cw=Math.min(15,Math.floor(124/cols)), rows=Math.ceil(C/cols);
+    g+=`<text class="lbl" x="${bx}" y="${y0+12}">接收缓冲 ${C} 块</text>`;
+    for(let i=0;i<C;i++){ const r=Math.floor(i/cols), c=i%cols, ch=Math.min(12,Math.floor(62/rows));
+      g+=`<rect class="${i<x.occ?'cell occ':'cell free'}" x="${bx+c*cw}" y="${y0+18+r*(ch+2)}" width="${cw-2}" height="${ch}" rx="2"/>`; }
+    g+=`<text class="num" x="${bx}" y="${y0+96}"><tspan class="c-teal">ABR ${x.abr}</tspan>${hideFree?'':` · <tspan class="c-red">空闲 ${C-x.occ}</tspan>`}</text>`;
+    g+=`<text class="lbl" x="${bx}" y="${y0+111}">下游取 ${drainAt(inp,v,s.t)} 块/tick</text>`;
+    if(v<V-1) g+=`<line class="sep" x1="0" y1="${y0+rowH-2}" x2="${W}" y2="${y0+rowH-2}"/>`;
+  });
+  return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="链路状态">${g}</svg>`;
+}
+// counter line: cumulative block count since link init (the picture in the IB credits tutorial).
+// hide=true while an FCCL is being predicted: the free bar ends exactly at the answer and 取走 + C is the answer, so both are left out
+function lineSVG(s,inp,hide){
+  const C=inp.C, W=400, V=s.vl.length, rowH=84, H=rowH*V; let g='';
+  s.vl.forEach((x,v)=>{
+    const y=v*rowH+38, lo=Math.max(0,x.dr-2), hi=Math.max(x.dr+C, x.seen, x.fctbs)+2, x0=V>1?40:12, sc=(W-12-x0)/(hi-lo), X=n=>x0+(n-lo)*sc;
+    g+=`<rect class="seg sg-buf" x="${X(x.dr)}" y="${y-8}" width="${(x.abr-x.dr)*sc}" height="16"/>`;
+    g+=`<rect class="seg sg-wire" x="${X(x.abr)}" y="${y-8}" width="${(x.fctbs-x.abr)*sc}" height="16"/>`;
+    if(!hide) g+=`<rect class="seg sg-free" x="${X(x.abr)}" y="${y+10}" width="${(C-x.occ)*sc}" height="6"/>`;
+    g+=`<rect class="seg sg-cred" x="${X(x.fctbs)}" y="${y-8}" width="${Math.max(0,(x.seen-x.fctbs)*sc)}" height="16"/>`;
+    g+=`<line class="axis" x1="${x0}" y1="${y+8}" x2="${W-6}" y2="${y+8}"/>`;
+    // each counter has its own label row, so equal values never overprint
+    const mk=(n,cls,lab,ty,y1,y2)=>{ const tx=Math.min(W-4,Math.max(x0,X(n))), an=X(n)<x0+24?'start':(X(n)>W-30?'end':'middle');
+      return `<line class="mk ${cls}" x1="${X(n)}" y1="${y1}" x2="${X(n)}" y2="${y2}"/><text class="mkt ${cls}" x="${tx}" y="${ty}" text-anchor="${an}">${lab}</text>`; };
+    g+=mk(x.seen,'m-fccl',`FCCL ${x.seen}`,y-28,y-24,y+8)+mk(x.fctbs,'m-fctbs',`FCTBS ${x.fctbs}`,y-13,y-10,y+10);
+    g+=mk(x.abr,'m-abr',`ABR ${x.abr}`,y+30,y-10,y+19)+(hide?'':mk(x.dr,'m-dr',`取走 ${x.dr}`,y+44,y-10,y+33));
+    if(V>1) g+=`<text class="lbl" x="2" y="${y+4}">VL${v}</text>`;
+  });
+  return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="计数器数轴">${g}</svg>`;
+}
+// history: receiver occupancy and sender credit per tick (VL0 and VL1)
+function histSVG(s,inp){
+  const W=400, H=96, C=inp.C, n=Math.max(24,s.t+1), X=t=>28+t*(W-36)/n, Y=v=>H-16-v*(H-28)/C; let g='';
+  g+=`<line class="axis" x1="28" y1="${Y(0)}" x2="${W-8}" y2="${Y(0)}"/><line class="axis" x1="28" y1="${Y(C)}" x2="${W-8}" y2="${Y(C)}" stroke-dasharray="3 3"/>`;
+  g+=`<text class="lbl" x="24" y="${Y(C)+4}" text-anchor="end">${C}</text><text class="lbl" x="24" y="${Y(0)+4}" text-anchor="end">0</text><text class="lbl" x="${W-8}" y="${H-2}" text-anchor="end">tick</text>`;
+  const h=s.hist.filter(e=>e.t<s.t);
+  s.vl.forEach((x,v)=>{ if(v>1) return;
+    const pts=k=>h.map(e=>`${X(e.t)},${Y(e[k][v])}`).join(' ');
+    if(h.length){ g+=`<polyline class="hl occ${v?' v1':''}" points="${pts('occ')}"/><polyline class="hl cred${v?' v1':''}" points="${pts('cred')}"/>`; }
+  });
+  g+=`<line class="now" x1="${X(s.t)}" y1="${Y(C)-4}" x2="${X(s.t)}" y2="${Y(0)}"/>`;
+  return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="占用与信用随时间">${g}</svg>`;
+}
+const PRESET_SRC=[
+  'buf=16 d=3 drain=2 fc=3 | 4 4 16 16',
+  'buf=8 d=3 drain=4 fc=1 | 4*8',
+  'buf=24 d=3 drain=4 fc=1 | 4*8',
+  'buf=16 d=2 drain=4 fc=2 stall=3-14 | 4*8',
+  'buf=16 d=2 drain=0,4 fc=2 | 4*7 | 4*7',
+  'buf=16 d=2 drain=2 fc=2 lose=4,6 | 4*8'];
+const SWEEP_SEED=11;
+function selfTest(){
+  const fails=[], ST={}, PPOS={};
+  // guessers: ST[stratum · name] counts hits against the chance expectation; strata = input family and 'all'
+  const g=(strata,name,hit,exp)=>strata.forEach(st=>{ const k=st+' · '+name, x=ST[k]=ST[k]||{hit:0,tot:0,exp:0}; x.tot++; x.exp+=exp; x.hit+=+hit; });
+  const num=c=>c==='不会再发出'?NEVER:+c.replace(/[^0-9]/g,'');
+  const SEEN=new Set();
+  const check=(src,fam)=>{ if(fam!=='preset'){ if(SEEN.has(src)) return null; SEEN.add(src); }
+    const inp=parseInput(src), T=trace(inp), O=oracle(inp), S=[fam,'all'];
+    if(T.viol.length) fails.push(src+': trace invariant '+T.viol[0]);
+    if(O.bad.length) fails.push(src+': oracle invariant '+O.bad[0]);
+    const seen=new Set(), sigs=new Set(); let prevSend=null, run=0, prevKind='', nWhen=0, nFc=0;
+    T.states.forEach((s,j)=>{
+      if(s.done) return;
+      if(s.auto){ if(s.choices||s.rule!==null||describe(s)!=='') fails.push(`${src} #${j}: auto state carries a question`); return; }
+      const n=s.choices.length, kind=s.q.kind, r=s.result, key=kind+(r.fam?'-'+r.fam:'')+n, ai=s.choices.indexOf(s.rule);
+      if(ai<0) fails.push(`${src} #${j}: answer not in choices`);
+      if(new Set(s.choices).size!==n) fails.push(`${src} #${j}: duplicate choices`);
+      if(n<(kind==='send'?2:3)) fails.push(`${src} #${j}: only ${n} choices`);
+      // R2 no repetition: one question per (kind, VL, answer, outcome); one per situation; caps per run
+      const qk=`${kind}:${r.v===undefined?'':r.v}:${s.rule}:${r.out||''}:${r.fam||''}`; if(seen.has(qk)) fails.push(`${src} #${j}: repeated question ${qk}`); seen.add(qk);
+      if(sigs.has(r.sig)) fails.push(`${src} #${j}: same situation asked twice ${r.sig}`); sigs.add(r.sig);
+      if(kind==='when') nWhen++; if(kind==='fc') nFc++;
+      run=kind===prevKind&&kind!=='agg'?run+1:1; prevKind=kind; if(run>3) fails.push(`${src} #${j}: more than 3 ${kind} predictions in a row`);
+      if(describe(s).includes(unpad(s.rule))) fails.push(`${src} #${j}: the question text names the answer`);
+      // R2 UI leak: while state j is open (also in the feedback frame of the previous guess) the panes hide what gives it away
+      { const h=viewHide(s,true), lk=linkSVG(s,inp,h.link), ln=lineSVG(s,inp,h.line);
+        if(/信用 -?\d/.test(lk)) fails.push(`${src} #${j}: credit shown while predicting`);
+        if(kind==='fc'&&(/空闲 /.test(lk)||/m-dr|sg-free/.test(ln))) fails.push(`${src} #${j}: free space or 取走 shown while predicting FCCL`); }
+      // R2 UI leak through feedback: no earlier answer's explanation names this FCCL (unless it is on screen anyway)
+      if(kind==='fc'){ const x=s.vl[r.v], onScreen=new Set([x.seen,...s.fcw.map(f=>f.val)]);
+        if(!onScreen.has(r.val)) T.states.slice(0,j).forEach(p=>{ if(p.auto||p.done||p.q.kind==='fc') return; if(new RegExp('FCCL '+r.val+'(?![0-9])').test(whyHTML(p.why).replace(/<[^>]+>/g,''))) fails.push(`${src} #${j}: feedback of ${p.q.kind}@${p.t} names FCCL ${r.val}`); }); }
+      if(fam==='preset') (PPOS[n]=PPOS[n]||Array(n).fill(0))[ai]++;
+      // ---- guessers (R2): each must stay near chance ----
+      for(let p=0;p<n;p++){ g(S,`position ${p+1} of ${n}`,ai===p,1/n); g(S,`${key} position ${p+1}`,ai===p,1/n); }
+      const longest=s.choices.reduce((a,c)=>c.length>a.length?c:a,''); g(S,'longest label',longest===s.rule,1/n); g(S,key+' longest label',longest===s.rule,1/n);
+      const toks=c=>c.split(/[\s=·，]+/).filter(Boolean), share=c=>s.choices.reduce((a,o)=>a+(o===c?0:toks(o).filter(x=>toks(c).includes(x)).length),0);
+      g(S,'most-shared-token',s.choices.reduce((a,c)=>share(c)>share(a)?c:a,s.choices[0])===s.rule,1/n);
+      if(kind!=='send'){
+        const vals=s.choices.map(num), srt=vals.slice().sort((a,b)=>a-b), a=num(s.rule), rank=srt.indexOf(a);
+        for(let i=0;i<n;i++){ const nm=i===0?'smallest':i===n-1?'largest':`rank ${i+1}`; g(S,`${key} ${nm}`,rank===i,1/n); g(S,`${nm} of ${n}`,rank===i,1/n); }
+        const fin=vals.filter(x=>x<NEVER); if(fin.length===n){ const m=fin.reduce((p,x)=>p+x,0)/n; const cm=fin.reduce((p,x)=>Math.abs(x-m)<Math.abs(p-m)?x:p,fin[0]); g(S,key+' closest-to-mean',cm===a,1/n); g(S,'closest-to-mean',cm===a,1/n); }
+        if(kind==='fc'){ const x=s.vl[r.v], shown=Math.max(x.seen,...s.fcw.filter(f=>f.v===r.v).map(f=>f.val));
+          g(S,'fc smallest option ≥ sender FCCL',a===srt.find(y=>y>=x.seen),1/n);
+          g(S,'fc smallest option ≥ shown FCCL',a===srt.find(y=>y>=shown),1/n);
+          g(S,'fc smallest option > shown FCCL',a===srt.find(y=>y>shown),1/n);
+          const ge=srt.filter(y=>y>=shown); g(S,'fc uniform among options ≥ shown FCCL',ge.includes(a)?1/ge.length:0,1/n);
+          if(vals.includes(shown)) g(S,'fc option equal to shown FCCL',a===shown,1/n);
+          const gt=srt.filter(y=>y>shown); g(S,'fc uniform among options > shown FCCL',gt.includes(a)?1/gt.length:0,1/n); }
+        if(kind==='when'){ g(S,'when smallest option after now',a===srt.find(y=>y>s.t),1/n); if(vals.includes(s.t)) g(S,'when "now"',a===s.t,1/n);
+          const later=srt.filter(y=>y>s.t); g(S,'when uniform among options after now',later.includes(a)?1/later.length:0,1/n); }
+      } else {
+        const turnL=s.choices.find(c=>c.startsWith(`发 VL${s.rr} `)), other=s.choices.filter(c=>c.startsWith('发 VL')&&c!==turnL);
+        g(S,'send 不发',r.v<0,1/n); if(turnL) g(S,'send turn VL',s.rule===turnL,1/n); if(other.length) g(S,'send other VL',other[0]===s.rule,1/n);
+        if(prevSend) g(S,'send same as previous',prevSend.result.out===r.out,1/n);
+        prevSend=s; }
+      // ---- oracle ----
+      if(r.kind==='fc'){ const o=O.fcs.find(f=>f.t===r.t&&f.v===r.v); if(!o||o.val!==r.val) fails.push(`${src} #${j}: FC value`); }
+      else if(r.kind==='when'){ const o=O.sends.find(x=>x.t>=r.t&&x.v>=0), want=o?o.t:NEVER; if(want!==r.ans||(o&&o.v!==0)) fails.push(`${src} #${j}: when t${r.t} ${r.ans} vs oracle ${want}`); }
+      else if(r.kind==='agg'){ const ls=O.sends.filter(x=>x.v>=0), lastOf=()=>O.left[0]?NEVER:ls.at(-1).t;
+        const want=r.fam==='stall'?O.sends.filter(x=>x.v<0).length:r.fam==='vl'?(O.left[r.z]>0?ls.filter(x=>x.v===r.z).at(-1).t:-1):r.fam==='src'?O.fcs.find(f=>f.v===0&&f.val>=r.need&&!inp.lose.includes(f.t)).t:lastOf();
+        if(want!==r.val) fails.push(`${src} #${j}: aggregate ${r.fam} ${r.val} vs oracle ${want}`);
+        if(r.fam==='src'&&ls[r.k].t!==r.ts) fails.push(`${src} #${j}: src send tick`); }
+      else { const o=O.sends.find(x=>x.t===r.t); if(!o||o.v!==r.v) fails.push(`${src} #${j}: send decision t${r.t} ${o&&o.v} vs ${r.v}`); }
+      try{ linkSVG(s,inp,true); linkSVG(s,inp,false); lineSVG(s,inp,true); lineSVG(s,inp,false); histSVG(s,inp); whyHTML(s.why); }catch(e){ fails.push(`${src} #${j}: svg ${e.message}`); }
+    });
+    if(nWhen>2) fails.push(`${src}: ${nWhen} 'when' predictions (cap 2)`); if(nFc>3) fails.push(`${src}: ${nFc} FCCL predictions (cap 3)`);
+    T.states.filter(s=>s.auto||s.done).forEach(s=>{ try{ linkSVG(s,inp,false); lineSVG(s,inp,false); histSVG(s,inp); }catch(e){ fails.push(`${src}: svg ${e.message}`); } });
+    const os=O.sends.filter(x=>x.v>=0).map(x=>`${x.t}:${x.v}:${x.b}`).join(), ts=T.sends.map(x=>`${x.t}:${x.v}:${x.b}`).join(); if(os!==ts) fails.push(src+': send list differs from oracle');
+    return T; };
+  PRESET_SRC.forEach(src=>check(src,'preset'));
+  // inputs drawn with xorshift (a float LCG loses precision and cycles, which would repeat inputs)
+  const rnd=xs32(SWEEP_SEED), ri=(a,b)=>a+Math.floor(rnd()*(b-a+1));
+  const pk=(C,k)=>Array.from({length:k},()=>ri(1,Math.min(C,20))).join(' ');
+  let nIn=0; const run=(src,fam)=>{ if(check(src,fam)) nIn++; };
+  for(let n=0;n<400;n++){
+    const C=ri(4,32), V=ri(1,2), dr=Array.from({length:V},()=>ri(0,6));
+    let src=`buf=${C} d=${ri(1,5)} rate=${ri(1,6)} fc=${ri(1,4)} drain=${dr.join(',')}`; if(rnd()<0.3){ const a=ri(0,8); src+=` stall=${a}-${a+ri(0,10)}`; } if(rnd()<0.3) src+=` lose=${ri(0,12)},${ri(0,12)}`;
+    run(src+' | '+Array.from({length:V},()=>pk(C,ri(2,16))).join(' | '),'rand');
+  }
+  // one sweep per experiment family, so each question kind has enough samples for the guessers
+  for(let n=0;n<400;n++){ const b=ri(1,4), R=b+ri(0,2), C=Math.max(4,b*ri(1,8)), d=ri(1,5); run(`buf=${C} d=${d} rate=${R} fc=1 drain=${R} | ${b}*${ri(4,13)}`,'e1'); }
+  for(let n=0;n<500;n++){ const R=ri(1,4), b=ri(1,R), d=ri(1,4), C=Math.max(4,Math.min(48,2*d*R+ri(0,8))), lo=Math.floor(C/b)+1; if(lo<=24) run(`buf=${C} d=${d} rate=${R} fc=1 drain=${R} | ${b}*${ri(lo,24)}`,'e1full'); }
+  for(let n=0;n<300;n++){ const C=ri(8,32), a=ri(0,8); run(`buf=${C} d=${ri(1,4)} rate=${ri(1,6)} fc=${ri(1,4)} drain=${ri(1,6)} stall=${a}-${a+ri(2,14)} | ${pk(C,ri(4,12))}`,'e2'); }
+  for(let n=0;n<300;n++){ const C=ri(8,32), z=ri(0,1), dr=[ri(1,6),ri(1,6)]; dr[z]=ri(0,1); run(`buf=${C} d=${ri(1,4)} rate=${ri(1,6)} fc=${ri(1,4)} drain=${dr.join(',')} | ${pk(C,ri(3,10))} | ${pk(C,ri(3,10))}`,'e3'); }
+  for(let n=0;n<600;n++){ const C=ri(8,24), P=ri(1,3), l=ri(1,4)*P; run(`buf=${C} d=${ri(1,4)} rate=${ri(2,6)} fc=${P} drain=${ri(1,3)} lose=${l},${l+P*ri(0,2)} | ${Array.from({length:ri(6,12)},()=>ri(1,Math.ceil(C/2))).join(' ')}`,'e4'); }
+  if(nIn<1000) fails.push('too few random inputs: '+nIn);
+  // R2: every guesser stays near chance, in every family and pooled (presets + random). Several hundred cells are tested,
+  // so the bound is 3.5 sigma (at least 0.07) on cells of 50 or more; a true skew shows up at every sweep seed, noise does not
+  const tol=(p,N)=>Math.max(0.07,3.5*Math.sqrt(p*(1-p)/N));
+  Object.entries(ST).forEach(([k,x])=>{ const p=x.exp/x.tot, rate=x.hit/x.tot;
+    if(k.startsWith('preset · ')){ if(x.tot>=8&&!/ of [34]$|position \d of/.test(k)&&rate>p+0.2) fails.push(`guesser on the presets: ${k} ${x.hit}/${x.tot} (chance ${p.toFixed(2)})`); return; }
+    if(x.tot>=50&&rate>p+tol(p,x.tot)) fails.push(`guesser ${k}: ${+x.hit.toFixed(1)}/${x.tot} (chance ${p.toFixed(2)})`); });
+  ['fc','when','agg-last','agg-stall','agg-vl','agg-lose','agg-src'].forEach(f=>{ const tot=[3,4].reduce((a,n)=>a+((ST[`all · ${f}${n} smallest`]||{}).tot||0),0); if(tot<30) fails.push(`too few samples for ${f}: ${tot}`); });
+  if(!ST['all · send 不发']||ST['all · send 不发'].tot<30) fails.push('too few multi-VL send samples');
+  // R2: on the presets the answer's position and rank are spread too
+  Object.entries(PPOS).forEach(([n,a])=>{ const tot=a.reduce((x,y)=>x+y,0); if(a.some(x=>x===0)||Math.max(...a)/tot>1/n+0.2) fails.push(`preset answer positions for ${n} options: ${a}`); });
+  ['smallest','largest'].forEach(nm=>{ let h=0,e=0; [3,4].forEach(n=>{ const x=ST[`preset · ${nm} of ${n}`]; if(x){ h+=x.hit; e+=x.exp; } }); if(h>e+3) fails.push(`presets: answer is the ${nm} option ${h} times (chance ${e.toFixed(1)})`); });
+  // parser errors are actionable
+  ['buf=16 | 20','buf=16','x=1 | 4','buf=16 | 4 a','buf=2 | 1','buf=16 drain=1,2 | 4'].forEach(src=>{ try{ parseInput(src); fails.push('parser accepted '+src);}catch(e){ if(!/[一-鿿]/.test(e.message)) fails.push('error not Chinese: '+src);} });
+  // scoring: first attempt only, auto steps never scored, a new record starts empty, a revealed step is never scored
+  { const sc=newScore(); scoreGuess(sc,3,'a','b',false); const again=scoreGuess(sc,3,'b','b',false);
+    if(scoreText(sc)!=='预测 0/1'||again.first||!again.ok) fails.push('score: re-answering a step changed the score');
+    if(scoreGuess(sc,4,'x',null,true)!==null||sc.rec.size!==1) fails.push('score: auto step was scored');
+    scoreGuess(sc,5,'b','b',false); if(scoreText(sc)!=='预测 1/2') fails.push('score: second step not counted');
+    if(scoreText(newScore())!=='') fails.push('score: reset not empty');
+    scoreReveal(sc,6); const late=scoreGuess(sc,6,'b','b',false); if(late.first||scoreText(sc)!=='预测 1/2') fails.push('score: a revealed (skipped or shown with prediction off) step was scored later');
+    scoreReveal(sc,3); if(sc.rec.get(3).revealed||scoreText(sc)!=='预测 1/2') fails.push('score: reveal overwrote an answered step'); }
+  { const s={q:{kind:'fc'}}; if(!viewHide(s,true).line||!viewHide(s,true).link||viewHide(s,false).link||viewHide({q:{kind:'auto'}},true).link) fails.push('viewHide'); }
+  // ---- numbers quoted in the prose (by tick; scored predictions are looked up as Q(kind, tick)) ----
+  const want=(c,m)=>{ if(!c) fails.push('prose: '+m); };
+  const TR=PRESET_SRC.map(src=>trace(parseInput(src))), OR=PRESET_SRC.map(src=>oracle(parseInput(src)));
+  const Q=(p,kind,t)=>TR[p].states.find(s=>!s.auto&&!s.done&&s.q.kind===kind&&s.t===t);
+  const asked=p=>TR[p].states.filter(s=>!s.auto&&!s.done).map(s=>s.q.kind+(s.result.fam?'-'+s.result.fam:'')+'@'+s.t).join(' ');
+  const has=(s,...cs)=>!!s&&cs.every(c=>s.choices.map(unpad).includes(c)), is=(s,c)=>!!s&&unpad(s.rule)===c;
+  const sendT=p=>OR[p].sends.filter(x=>x.v>=0).map(x=>x.t).join(), fcAt=(p,t,v=0)=>OR[p].fcs.find(f=>f.t===t&&f.v===v).val;
+  const H=p=>TR[p].states.at(-1).hist, at=(p,t)=>H(p).find(h=>h.t===t);
+  // R2 coverage: every experiment section (its presets together) is predicted at least twice, every preset at least once,
+  // and every experiment preset asks something the default does not
+  const kinds=p=>new Set(TR[p].states.filter(s=>!s.auto&&!s.done).map(s=>s.q.kind+(s.result.fam||''))), nQ=p=>TR[p].states.filter(s=>!s.auto&&!s.done).length;
+  TR.forEach((T,p)=>want(nQ(p)>=1,`preset ${p} has a prediction`));
+  [[0],[1,2],[3],[4],[5]].forEach(ps=>want(ps.reduce((a,p)=>a+nQ(p),0)>=2,`presets ${ps} have at least two predictions`));
+  [1,2,3,4,5].forEach(p=>want([...kinds(p)].some(k=>!kinds(0).has(k)),`preset ${p} has a prediction of its own kind`));
+  TR.forEach((T,p)=>OR[p].sends.filter(x=>x.v>=0).forEach(x=>want(T.states.some(s=>s.t===x.t&&s.ev.some(e=>e.c==='send'&&e.t===x.t)),`preset ${p}: the send at tick ${x.t} has a visible step`)));
+  // default example
+  want(asked(0)==='when@2 fc@6 when@13 fc@18','default predictions: '+asked(0));
+  want(TR[0].states.some(s=>s.auto&&s.t===27&&s.ev.some(e=>e.c==='send'&&/16 块包/.test(e.txt))),'default: tick 27 send of 16 is a visible auto-played step');
+  want(TR[0].states.some(s=>s.auto&&s.t===3&&s.ev.some(e=>/FCCL 18/.test(e.txt))),'default: the FC of tick 3 (18) is a visible auto-played step');
+  want(sendT(0)==='0,1,9,27'&&TR[0].states.at(-1).t===34,'default sends at 0,1,9,27, ends t34');
+  { const s=Q(0,'when',2), x=s.vl[0]; want(is(s,'tick 9')&&has(s,'tick 2','tick 6')&&x.fctbs===8&&x.seen===16&&x.occ===0&&x.abr===0&&s.wire.length===2&&16-8===8,'t2: head 16 blocked with credit 8, empty buffer, earliest tick 9; offers 2 and 6'); }
+  want(fcAt(0,0)===16&&fcAt(0,3)===18&&fcAt(0,6)===24&&at(0,3).occ[0]===2&&16-2===14,'FC t0 16, t3 4+16-2=18 (free 14, ABR 4), t6 24');
+  { const s=Q(0,'fc',6), x=s.vl[0]; want(is(s,'FCCL = 24')&&x.abr===8&&x.occ===0&&x.lastFC===18&&has(s,'FCCL = 34','FCCL = 40')&&18+16===34&&24+16===40,'t6 FCCL 24; offers 34 (18+16), 40 (24+16)'); }
+  want(at(0,6).cred[0]===10&&TR[0].sends[2].t===9&&TR[0].sends[2].b===16&&8+16===24,'t6 credit 10 (sees 18); t9 sends 16 with 8+16=24');
+  { const s=Q(0,'when',13), x=s.vl[0]; want(is(s,'tick 27')&&has(s,'tick 28','tick 30')&&x.fctbs===24&&x.seen===24&&x.occ===0&&s.wire.length===1&&s.wire[0].b===16&&s.wire[0].tS===9,'t13: credit 0, empty buffer, 16 blocks on the wire (sent t9), earliest tick 27; offers 28 (d+1), 30 (2d)'); }
+  want(ser(parseInput(PRESET_SRC[0]),16)===4,'the big packet occupies the link 4 ticks (t9-12)');
+  want(fcAt(0,15)===26&&at(0,15).occ[0]===14,'t15 FCCL 24+16-14=26');
+  { const s=Q(0,'fc',18); want(is(s,'FCCL = 32')&&s.vl[0].occ===8&&s.vl[0].abr===24&&has(s,'FCCL = 30','FCCL = 28')&&s.vl[0].dr-s.vl[0].drLastFC===6&&s.vl[0].mNow===2&&32-2===30&&26+2===28,'t18 FCCL 24+(16-8)=32; offers 30 (before this tick\'s drain of 2), 28 (26+2); 6 blocks taken since t15'); }
+  want(at(0,18).cred[0]===2&&fcAt(0,21)===38&&fcAt(0,24)===40&&at(0,21).cred[0]===8&&at(0,24).cred[0]===14,'t18 credit 2; FC t21/t24 = 38/40; credits 8, 14');
+  want(at(0,22).occ[0]===0&&at(0,21).occ[0]===2&&24+3===27&&24+2*3===30,'buffer empty at t22; FC t24 arrives t27; 2d: 30');
+  want(4+3-1+7+2+3===18&&27-9===18,'cycle 18 ticks');
+  want(16/(4-2)===8,'overflow after 8 ticks');
+  // experiment 1
+  want(sendT(1)==='0,1,6,7,12,13,18,19'&&sendT(2)==='0,1,2,3,4,5,6,7','exp1 send ticks');
+  want(8/(2*3*4)===1/3&&24/(2*3*4)===1&&2*3*4===24,'exp1 formula values');
+  { const a=TR[1].states[0]; want(a.q.kind==='agg'&&a.result.fam==='last'&&is(a,'tick 19')&&has(a,'tick 10','tick 22'),'exp1 C=8 aggregate tick 19; offers 10 (one-way), 22 (stop-and-wait)');
+    want(asked(1)==='agg-last@0 when@2','exp1 C=8 predictions: '+asked(1));
+    const s=Q(1,'when',2); want(is(s,'tick 6')&&s.vl[0].occ===0&&s.vl[0].seen===s.vl[0].fctbs,'exp1 C=8 t2: credit 0 with an empty buffer, earliest tick 6'); }
+  { const a=TR[2].states[0], i2=parseInput(PRESET_SRC[2]);
+    want(asked(2)==='agg-src@0'&&is(a,'tick 3 发出的流控包')&&has(a,'tick 0 发出的流控包','tick 6 发出的流控包')&&fcAt(2,3)===28&&fcAt(2,0)===24&&4+24===28&&TR[2].sends[6].t===6,'exp1 C=24: credit for blocks 25-28 from the FC of tick 3 (28), arrives t6; offers tick 0 (still 24), tick 6');
+    want(loopSends(i2,6,true).join()==='0,1,2,3,4,5,11,12','exp1 C=24 stop-and-wait idles t6-10, last 12'); }
+  { const i1=parseInput(PRESET_SRC[1]); want(loopSends(i1,3,false).at(-1)===10&&loopSends(i1,6,true).at(-1)===22,'exp1 misconceptions: one-way 10, stop-and-wait 22'); }
+  want(Math.round(200e9*1e-6/8/64)===391&&Math.round(2048*64*8/200e9/2/5e-9)===524&&Math.abs(2048*64*8/200e9*1e6-5.24)<0.01,'real-world: 391 blocks, 5.24 us, 524 m');
+  // experiment 2
+  { const a=TR[3].states[0], i3=parseInput(PRESET_SRC[3]);
+    want(a.q.kind==='agg'&&is(a,'13 个 tick')&&has(a,'1 个 tick','12 个 tick','11 个 tick')&&OR[3].sends.filter(x=>x.v<0).map(x=>x.t).join()==='5,6,7,8,9,10,11,12,13,14,15,16,17','exp2 aggregate: blocked t5-17 = 13; offers 1 (arrivals), 12 (stall length), 11 (instant FC)');
+    want(variantSim(i3,{fc:'arr'}).sends.length===8&&variantSim(i3,{fc:'arr'}).sends.at(-1).t===8&&32-4===28&&variantSim(i3,{fc:'arr'}).blocked===1&&variantSim(i3,{fcd:0}).blocked===11&&14-3+1===12,'exp2 wrong rules: arrivals 1 (all sent by t8, 28 blocks), instant FC 11, stall 12'); }
+  want(sendT(3)==='0,1,2,3,4,18,19,20'&&Math.max(...H(3).map(h=>h.occ[0]))===16&&OR[3].sends.filter(x=>x.v>=0&&x.t<=4).length*4===20,'exp2 sends 0-4 (FCTBS 20) then 18; buffer peaks at exactly 16');
+  { const x=TR[3].states.find(s=>s.t===4&&s.ev.some(e=>/FCCL 20/.test(e.txt))); want(fcAt(3,4)===20&&!!x&&20+8===28&&fcAt(3,16)===28&&16+2===18,'exp2 t4: FCCL stays 20 (arrivals rule 28); t16 FCCL 28 arrives t18'); }
+  want(asked(3)==='agg-stall@0 fc@18'&&is(Q(3,'fc',18),'FCCL = 36'),'exp2 predictions: '+asked(3));
+  { const td=tailDrop(parseInput(PRESET_SRC[3])); want(td.drops===3&&td.dropB===12&&td.at.join()==='7,8,9','exp2 tail drop loses 3 packets / 12 blocks at t7-9'); }
+  // experiment 3
+  { const a=TR[4].states[0], f=TR[4].states.at(-1), v0=OR[4].sends.filter(x=>x.v===0).map(x=>x.t).join(), v1=OR[4].sends.filter(x=>x.v===1).map(x=>x.t).join();
+    want(a.q.kind==='agg'&&is(a,'tick 6')&&has(a,'tick 3','tick 13','tick 14')&&v0==='0,2,4,6'&&v1==='1,3,5,7,8,9,10','exp3 aggregate: VL0 last at tick 6 (offers 3, 13, 14); VL1 at 1,3,5,7,8-10');
+    want(f.stuck&&f.vl[0].q.length===3&&f.vl[0].occ===16&&f.vl[0].fctbs===16&&f.vl[1].q.length===0&&OR[4].fcs.filter(x=>x.v===0).every(x=>x.val===16),'exp3 VL0 stuck with 3 packets, buffer 16, its FCCL always 16');
+    const i4=parseInput(PRESET_SRC[4]); want(variantSim(i4,{vl:'pool'}).sends.filter(x=>x.v===0).at(-1).t===14&&variantSim(i4,{only:0}).sends.at(-1).t===3&&7+7-1===13,'exp3 wrong rules: pooled 14, alone 3, all 14 packets 13');
+    want(asked(4)==='agg-vl@0 send@8 fc@10','exp3 predictions: '+asked(4)); }
+  { const s=Q(4,'send',8); want(is(s,'发 VL1 的 4 块包')&&s.rr===0&&has(s,'这个 tick 不发','发 VL0 的 4 块包'),'exp3 t8: VL0\'s turn, VL1 goes'); }
+  // experiment 4
+  { const a=TR[5].states[0], i5=parseInput(PRESET_SRC[5]);
+    want(a.q.kind==='agg'&&is(a,'tick 13')&&has(a,'tick 11','tick 12','tick 18')&&variantSim(i5,{fcd:0}).sends.at(-1).t===11,'exp4 aggregate tick 13; offers 11 (FC instantly), 12 (no loss), 18 (incremental)');
+    want(sendT(5)==='0,1,2,3,10,11,12,13'&&variantSim(i5,{noLose:true}).sends.map(x=>x.t).join()==='0,1,2,3,6,8,10,12'&&variantSim(i5,{inc:true}).sends.at(-1).t===18,'exp4: resumes t10 (no loss: t6, last 12); incremental last 18');
+    const inc=incremental(i5); want(inc.lostCred===8&&inc.credAt[11]===2&&inc.credAt[239]===8,'exp4 incremental: leaks 8, credit 2 at t11, stays 8');
+    want(asked(5)==='agg-lose@0 fc@4 fc@8','exp4 predictions: '+asked(5)); }
+  { const s4=Q(5,'fc',4); want(fcAt(5,2)===18&&is(s4,'FCCL = 22')&&s4.q.lost&&fcAt(5,6)===26&&fcAt(5,8)===30&&is(Q(5,'fc',8),'FCCL = 30')&&s4.vl[0].seen===18&&s4.vl[0].fctbs===16&&18-16===2,'exp4 FC 18, 22 (lost), 26 (lost), 30; at t4 credit 2'); }
+  want(fcAt(5,8)===30&&TR[5].sends.filter(x=>x.t<11).length===5&&30-20===10&&16+2===18,'exp4 t11: FCCL 30 - FCTBS 20 = credit 10');
+  return {fails,ST,PPOS,nIn};
+}
+if(typeof window==="undefined"&&!globalThis.NOTEST){ const r=selfTest(); console.log(r.fails.length?'FAIL\n'+r.fails.join('\n'):'self-test ok'); if(r.fails.length) process.exitCode=1; }
+
+</script>
+<script>
+const $=s=>document.querySelector(s);
+const TEXCOL={'#000001':'var(--blue)','#000002':'var(--yellow)','#000003':'var(--teal)','#000004':'var(--red)'};
+function renderTex(){
+  document.querySelectorAll('.tex').forEach(el=>{
+    const tex=el.dataset.src||el.textContent; el.dataset.src=tex;
+    if(window.katex){ try{ katex.render(tex,el,{output:'mathml',displayMode:el.classList.contains('display'),throwOnError:false,colorIsTextColor:true});
+      el.querySelectorAll('[mathcolor]').forEach(n=>{const c=TEXCOL[n.getAttribute('mathcolor').toLowerCase()]; if(c){n.removeAttribute('mathcolor'); n.style.color=c;}}); return; }catch(e){} }
+    el.textContent=tex;
+  });
+}
+$('#openAll').addEventListener('click',()=>document.querySelectorAll('details.more').forEach(d=>d.open=true));
+$('#closeAll').addEventListener('click',()=>document.querySelectorAll('details.more').forEach(d=>d.open=false));
+
+const PRESETS=[{name:'默认例子',src:PRESET_SRC[0]},{name:'缓冲 8 块',src:PRESET_SRC[1]},{name:'缓冲 24 块',src:PRESET_SRC[2]},{name:'下游停住',src:PRESET_SRC[3]},{name:'两个 VL',src:PRESET_SRC[4]},{name:'丢流控包',src:PRESET_SRC[5]}];
+// SC: per-step record of the first attempt (logic: newScore / scoreGuess / scoreText); flash: feedback of the guess just made
+let T,INP,k=0,SC=newScore(),flash=null;
+const presetBox=$('#presets'), choiceBox=$('#choices');
+PRESETS.forEach((p,j)=>{const b=document.createElement('button');b.className='chip';b.textContent=p.name;b.dataset.p=j;b.addEventListener('click',()=>load(p.src));presetBox.append(b,' ')});
+document.querySelectorAll('[data-load]').forEach(b=>b.addEventListener('click',()=>{load(PRESETS[+b.dataset.load].src);$('#lab').scrollIntoView({behavior:'smooth',block:'start'})}));
+$('#custom').addEventListener('submit',e=>{e.preventDefault();load($('#customInput').value)});
+
+function load(src){
+  let inp; try{ inp=parseInput(src); }catch(err){ const e=$('#err'); e.textContent=err.message; e.hidden=false; return; }
+  $('#err').hidden=true; $('#customInput').value=src; INP=inp; T=trace(inp); k=0; SC=newScore(); flash=null;
+  presetBox.querySelectorAll('.chip').forEach(b=>b.setAttribute('aria-pressed',String(PRESETS[+b.dataset.p].src===src)));
+  render();
+}
+const last=()=>T.states.length-1;
+const isQ=j=>{ const s=T.states[j]; return !!(s&&s.choices&&!s.auto&&!s.done); };
+const predicting=()=>$('#predict').checked&&k<last()&&isQ(k);
+function render(){
+  // a question shown with prediction off has its answer on screen: it can no longer be scored
+  if(isQ(k)&&!$('#predict').checked) scoreReveal(SC,k);
+  const s=T.states[k], prev=k>0?T.states[k-1]:null, fb=!!flash, pred=predicting()&&!fb;
+  // the registers stay hidden while state k is an open question, also in the feedback frame of the previous guess
+  const hide=viewHide(s,predicting());
+  $('#lab').classList.toggle('predicting',pred);
+  $('#view').innerHTML=linkSVG(s,INP,hide.link);
+  $('#line').innerHTML=lineSVG(s,INP,hide.line);
+  $('#hist').innerHTML=histSVG(s,INP);
+  const evs=s.ev.length?s.ev:[{c:'dr',t:s.t,txt:k===0?`（链路刚完成初始化，发送端已知 FCCL = ${INP.C}）`:'（无）'}];
+  $('#log').innerHTML=evs.map(e=>`<li><span class="tk">t${e.t}</span><span class="${e.c}">${esc(e.txt)}</span></li>`).join('');
+  // the pane shows: the question of state k while predicting; otherwise what the step into state k was
+  const src=pred?s:(prev&&isQ(k-1)?prev:null);
+  choiceBox.innerHTML='';
+  if(src) src.choices.forEach(c=>{ const b=document.createElement('button'); b.type='button'; b.className='choice'; b.textContent=c; b.tabIndex=pred?0:-1;
+    if(flash){ if(c===flash.guess) b.classList.add(flash.ok?'good':'bad'); if(!flash.ok&&c===flash.ans) b.classList.add('good'); }
+    else if(!pred&&c===src.rule) b.classList.add('fired');
+    b.addEventListener('click',()=>guess(c)); choiceBox.append(b); });
+  const auto=!pred&&prev&&!isQ(k-1);
+  $('#choicesTitle').textContent=pred?'会发生什么？':(src?'刚才这一步':(auto?'自动播放':'下一步'));
+  $('#nextop').textContent=pred?`第 ${k+1} 步 · ${describe(s)}`:(src?`第 ${k} 步 · ${describe(prev)}`:(auto?`第 ${k} 步 · 推进到 tick ${s.t}（自动播放，不计分）`:''));
+  $('#nextop').hidden=!(pred||src||auto);
+  $('#why').innerHTML=(!pred&&src)?whyHTML(prev.why):'';
+  let nq=k+1; while(nq<last()&&!isQ(nq)) nq++;
+  $('#bBack').disabled=k===0; $('#bEnd').disabled=k>=last(); $('#bNextQ').disabled=k>=last()||nq>=last();
+  $('#bNext').disabled=k>=last()&&!fb; $('#bNext').textContent=fb?'继续 →':(pred?'跳过，直接看答案 →':'下一步 →');
+  const st=$('#status'), where=`第 ${k} 步 · tick ${s.t}`;
+  if(flash) st.innerHTML=(flash.ok?'<span class="good">✓ 正确</span>':'<span class="bad">✗ 不对</span>，绿色的是正确结果')+(flash.first?'':' · 这一步之前已作答或看过答案，不计分')+` · ${where}`;
+  else if(s.done) st.textContent=s.stuck?`停住 · tick ${s.t} · ${s.vl.map((x,v)=>x.q.length?`VL${v} 还有 ${x.q.length} 个包等信用`:'').filter(Boolean).join('，')} · 零丢包`:`结束 · tick ${s.t} · 全部送达，零丢包`;
+  else st.textContent=where+(isQ(k)?'':' · 自动播放');
+  $('#score').textContent=scoreText(SC);
+}
+// only the first attempt at a step is scored; a repeat attempt shows its feedback again without changing the score
+function guess(c){ if(flash||!predicting()) return; const s=T.states[k]; flash=scoreGuess(SC,k,c,s.rule,!!s.auto); k++; render(); }
+function passTo(j){ for(let i=k;i<j;i++) if(isQ(i)) scoreReveal(SC,i); k=j; }
+function step(d){ if(flash&&d>0){ flash=null; render(); return; } flash=null; const j=Math.max(0,Math.min(last(),k+d)); if(j>k) passTo(j); else k=j; render(); }
+function nextQ(){ flash=null; let j=k+1; while(j<last()&&!isQ(j)) j++; passTo(Math.min(j,last())); render(); }
+$('#bNext').addEventListener('click',()=>step(1));
+$('#bNextQ').addEventListener('click',nextQ);
+$('#bBack').addEventListener('click',()=>step(-1));
+$('#bReset').addEventListener('click',()=>{k=0;flash=null;SC=newScore();render()});
+$('#bEnd').addEventListener('click',()=>{flash=null;passTo(last());render()});
+$('#predict').addEventListener('change',()=>{ flash=null; render(); });
+document.addEventListener('keydown',e=>{ if(e.target.closest('input,textarea'))return; if(e.key==='ArrowRight')step(1); if(e.key==='ArrowLeft')step(-1); });
+renderTex();
+load(PRESETS[0].src);
+</script>

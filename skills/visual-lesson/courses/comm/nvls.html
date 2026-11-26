@@ -1,0 +1,814 @@
+<meta charset="utf-8">
+<title>NVLink SHARP</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Noto+Sans+SC:wght@400;500;700&family=Noto+Serif+SC:wght@600;900&display=swap">
+<style>
+/* Layout: one reading column (≤720px) interleaved with wide "stage" widgets (≤1080px); sticky top bar */
+/* Semantic colors: blue = input x, teal = output y, yellow = register r / issuing GPU,
+   magenta = uplink ↑ (GPU -> switch), violet = downlink ↓ (switch -> GPU), red = ring baseline / wrong, green = correct */
+:root{
+  --bg:#f3f5f6; --panel:#ffffff; --stage:#e9eef1; --ink:#1a1e23; --muted:#5a6570; --line:#d3dae0;
+  --blue:#1b7aa0; --yellow:#a07400; --teal:#0d7c66; --red:#c0392b; --green:#3b8226; --brown:#985a1c; --violet:#6d4fb0; --magenta:#b0307a;
+  --f-body:"Noto Sans SC", -apple-system, "PingFang SC", system-ui, sans-serif;
+  --f-head:"Noto Serif SC", "Songti SC", serif;
+  --f-mono:"JetBrains Mono", ui-monospace, Menlo, monospace;
+}
+@media (prefers-color-scheme: dark){ :root:not([data-theme="light"]){
+  --bg:#101317; --panel:#171b21; --stage:#0b0e11; --ink:#e7e5e0; --muted:#97a1ab; --line:#29303a;
+  --blue:#58c4dd; --yellow:#f0d25a; --teal:#5cd0b3; --red:#fc6255; --green:#83c167; --brown:#d1955b; --violet:#b39ae8; --magenta:#f08cc0; color-scheme:dark } }
+:root[data-theme="dark"]{
+  --bg:#101317; --panel:#171b21; --stage:#0b0e11; --ink:#e7e5e0; --muted:#97a1ab; --line:#29303a;
+  --blue:#58c4dd; --yellow:#f0d25a; --teal:#5cd0b3; --red:#fc6255; --green:#83c167; --brown:#d1955b; --violet:#b39ae8; --magenta:#f08cc0; color-scheme:dark }
+
+body{background:var(--bg);color:var(--ink);font-family:var(--f-body);font-size:16px;line-height:1.75;
+  padding-left:max(16px, env(safe-area-inset-left, 0px));padding-right:max(16px, env(safe-area-inset-right, 0px))}
+body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top, 0px);z-index:10;background:var(--bg)}
+.top{position:sticky;top:env(safe-area-inset-top, 0px);z-index:5;background:var(--bg);border-bottom:1px solid var(--line);
+  display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;justify-content:space-between;padding-block:10px;max-width:1080px;margin:0 auto}
+.crumb{font-size:13px;color:var(--muted);letter-spacing:.04em}
+.crumb b{color:var(--ink);font-weight:500}
+main{max-width:1080px;margin:0 auto;padding-block:8px 80px}
+.col{max-width:720px;margin:0 auto}
+.kicker{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--blue);margin:40px 0 4px}
+h1{font-family:var(--f-head);font-weight:900;font-size:clamp(30px,5vw,44px);line-height:1.2;margin:0 0 12px;text-wrap:balance}
+h2{font-family:var(--f-head);font-weight:600;font-size:22px;margin:48px 0 8px;text-wrap:balance}
+h3{font-size:12px;font-weight:500;letter-spacing:.1em;color:var(--muted);margin:0 0 8px}
+p{margin:10px 0}
+.lede{font-size:18px;color:var(--muted)}
+code,.mono{font-family:var(--f-mono);font-size:.9em}
+p code,li code,.body code{overflow-wrap:anywhere}
+.tex.display{display:block;overflow-x:auto;padding:6px 0;margin:6px 0;font-size:1.12em}
+math{font-family:"STIX Two Math","Cambria Math","Latin Modern Math",math}
+.k-blue{color:var(--blue)} .k-yellow{color:var(--yellow)} .k-teal{color:var(--teal)} .k-red{color:var(--red)}
+.takeaway{border-top:2px solid var(--ink);border-bottom:1px solid var(--line);padding:10px 0;margin:24px 0;font-weight:500}
+pre.code{font-family:var(--f-mono);font-size:13px;line-height:1.6;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 12px;overflow-x:auto}
+ul.plain{padding-left:1.2em;margin:8px 0} ul.plain li{margin:4px 0}
+.loadrow{margin:12px 0 4px}
+
+/* content tree: expandable nodes sit right under the paragraph they deepen; nesting draws the tree */
+details.more{margin:10px 0;border-left:1px solid var(--line);padding-left:14px}
+details.more>summary{cursor:pointer;list-style:none;color:var(--blue);font-weight:500;font-size:15px;padding:2px 0;display:flex;gap:8px;align-items:baseline}
+details.more>summary::-webkit-details-marker{display:none}
+details.more>summary::before{content:"+";font-family:var(--f-mono);color:var(--muted);width:1ch;flex:none}
+details.more[open]>summary::before{content:"−"}
+details.more>summary:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+details.more>.body{padding:2px 0 6px}
+details.more>.body>p:first-child{margin-top:4px}
+details.more details.more>summary{font-size:14.5px}
+.treebtns{display:flex;gap:6px}
+
+/* stage widget (stepper) */
+.stage{background:var(--stage);border:1px solid var(--line);border-radius:14px;padding:18px;margin:24px 0;position:relative}
+.stage-head{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:14px}
+.chip{font:inherit;font-size:13px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:4px 10px;cursor:pointer}
+.chip[aria-pressed="true"]{border-color:var(--blue);color:var(--blue)}
+.chip:focus-visible,.btn:focus-visible,.choice:focus-visible,input:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+#custom{display:flex;gap:6px;flex:1 1 260px;min-width:0}
+#custom input{flex:1;min-width:0;font-family:var(--f-mono);font-size:13px;padding:4px 8px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--ink)}
+.err{color:var(--red);font-size:13px;margin:0 0 10px}
+.pane{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px;min-width:0}
+.lab{display:grid;grid-template-columns:minmax(0,1fr) 260px;gap:14px;align-items:start}
+@media (max-width:760px){.lab{grid-template-columns:minmax(0,1fr)}}
+.choices{display:grid;gap:6px}
+.choice{font:inherit;text-align:left;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:6px 10px;cursor:default}
+.predicting .choice{cursor:pointer}
+.predicting .choice:hover{border-color:var(--yellow)}
+.choice.fired{border-color:var(--ink);box-shadow:0 0 0 1px var(--ink)}
+.choice.good{border-color:var(--green);box-shadow:0 0 0 2px var(--green)}
+.choice.bad{border-color:var(--red);box-shadow:0 0 0 2px var(--red)}
+.choice:disabled{pointer-events:none}
+.controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:16px}
+.btn{font:inherit;font-size:14px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:5px 12px;cursor:pointer}
+.btn.primary{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.btn:disabled{opacity:.4;cursor:default}
+.toggle{display:flex;gap:6px;align-items:center;font-size:14px;margin-left:4px}
+.status{flex:1 1 220px;font-size:14px;color:var(--muted);min-width:0}
+.status .good{color:var(--green)} .status .bad{color:var(--red)}
+.score{font-family:var(--f-mono);font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
+.prereq{font-size:13px;color:var(--muted);margin:-2px 0 0}
+.prereq:empty{display:none}
+.prereq a,.dag a{color:var(--blue)}
+.dag{margin-top:56px;border-top:1px solid var(--line);padding-top:14px;display:grid;gap:6px;font-size:13px;color:var(--muted)}
+.dag .row{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline}
+.dag .lbl{min-width:3.5em}
+.dag .none{opacity:.7}
+@media (prefers-reduced-motion: reduce){*{animation:none!important;transition:none!important}}
+
+/* lesson widget: n GPUs around one NVSwitch.
+   blue = input x, teal = output y, yellow = register r / issuing GPU, magenta = uplink ↑, violet = downlink ↓,
+   red = ring baseline, green = correct */
+#presets{display:flex;flex-wrap:wrap;gap:6px}
+.scroll{overflow-x:auto;padding-bottom:4px}
+.gw{position:relative;width:max-content}
+.grid{display:grid;gap:4px 3px;align-items:center}
+.hd{font-family:var(--f-mono);font-size:11px;color:var(--muted);text-align:center;line-height:1.2}
+.hd.x{color:var(--blue)} .hd.y{color:var(--teal)} .hd.r{color:var(--yellow)}
+.sw{grid-column:1;align-self:stretch;border:1.5px solid var(--ink);border-radius:8px;background:var(--panel);display:flex;align-items:center;justify-content:center;
+  writing-mode:vertical-rl;font-size:12.5px;letter-spacing:.12em;color:var(--ink);font-weight:500;margin-right:18px}
+.lk{font-family:var(--f-mono);font-size:12px;line-height:1.25;display:flex;flex-direction:column;padding-left:2px;white-space:nowrap}
+.lk .u{color:var(--magenta)} .lk .d{color:var(--violet)} .lk .dl{font-weight:600}
+.gl{font-family:var(--f-mono);font-size:12px;text-align:center;border-radius:6px;padding:2px 0;border:1px solid transparent;white-space:nowrap}
+.gl.iss{border-color:var(--yellow);color:var(--yellow);font-weight:600}
+.cell{font:inherit;font-family:var(--f-mono);font-size:13px;width:34px;height:34px;padding:0;border-radius:6px;background:var(--panel);color:var(--ink);
+  border:1px solid var(--line);cursor:default;position:relative}
+.cell.x{border-color:color-mix(in oklab, var(--blue) 55%, var(--line))}
+.cell.y{border-color:color-mix(in oklab, var(--teal) 55%, var(--line))}
+.cell.r{width:44px;border-color:var(--yellow);background:color-mix(in oklab, var(--yellow) 10%, var(--panel))}
+.cell.done{background:color-mix(in oklab, var(--teal) 20%, var(--panel))}
+.cell.rd{box-shadow:0 0 0 2px var(--blue)}
+.cell.wr{box-shadow:0 0 0 2px var(--teal)}
+.cell.r.wr{box-shadow:0 0 0 2px var(--yellow)}
+.cell.good{box-shadow:0 0 0 3px var(--green)!important}
+.cell.bad{box-shadow:0 0 0 3px var(--red)!important}
+.cell.empty{color:var(--muted)}
+.predicting .cell.live{cursor:pointer}
+.predicting .cell.live:hover{border-color:var(--ink)}
+.cell:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+.gap{width:10px}
+svg.wire{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:visible}
+svg.wire .u{stroke:var(--magenta);fill:var(--magenta)} svg.wire .d{stroke:var(--violet);fill:var(--violet)}
+svg.wire line{stroke-width:1.8}
+.who{font-size:14px;margin:0 0 8px}
+.who b{font-family:var(--f-mono);font-weight:600}
+.choices.agg{grid-template-columns:repeat(2,minmax(0,1fr))}
+.choices.agg .wide{grid-column:1/-1}
+.calc{font-family:var(--f-mono);font-size:12.5px;line-height:1.75;margin-top:12px;border-top:1px solid var(--line);padding-top:8px}
+.calc .row{display:flex;gap:8px;flex-wrap:wrap}
+.calc .lbl{color:var(--muted);font-family:var(--f-body);font-size:12.5px;min-width:3.6em}
+.calc .now{color:var(--ink)}
+.k-x{color:var(--blue)} .k-y{color:var(--teal)} .k-up{color:var(--magenta)} .k-dn{color:var(--violet)} .k-r{color:var(--yellow)} .k-ring{color:var(--red)}
+table.nums{border-collapse:collapse;font-family:var(--f-mono);font-size:13px;margin:8px 0}
+table.nums th,table.nums td{border-bottom:1px solid var(--line);padding:3px 12px;text-align:right}
+table.nums th{color:var(--muted);font-weight:500;font-family:var(--f-body)}
+.tblwrap{overflow-x:auto}
+</style>
+
+<div class="top">
+  <div class="crumb">分布式通信课程 · <b>NVLink SHARP</b></div>
+  <div class="treebtns"><button class="chip" id="openAll">全部展开</button><button class="chip" id="closeAll">全部收起</button></div>
+</div>
+
+<main>
+<div class="col">
+  <p class="kicker">NVSwitch · multimem</p>
+  <h1>NVLink SHARP：在交换机里归约</h1>
+  <p class="lede">一条 <code>multimem.ld_reduce</code> 让交换机替你读 n 份数据并求和，一条 <code>multimem.st</code> 让交换机替你写 n 份。AllReduce 就是每个 GPU 各做一次这两件事。每条指令改写哪些副本、改成什么，决定了每条链路上走多少字节。</p>
+  <p class="prereq"><!--PREREQ--><!--/PREREQ--></p>
+
+  <h2>问题：ring 里每个字节要过好几次链路</h2>
+  <p>GPU 课程的“Ring AllReduce”把 n 个 GPU 连成环，先做 ReduceScatter，再做 AllGather，各走 n − 1 步，每步每个 GPU 发出、收进 S/n 字节（S 是每个 GPU 的数据量）。写成伪代码（rank r 即第 r 个 GPU）：</p>
+<pre class="code">// rank r，数据切成 n 块 chunk[0..n-1]
+for (s = 0; s &lt; n-1; s++)          // ReduceScatter：部分和沿环传，每到一个 GPU 加一次
+  send(next, chunk[(r-s+n) % n]);  recvReduce(prev, chunk[(r-s-1+n) % n]);
+for (s = 0; s &lt; n-1; s++)          // AllGather：把归约好的块沿环传一圈
+  send(next, chunk[(r-s+1+n) % n]); recvCopy(prev, chunk[(r-s+n) % n]);</pre>
+  <p>每个 GPU 每个方向的字节数是</p>
+  <div class="tex display">\color{#000004}{B_{\text{ring}}} = 2\,(n-1)\cdot\frac{S}{n}</div>
+  <p>n = 8、S = 1 GiB 时，每个 GPU 发出 1.75 GiB、收进 1.75 GiB。原因在于加法只能在 GPU 的 SM 里做：一个元素的部分和要从一个 GPU 搬到下一个 GPU，加一次，再搬走，n − 1 次搬运才凑齐 n 个加数；凑齐之后还要再搬 n − 1 次把结果发回去。</p>
+  <details class="more"><summary>ring 的字节数是怎么数出来的</summary><div class="body">
+    <p>ReduceScatter 阶段每步每个 GPU 发一块、收一块，块大小 S/n，共 n − 1 步；AllGather 同样 n − 1 步。合计每方向 <span class="tex">2(n-1)\cdot S/n</span>。这个数对 n 几乎不敏感：n 大时趋于 2S。每个 GPU 每方向要搬接近 2 倍的数据量，与环怎么排无关。</p>
+  </div></details>
+  <p>可是在一台 NVSwitch 机器里，所有 GPU 之间的流量本来就要经过交换机。如果交换机自己会做加法，部分和就不必在 GPU 之间来回跑。这就是 NVLink SHARP（NCCL 里简称 NVLS）。</p>
+
+  <h2>来源：SHARP 从 InfiniBand 交换机搬到 NVSwitch</h2>
+  <p>“在交换机里归约”不是 NVLink 先有的。Mellanox 在 2016 年发表了 SHArP（Scalable Hierarchical Aggregation Protocol，Graham 等，COMHPC@SC16），在 Switch-IB 2 交换机芯片里建归约树：各主机的数据在上行途中被交换机逐级相加，结果再沿树发回。NVIDIA 现在的文档把它的全称写作 Scalable Hierarchical Aggregation and Reduction Protocol，NCCL 通过 CollNet 网络插件使用它。</p>
+  <p>NVLink SHARP 把同一个想法放进 NVSwitch。NCCL 文档写明它需要第三代 NVSwitch（NVLink4）和 Hopper 及以后的 GPU；NCCL 2.17 起加入 <code>NVLS</code> 算法，2.18 起加入跨节点的 <code>NVLSTree</code>，用 <code>NCCL_NVLS_ENABLE</code> 开关（默认 2：系统不支持时不报错，支持却分配资源失败时报错）。</p>
+  <p>NVLink、NVSwitch 本身的链路与拓扑在“高性能网络与互联”课程里讲；这里把交换机看成一个带加法器的黑盒（实际机器里是几颗 NVSwitch 芯片，每个 GPU 的 NVLink 分散连在各颗上），只关心它对内存做了什么。</p>
+  <details class="more"><summary>SHARP 的来历</summary><div class="body">
+    <p>SHArP 论文报告的是 MPI 小消息 Allreduce 的延迟：128 台主机上 8 字节 MPI Allreduce 从 6.01 μs 降到 2.83 μs。多台主机之间要经过多级交换机，交换机正好在所有路径的汇合点。</p>
+    <p>NVSwitch 版本关心的不同：一台机器里 GPU 数不多（每个 GPU 只有一跳到交换机），关心的是带宽，不是多跳延迟。收益来自部分和不再在 GPU 之间往返（见流量模型）。</p>
+  </div></details>
+
+  <h2>定义：multicast 对象</h2>
+  <p>一个 <b>multicast 对象</b>是一段虚拟地址，它同时映射到 n 个 GPU 各自的一块物理内存。对这段地址的同一个偏移 o 访问，实际上是 n 个位置：</p>
+  <div class="tex display">\mathrm{mc} + o \;\longmapsto\; \{\, \mathrm{buf}_0 + o,\ \mathrm{buf}_1 + o,\ \ldots,\ \mathrm{buf}_{n-1} + o \,\}</div>
+  <p>这种地址在 PTX 里叫 <i>multimem address</i>。普通的 <code>ld</code> / <code>st</code> 不能用它（PTX 规定行为未定义），只能用三条 <code>multimem.*</code> 指令访问，要求 <code>sm_90</code> 及以上、PTX ISA 8.1 及以上。</p>
+  <details class="more"><summary>CUDA multicast 对象 API：创建、加入设备、绑定内存、映射地址</summary><div class="body">
+    <p>驱动 API 按这个顺序调用（NCCL 的 <code>transport/multicast.cc</code> 也是这样）：</p>
+<pre class="code">cuMulticastGetGranularity(&amp;gran, &amp;mcprop, CU_MULTICAST_GRANULARITY_RECOMMENDED);
+cuMulticastCreate(&amp;mcHandle, &amp;mcprop);      // rank 0 创建，句柄广播给其他 rank
+cuMulticastAddDevice(mcHandle, cudaDev);     // 每个 GPU 把自己加进组
+cuMemAddressReserve(&amp;base, size, ...); cuMemMap(base, size, 0, mcHandle, 0);  // 映射 multicast 地址
+cuMemCreate(&amp;ucHandle, ...);                 // 每个 GPU 分配自己的物理内存
+cuMulticastBindMem(mcHandle, mcOffset, ucHandle, 0, size, 0);  // 绑进组里</pre>
+    <p>CUDA 编程指南要求所有参与进程都完成 <code>cuMulticastAddDevice</code> 之后，才能往对象上绑定任何设备的内存。NCCL 的注释更直接：对 multicast 对象的 <code>cuMemMap</code> 和 <code>cuMulticastBindMem</code> 都会阻塞到所有设备加入为止，所以它在 AddDevice 之后放了一个可感知 abort 的节点内 barrier，防止某个 rank 失败时其余 rank 永远卡在映射里。</p>
+    <details class="more"><summary>为什么 NCCL 只建一个 multicast 对象再切片</summary><div class="body">
+      <p><code>multicast.cc</code> 开头的注释说，它把整段 multicast 地址映射一次，再按需切成不可变的小片分给各个用途（信用计数、数据缓冲……），代替“每个用途一个 multicast 对象”。注释把 multicast 对象称作稀缺的槽位（“the scarce MC slot”）。切片的偏移和大小都按 <code>cuMulticastGetGranularity</code> 给出的推荐粒度对齐，保证每个切片边界都是合法的绑定偏移。</p>
+    </div></details>
+  </div></details>
+
+  <h2>机制：三条 multimem 指令</h2>
+  <p>记 GPU h 的输入为 <span class="tex">\color{#000001}{x_h}</span>，输出为 <span class="tex">\color{#000003}{y_h}</span>（原地 AllReduce 时是同一块缓冲区），GPU g 的寄存器为 <span class="tex">\color{#000002}{r_g}</span>。把数据切成 n 片，第 j 片的 multicast 地址同时指向每个 GPU 的第 j 片。GPU g 对第 j 片发出的三条指令，按 PTX 的定义是：</p>
+  <div class="tex display">\begin{aligned}
+\texttt{ld\_reduce}_{g,j}:&amp;\quad \color{#000002}{r_g} \leftarrow \textstyle\sum_{h=0}^{n-1} \color{#000001}{x_h[j]} &amp;&amp;\text{读 n 份，归约，结果进寄存器}\\
+\texttt{st}_{g,j}:&amp;\quad \forall h:\ \color{#000003}{y_h[j]} \leftarrow \color{#000002}{r_g} &amp;&amp;\text{一个值写进 n 份}\\
+\texttt{red}_{g,j}(v):&amp;\quad \forall h:\ \color{#000003}{y_h[j]} \leftarrow \color{#000003}{y_h[j]} + v &amp;&amp;\text{一个值加到 n 份上}
+\end{aligned}</div>
+  <p>注意 <code>ld_reduce</code> 不改写任何内存，结果只在发起者的寄存器里；<code>st</code> 和 <code>red</code> 都改写全部 n 个副本，区别是覆盖还是累加。</p>
+  <p>AllReduce 只要前两条。让 GPU g 负责第 g 片：</p>
+  <div class="tex display">\underbrace{\texttt{ld\_reduce}_{g,g}}_{\text{ReduceScatter}}\ ;\quad \underbrace{\texttt{st}_{g,g}}_{\text{AllGather}},\qquad g = 0,1,\ldots,n-1</div>
+  <p>第一条把第 g 片的全局和取到 GPU g 手里，这正是 ReduceScatter 的结果；第二条把它写回每个 GPU，这正是 AllGather。NCCL 的“对称内存”kernel（用户缓冲区注册成 multicast 对象，直接对用户数据发 multimem 指令）的名字就写着这两半：<code>AllReduce_RSxLDMC_AGxSTMC</code>（RS 用 multicast load，AG 用 multicast store），主循环（<code>src/device/symmetric/all_reduce.cuh</code>）是：</p>
+<pre class="code">bar.sync(ncclCoopCta(), cuda::memory_order_acquire);
+...
+tmp[u] = applyLoadMultimem&lt;Red, BytePerPack&gt;(red, inputUptr + cursor + ...);  // multimem.ld_reduce
+...
+multimem_st_global(outputUptr + cursor + ..., tmp[u]);                         // multimem.st
+...
+bar.sync(ncclCoopCta(), cuda::memory_order_release);</pre>
+  <p>前后两道 <code>bar.sync</code> 是所有 rank 一起过的 barrier：开头那道保证每个 rank 的输入都已写好，结尾那道保证所有 st 都已完成、缓冲区可以复用。</p>
+  <p>“GPU g 负责第 g 片”是本课的简化。NCCL 把所有 rank 的线程统一编号、按 warp 轮转分配地址（注释 “round robin warps by rank then block”），每个 rank 负责的是交错分布的一组数据包，不是连续的一整段；每个包仍然恰好被一个 rank 做一次 ld_reduce 和一次 st，下面的计数不受影响。</p>
+  <details class="more"><summary>NCCL 里的两条实现路径</summary><div class="body">
+    <p>上面那段是“对称内存”kernel：用户缓冲区注册成 multicast 对象之后，直接对用户数据发 multimem 指令。</p>
+    <p>经典的 <code>NCCL_ALGO_NVLS</code>（<code>src/device/all_reduce.h</code>）在缓冲区未注册时多了两次本地拷贝：scatter warp 把用户数据拷进一块已绑定到 multicast 对象的暂存缓冲（<code>nvls.cc</code> 注释 “Reduce UC -&gt; MC”），reduce warp 从 multicast 地址 ld_reduce、再 multimem.st 到另一块暂存缓冲（“Broadcast MC -&gt; UC”），gather warp 拷回用户缓冲（缓冲区已注册时这两步的元素数为 0，拷贝不发生）。作为 “head” 的 rank 负责 <code>chunkOffset = elemOffset + nvls-&gt;headRank * chunkSize</code> 那一块。暂存缓冲同样切成 <code>NCCL_STEPS</code> 个槽，每槽默认 <code>NCCL_NVLS_CHUNKSIZE</code> = 128 KiB，用每个槽的 step 计数器做流控。</p>
+    <details class="more"><summary>一条指令轮询 n 个计数器</summary><div class="body">
+      <p>流控本身也用到了 ld_reduce。NVLS 连接带 <code>NCCL_NVLS_MIN_POLL</code> 标志时，<code>prims_simple.h</code> 的 <code>loadStepValue</code> 不再读一个计数器，而是</p>
+<pre class="code">multimem.ld_reduce.acquire.sys.global.min.u64 %0, [%1];</pre>
+      <p>一次取回 n 个 GPU 计数器的最小值：最慢的那个对端走到哪，这一方就最多能走到哪。</p>
+    </div></details>
+  </div></details>
+  <details class="more"><summary>内存序：.acquire / .release 用在哪里</summary><div class="body">
+    <p>PTX 给三条指令的语义限定不同：<code>ld_reduce</code> 可选 <code>.relaxed</code> / <code>.acquire</code>，<code>st</code> 和 <code>red</code> 可选 <code>.relaxed</code> / <code>.release</code>；不写时 <code>ld_reduce</code> 和 <code>st</code> 默认 <code>.weak</code>，<code>red</code> 默认 <code>.relaxed</code>，且 <code>red</code> 不写作用域时默认 <code>.sys</code>。</p>
+    <p>NCCL 的数据路径不靠这些限定：数据用 <code>multimem.ld_reduce.relaxed.sys</code> 读（<code>reduce_kernel.h</code>），用不带语义限定的 <code>multimem.st</code> 写（<code>op128.h</code>）。顺序由前后两道 barrier 保证：开头的 acquire barrier 保证所有 rank 的输入都已写好，才有人去 ld_reduce；结尾的 release barrier 保证所有 st 完成之后，才有人复用缓冲区。</p>
+    <p>这道 barrier 本身用的是 <code>multimem.red</code>：每个 rank 的每个 CTA 由一个线程执行 <code>multimem.red.sys.add.u32 [inbox], 1</code>（结尾的 release barrier 用 <code>.release</code>，开头的 acquire barrier 用 <code>.relaxed</code>），于是每个 GPU 上这个 CTA 对应的计数器都加了 n 次 1；然后各自读本地计数器轮询（acquire barrier 用 acquire load），直到它走过 epoch + n（<code>nccl_device/impl/lsa_barrier__funcs.h</code>）。</p>
+    <p>CUDA 编程指南的示例还提醒了一点：同一块内存既通过 multicast 地址、又通过普通（unicast）地址访问时，两种访问之间需要 <code>fence.proxy.alias</code> 建立顺序，因为它们走的是不同的“代理”。</p>
+  </div></details>
+  <details class="more"><summary>浮点归约：精度和顺序</summary><div class="body">
+    <p>PTX 规定 <code>ld_reduce</code> 的中间累加精度默认与操作类型相同，可以用 <code>.acc::f32</code> 把 f16 / bf16 提到 f32，用 <code>.acc::f16</code> 把 fp8 提到 f16。NCCL 在 CUDA 12.2 及以上对 f16 / bf16 求和都加了 <code>.acc::f32</code>（<code>reduce_kernel.h</code> 的 <code>PtxAcc_for_f16</code>），对 fp8 用 <code>.acc::f16</code>。但返回寄存器的仍是原类型：<code>symk.cuh</code> 的注释说 multimem 路径上 fp8 以 fp8 的形式回来，“无法从交换机拿到 fp16 累加值”，想要更高精度得走非 multimem 的算法。</p>
+    <p>顺序是另一回事。PTX 文档只说“对从所有位置读到的值做归约”，没有规定交换机内的加法顺序；浮点加法不满足结合律，所以不应假定 NVLS 的结果与 ring 的结果逐位相同，也不应假定它与某个固定的求和顺序一致（这一点是推断，文档没有正面保证或否认）。整数求和、min / max 不受影响。</p>
+  </div></details>
+
+  <h2>流量模型：每条指令在链路上走多少</h2>
+  <p>每个 GPU 与交换机之间有一对链路：<span class="k-up">↑ 上行</span>（GPU → 交换机）和 <span class="k-dn">↓ 下行</span>（交换机 → GPU）。以下是<b>本课的模型</b>，不是硬件规格：一片 = S/n 字节；每个副本都经过它所在 GPU 的链路，<b>包括发起者自己的副本</b>；请求包和确认包的字节忽略不计。于是每条指令：</p>
+  <div class="tex display">\begin{aligned}
+\texttt{ld\_reduce}_{g,j}:&amp;\quad \color{#000005}{\uparrow_h} \mathrel{+}= 1\ (\forall h), &amp;\quad \color{#000006}{\downarrow_g} \mathrel{+}= 1\\
+\texttt{st}_{g,j},\ \texttt{red}_{g,j}:&amp;\quad \color{#000005}{\uparrow_g} \mathrel{+}= 1, &amp;\quad \color{#000006}{\downarrow_h} \mathrel{+}= 1\ (\forall h)
+\end{aligned}</div>
+  <h2>实验台</h2>
+  <p>默认例子：4 个 GPU，每个 GPU 4 片，每片一个小整数，原地 AllReduce（求和）。先走完 4 条 ld_reduce，再走 4 条 st。走完 8 条时，GPU 0 每个方向一共走了多少片？</p>
+</div>
+
+<section class="stage" id="lab" aria-label="NVLink SHARP 实验台">
+  <div class="stage-head">
+    <div role="group" aria-label="预设" id="presets"></div>
+    <form id="custom"><input id="customInput" aria-label="自定义输入" spellcheck="false"><button class="chip" type="submit">载入</button></form>
+  </div>
+  <p class="err" id="err" hidden></p>
+  <div class="lab">
+    <div class="pane"><h3 id="legend">蓝 = 输入 x，青 = 输出 y，黄 = 寄存器 r；链路列品红 ↑ = GPU→交换机、紫 ↓ = 交换机→GPU，单位是片（S/n 字节），按本课模型计数</h3><div class="scroll" id="scroller"><div class="gw" id="gw"><div class="grid" id="view"></div><svg class="wire" id="wire" aria-hidden="true"></svg></div></div></div>
+    <div class="pane"><h3 id="choicesTitle">下一条指令</h3><p class="who" id="who"></p><div class="choices" id="choices"></div><div class="calc" id="calc"></div></div>
+  </div>
+  <div class="controls">
+    <button class="btn" id="bReset" title="重置">⟲</button>
+    <button class="btn" id="bBack" title="上一步 (←)">← 上一步</button>
+    <button class="btn primary" id="bNext" title="下一步 (→)">下一步 →</button>
+    <button class="btn" id="bEnd">跳到结尾</button>
+    <label class="toggle"><input type="checkbox" id="predict" checked> 先预测</label>
+    <span class="status" id="status" aria-live="polite"></span>
+    <span class="score" id="score"></span>
+  </div>
+</section>
+
+<div class="col">
+  <p>默认例子里的几个关键数：</p>
+  <ul class="plain">
+    <li>第 1 条 <code>ld_reduce</code>（GPU 0，第 0 片）不改写任何内存，只把 <span class="tex">\color{#000001}{2+3+5+4} = \color{#000002}{14}</span> 放进 <span class="k-r">r<sub>0</sub></span>。4 个 GPU 的上行各 +1（交换机从每个 GPU 读了第 0 片），只有 GPU 0 的下行 +1。</li>
+    <li>第 2–4 条 ld_reduce 都不是 GPU 0 发的，可每条都要读 GPU 0 的一片：走完时 GPU 0 是 <span class="k-up">↑4</span> <span class="k-dn">↓1</span>。上行被别人的 ld_reduce 占用，下行只被自己的占用。</li>
+    <li>第 5 条 <code>st</code>（GPU 0，第 0 片）把 4 个 GPU 的第 0 片都改成 14，GPU 0 变成 <span class="k-up">↑5</span> <span class="k-dn">↓2</span>。走完第 8 条，每个 GPU 都是 <span class="k-up">↑5</span> <span class="k-dn">↓5</span>，四片依次是 14、20、15、21，正是逐列求和。</li>
+  </ul>
+  <p>一般地，AllReduce 里 n 条 ld_reduce 各从 GPU g 读 1 片，GPU g 自己的 st 再发 1 片；下行对称：</p>
+  <div class="tex display">\color{#000005}{\uparrow_g} = \underbrace{n}_{\text{ld\_reduce}} + \underbrace{1}_{\text{st}},\qquad \color{#000006}{\downarrow_g} = \underbrace{1}_{\text{ld\_reduce}} + \underbrace{n}_{\text{st}},\qquad \color{#000005}{\uparrow_g} = \color{#000006}{\downarrow_g} = \frac{n+1}{n}\,S</div>
+  <details class="more"><summary>另一种记账：发起者自己的副本不过链路</summary><div class="body">
+    <p>如果假设发起者自己的副本在 GPU 内部就地处理、不经过自己的链路，那么 ld_reduce 只从其余 n − 1 个 GPU 读，st 只往其余 n − 1 个 GPU 写，但结果仍要回到发起者、发起者的值仍要送到交换机：</p>
+    <div class="tex display">\color{#000005}{\uparrow_g} = (n-1) + 1 = n,\qquad \color{#000006}{\downarrow_g} = 1 + (n-1) = n,\qquad \color{#000005}{\uparrow_g} = \color{#000006}{\downarrow_g} = S</div>
+    <p>两种记账在 n 大时都趋于 S，只在 n 很小时有差别。手头的文档和源码都没有说明交换机实际怎样取回发起者自己的那份，实验台采用第一种。NCCL 的调优模型（<code>tuning/nvls.cc</code>）对 NVLS AllReduce 把节点内带宽乘 2（<code>intraBw *= 2.0f</code>）。按两种记账，n 大时 NVLS 每方向都约搬 S，ring 约搬 2S，也是 2 倍的关系；不过源码没有注释说这个系数是怎么来的，两者是否出自同一推理只是推断。</p>
+  </div></details>
+
+  <p>与 ring 比：<span class="tex">\frac{n+1}{n}S = \frac54 S</span> 对 <span class="tex">\color{#000004}{\frac{2(n-1)}{n}S = \frac64 S}</span>，在片的单位下是 5 对 6。</p>
+
+  <h2>实验一：n = 8，与 ring 比链路字节</h2>
+  <p>同样的程序放到 8 个 GPU 上：8 条 ld_reduce，8 条 st。走完时每个 GPU 每方向多少片？ring 是 <span class="k-ring">2(n − 1) = 14</span> 片。</p>
+  <div class="loadrow"><button class="chip" data-load="1">在实验台载入实验一</button></div>
+  <p>n = 8 走完时每个 GPU <span class="k-up">↑9</span> <span class="k-dn">↓9</span> 片，ring 是 <span class="k-ring">14</span> 片。两者之比只与 n 有关：</p>
+  <div class="tex display">\frac{(n+1)/n\cdot S}{\color{#000004}{2(n-1)/n\cdot S}} = \frac{n+1}{2(n-1)} \;\xrightarrow{\;n\to\infty\;}\; \frac12</div>
+  <div class="tblwrap"><table class="nums">
+    <tr><th>n</th><th>ring（×S）</th><th>NVLS 模型（×S）</th><th>比值</th></tr>
+    <tr><td>2</td><td>1</td><td>1.5</td><td>1.5</td></tr>
+    <tr><td>3</td><td>1.33</td><td>1.33</td><td>1</td></tr>
+    <tr><td>4</td><td>1.5</td><td>1.25</td><td>0.83</td></tr>
+    <tr><td>8</td><td>1.75</td><td>1.125</td><td>0.64</td></tr>
+    <tr><td>64</td><td>1.97</td><td>1.02</td><td>0.52</td></tr>
+  </table></div>
+  <p>n 越大，NVLS 越接近只搬一倍数据，ring 越接近两倍。n = 2、3 时按本模型 NVLS 不占优，但这一端的结论依赖“自己的副本过不过链路”的记账方式（换一种记账，n = 2 时两者相等），不应当作硬件事实。省下来的是部分和的往返：ring 的 ReduceScatter 里一个部分和要过 n − 1 次链路，NVLS 里每个加数只上行一次，加法发生在交换机里。</p>
+
+  <h2>实验二：multimem.red，把归约推给交换机</h2>
+  <p>ld_reduce 是“拉”：发起者去取 n 份，加好拿回来。<code>multimem.red</code> 反过来是“推”：每个 GPU 把自己的每一片加到所有副本上。AllReduce 也可以只用它写：输出 <span class="tex">\color{#000003}{y}</span> 先清零，然后每个 GPU g 对每一片 j 执行 <span class="tex">\texttt{red}_{g,j}(\color{#000001}{x_g[j]})</span>，共 n² 条。每条 red 上行几片、扇出到哪里？走完 16 条时 GPU 0 的上行、下行各多少片？</p>
+  <div class="loadrow"><button class="chip" data-load="2">在实验台载入实验二</button></div>
+  <p>结果一样是 14、20、15、21，但链路账完全不同。每条 red 上行 1 片、扇出到 n 个 GPU，每个 GPU 自己发 n 条、收到全部 n² 条的扇出：</p>
+  <div class="tex display">\color{#000005}{\uparrow_g} = n \cdot \frac{S}{n} = S,\qquad \color{#000006}{\downarrow_g} = n^2\cdot\frac{S}{n} = n\,S</div>
+  <p>n = 4 时走完 16 条，GPU 0 是 <span class="k-up">↑4</span> <span class="k-dn">↓16</span>。下行是 ld_reduce + st 方案的 n²/(n+1) 倍。NCCL 库本体（<code>src/</code>）里，PTX <code>multimem.red</code> 只出现在 barrier 的到达计数（<code>lsa_barrier__funcs.h</code>），那里每次只加一个 4 字节整数；对称 AllReduce kernel 搬数据用的是 ld_reduce + st。</p>
+  <p>red 还要求输出与输入分开并且先清零，因为它累加到每个副本上。若 y 就是 x（原地），按实验二的指令顺序，GPU 0 第 0 片最后是 44，而不是 14：每个副本从自己的 x 值起加，后发的 red 读到的 x 也已经被前面的 red 改过。</p>
+
+  <h2>实验三：只做一半，ReduceScatter</h2>
+  <p>ReduceScatter 只要 AllReduce 的前一半：ld_reduce 之后用普通的本地 store 把结果写进自己的输出，不再广播。NCCL 的对称 ReduceScatter kernel 正是这样：<code>reduceMultimem(..., input.multimemPtr(multimem) + rank * nAllElts, output.localPtr(), ...)</code>（<code>reduce_scatter.cuh</code>）。</p>
+  <p>走完 8 条（4 条 ld_reduce、4 条本地 store），每个 GPU 的输出哪些片是和？链路各多少片？</p>
+  <div class="loadrow"><button class="chip" data-load="3">在实验台载入实验三</button></div>
+  <p>走完 8 条，GPU g 的输出只有第 g 片是和（14、20、15、21 落在对角线上），每个 GPU <span class="k-up">↑4</span> <span class="k-dn">↓1</span>：</p>
+  <div class="tex display">\text{ReduceScatter: } \color{#000005}{\uparrow_g} = S,\ \color{#000006}{\downarrow_g} = \frac{S}{n};\qquad \text{AllGather: } \color{#000005}{\uparrow_g} = \frac{S}{n},\ \color{#000006}{\downarrow_g} = S</div>
+  <p>两半各压一个方向：ReduceScatter 的上行满载、下行几乎空闲，AllGather（只有 multimem.st）正好相反。AllReduce 把两半叠起来，两个方向都是 <span class="tex">\frac{n+1}{n}S</span>。ring 的两半则在两个方向上各占 <span class="tex">\frac{n-1}{n}S</span>。</p>
+
+  <h2>跨节点：NVLS 与网络归约的组合</h2>
+  <p>multicast 对象只覆盖一个 NVLink（NVSwitch）域。域与域之间仍然要走网络（在 HGX 这类 8 GPU 机器上一个域就是一个节点），NCCL 有两种组合：</p>
+  <ul class="plain">
+    <li><b>NVLS + CollNet</b>：节点内先用 NVLS 归约，归约结果交给网络，网络侧由 CollNet 插件（IB SHARP）跨节点归约，结果回来后节点内再用 multimem.st 广播（<code>all_reduce.h</code> 的 “Reduce, send to network” 与 “Recv from network, broadcast” 两组 warp）。没开 CollNet 时，多节点的 <code>NVLS</code> 算法直接禁用。</li>
+    <li><b>NVLSTree</b>（2.18 起）：节点内 NVLS，节点间走 NCCL 的 tree 算法（各节点排成二叉树，实际是两棵二叉树分担流量；部分和沿树上行归约、结果沿树下行广播）；只支持 AllReduce。</li>
+  </ul>
+  <p>两者都只支持 NCCL 三种传输协议（Simple、LL、LL128，见“Simple、LL 与 LL128：数据到了没有”）里的 Simple（<code>tuning/nvls.cc</code> 对非 Simple 协议直接禁用 NVLS 与 NVLSTree）。</p>
+
+  <h2>小结</h2>
+  <p class="takeaway">multicast 地址 = 一个地址对应 n 个 GPU 上的 n 个位置。ld_reduce 读 n 份求和进寄存器，st 把一个值写进 n 份，red 把一个值加到 n 份上。AllReduce = 每个 GPU 对自己那片 ld_reduce 再 st。</p>
+  <p>按本课的流量模型，NVLS AllReduce 每方向 <span class="tex">\frac{n+1}{n}S</span>，ring 是 <span class="tex">\color{#000004}{\frac{2(n-1)}{n}S}</span>，n 大时前者约为后者的一半。用 red 推送也能得到同样的结果，但下行是 nS。ReduceScatter 与 AllGather 各对应一条指令，各自压满一个方向。</p>
+
+  <h2>接下来</h2>
+  <p>multicast 地址的前提是“同一个偏移在每个 GPU 上指同一个东西”，这正是对称内存的思想。“NVSHMEM 对称堆：一个指针，所有 PE”把它推广到任意 PE（NVSHMEM 对参与进程/GPU 的称呼）之间的单边 put / get（直接写/读对端内存），不依赖交换机做归约。</p>
+  <p>本课把每条指令当成瞬间完成，靠前后 barrier 保证可见性。单边写何时对对端可见、fence 和 signal 怎样排序，是“put 何时可见：fence、quiet 与 signal”的主题。</p>
+
+  <!-- generated by courses/build_nav.py from the course manifest; do not hand-edit -->
+  <nav class="dag" aria-label="课程图"><!--DAGNAV--><div class="row"><span class="lbl">前置</span><span class="none">无，可以直接开始</span></div><div class="row"><span class="lbl">后续</span><span class="none">暂无</span></div><div class="row"><span class="lbl">课程图</span><a href="https://claude.ai/artifact/B9k9pchXJe79NvPswMgE77">分布式通信课程</a></div><!--/DAGNAV--></nav>
+</div>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
+<script id="logic">
+// ---- pure logic: no DOM. Extract this block and run it with node. ----
+// Model of n GPUs on one NVSwitch with a multicast object over one buffer per GPU.
+//   x_h[j]: input slice j on GPU h (blue);  y_h[j]: output slice j (teal; the same array as x when in place); links: up = magenta, down = violet;
+//   r_g: one register per GPU (yellow).  One instruction moves state k -> k+1:
+//   L g j  multimem.ld_reduce : r_g <- sum_h x_h[j]
+//   S g j  multimem.st        : for all h, y_h[j] <- r_g
+//   R g j  multimem.red.add   : for all h, y_h[j] <- y_h[j] + x_g[j]   (x_g[j] read locally first)
+//   W g j  ordinary local st  : y_g[j] <- r_g
+// Link traffic MODEL, in units of one slice (S/n bytes): every replica crosses its own GPU<->switch link,
+// including the issuing GPU's own replica; request/ack packets are ignored.
+//   L: up[h] += 1 for all h, down[g] += 1      S, R: up[g] += 1, down[h] += 1 for all h      W: nothing
+const PRESETS = [
+  {name:'默认：n = 4，AllReduce', src:'n=4; x=2 7 1 8 / 3 1 4 6 / 5 9 2 6 / 4 3 8 1; AR'},
+  {name:'实验一：n = 8', src:'n=8; x=3 1 4 1 5 9 2 6 / 5 3 5 8 9 7 9 3 / 2 3 8 4 6 2 6 4 / 3 3 8 3 2 7 9 5 / 0 2 8 8 4 1 9 7 / 1 6 9 3 9 9 3 7 / 5 1 0 5 8 2 0 9 / 7 4 9 4 4 5 9 2; AR'},
+  {name:'实验二：multimem.red', src:'n=4 out; x=2 7 1 8 / 3 1 4 6 / 5 9 2 6 / 4 3 8 1; RED'},
+  {name:'实验三：ReduceScatter', src:'n=4 out; x=2 7 1 8 / 3 1 4 6 / 5 9 2 6 / 4 3 8 1; RS'},
+];
+const KINDS = {L:'multimem.ld_reduce', S:'multimem.st', R:'multimem.red.add', W:'本地 st'};
+
+function defaultX(n){ return Array.from({length:n}, (_, g) => Array.from({length:n}, (_, j) => (g * 7 + j * 3 + 2) % 9 + 1)); }
+function macro(name, n){
+  const ops = [];
+  if(name === 'AR'){ for(let g = 0; g < n; g++) ops.push({k:'L', g, j:g}); for(let g = 0; g < n; g++) ops.push({k:'S', g, j:g}); }
+  if(name === 'RS'){ for(let g = 0; g < n; g++) ops.push({k:'L', g, j:g}); for(let g = 0; g < n; g++) ops.push({k:'W', g, j:g}); }
+  if(name === 'RED'){ for(let g = 0; g < n; g++) for(let j = 0; j < n; j++) ops.push({k:'R', g, j}); }
+  return ops;
+}
+function parseInput(src){
+  const parts = String(src).split(';').map(s => s.trim());
+  if(parts.length < 2) throw new Error('格式是 “n=4; x=… / …; 指令”，至少要有 n 和指令两段，用分号隔开');
+  const head = parts[0].split(/[\s,]+/).filter(Boolean);
+  let n = null, out = false;
+  for(const h of head){
+    const m = /^n=(\d+)$/i.exec(h);
+    if(m){ n = +m[1]; continue; }
+    if(/^out$/i.test(h)){ out = true; continue; }
+    throw new Error('第一段只认 “n=数字” 和 “out”（输出与输入分开、输出先清零），不认识 “' + h + '”');
+  }
+  if(n === null) throw new Error('第一段要写 GPU 数，例如 n=4');
+  if(n < 2 || n > 8) throw new Error('n 要在 2 到 8 之间（你写的是 ' + n + '）');
+  let x = null, progSrc;
+  if(parts.length >= 3){
+    const xs = parts[1];
+    if(!/^x=/i.test(xs)) throw new Error('第二段写输入，以 “x=” 开头，GPU 之间用 / 分开，例如 x=2 7 / 3 1');
+    const rows = xs.slice(2).split('/').map(r => r.trim().split(/[\s,]+/).filter(Boolean));
+    if(rows.length !== n) throw new Error('x 要有 n = ' + n + ' 行（每个 GPU 一行，用 / 分开），你写了 ' + rows.length + ' 行');
+    x = rows.map((r, g) => {
+      if(r.length !== n) throw new Error('GPU ' + g + ' 那一行要有 ' + n + ' 个数（每片一个），你写了 ' + r.length + ' 个');
+      return r.map(v => { if(!/^-?\d{1,2}$/.test(v)) throw new Error('输入值只收 −99 到 99 的整数，“' + v + '” 不行'); return +v; });
+    });
+    progSrc = parts.slice(2).join(' ');
+  } else progSrc = parts[1];
+  if(!x) x = defaultX(n);
+  const toks = progSrc.split(/[\s,]+/).filter(Boolean);
+  if(!toks.length) throw new Error('最后一段至少要有一条指令，例如 AR，或 L00 L11 S00 S11');
+  const ops = [];
+  for(const t of toks){
+    const up = t.toUpperCase();
+    if(up === 'AR' || up === 'RS' || up === 'RED'){ ops.push(...macro(up, n)); continue; }
+    const m = /^([LSRW])(\d)(\d)$/.exec(up);
+    if(!m) throw new Error('不认识的指令 “' + t + '”：写成 字母 + GPU 号 + 片号，例如 L21 = GPU 2 对第 1 片做 ld_reduce；字母是 L（ld_reduce）、S（multimem.st）、R（multimem.red）、W（本地 st）；也可以写 AR、RS、RED');
+    const g = +m[2], j = +m[3];
+    if(g >= n || j >= n) throw new Error('“' + t + '”：GPU 号和片号都要小于 n = ' + n);
+    ops.push({k:m[1], g, j});
+  }
+  if(ops.length > 80) throw new Error('指令太多：上限 80 条，你写了 ' + ops.length + ' 条');
+  // S / W store the register, which must hold the slice they name
+  const reg = Array(n).fill(null);
+  ops.forEach((o, i) => {
+    if(o.k === 'L') reg[o.g] = o.j;
+    if((o.k === 'S' || o.k === 'W') && reg[o.g] !== o.j)
+      throw new Error('第 ' + (i + 1) + ' 条 ' + o.k + o.g + o.j + '：GPU ' + o.g + ' 的寄存器里' + (reg[o.g] === null ? '还是空的' : '是第 ' + reg[o.g] + ' 片的结果') + '，先用 L' + o.g + o.j + ' 把第 ' + o.j + ' 片归约进寄存器');
+  });
+  return {n, out, x, ops};
+}
+
+function initState(inp){
+  const {n, out, x} = inp;
+  return {X:x.map(r => r.slice()), Y:out ? Array.from({length:n}, () => Array(n).fill(0)) : null, reg:Array(n).fill(null),
+          up:Array(n).fill(0), down:Array(n).fill(0), wrote:Array.from({length:n}, () => Array(n).fill(false))};
+}
+const cloneState = s => ({X:s.X.map(r => r.slice()), Y:s.Y ? s.Y.map(r => r.slice()) : null, reg:s.reg.map(r => r ? {...r} : null),
+                          up:s.up.slice(), down:s.down.slice(), wrote:s.wrote.map(r => r.slice())});
+const yOf = s => s.Y || s.X;
+
+// apply one instruction in place on s; returns what it did (cells read/written, value, link deltas)
+function applyOp(s, o, n){
+  const all = Array.from({length:n}, (_, h) => h), Y = yOf(s);
+  const out = {k:o.k, g:o.g, j:o.j, writes:[], reads:[], dUp:Array(n).fill(0), dDown:Array(n).fill(0)};
+  if(o.k === 'L'){
+    let v = 0; out.terms = [];
+    for(const h of all){ v += s.X[h][o.j]; out.terms.push(s.X[h][o.j]); out.reads.push(['x', h, o.j]); out.dUp[h]++; }
+    out.dDown[o.g]++; out.own = s.X[o.g][o.j]; out.value = v; out.op = '=';
+    s.reg[o.g] = {v, j:o.j}; out.writes.push(['r', o.g]);
+  } else if(o.k === 'S'){
+    const v = s.reg[o.g].v; out.dUp[o.g]++; out.value = v; out.op = '=';
+    for(const h of all){ Y[h][o.j] = v; s.wrote[h][o.j] = true; out.writes.push(['y', h, o.j]); out.dDown[h]++; }
+  } else if(o.k === 'R'){
+    const v = s.X[o.g][o.j]; out.reads.push(['x', o.g, o.j]); out.dUp[o.g]++; out.value = v; out.op = '+=';
+    for(const h of all){ Y[h][o.j] += v; s.wrote[h][o.j] = true; out.writes.push(['y', h, o.j]); out.dDown[h]++; }
+  } else if(o.k === 'W'){
+    const v = s.reg[o.g].v; out.value = v; out.op = '=';
+    Y[o.g][o.j] = v; s.wrote[o.g][o.j] = true; out.writes.push(['y', o.g, o.j]);
+  }
+  for(const h of all){ s.up[h] += out.dUp[h]; s.down[h] += out.dDown[h]; }
+  out.scope = out.writes.length > 1 ? 'all' : 'one';
+  return out;
+}
+
+// trace(inp): states[k] = state before instruction k; states[k].out = what instruction k did (k -> k+1)
+function trace(inp){
+  const {n, ops} = inp;
+  let s = initState(inp);
+  const states = [];
+  ops.forEach(o => {
+    const snap = cloneState(s); snap.op = o;
+    s = cloneState(s); snap.out = applyOp(s, o, n); states.push(snap);
+  });
+  const fin = cloneState(s); fin.done = true; fin.op = null; fin.out = null; states.push(fin);
+  return {states, n, out:inp.out, x:inp.x};
+}
+
+// second-stage options: 2 scopes x 2 (op, value). The distractor value comes from a misconception and is chosen so
+// that the four options lead to four different states (e.g. "= v" and "+= v" coincide on a zeroed output).
+function outcomeOf(T, k, scope, op, v){   // the predicted effect = which cells are written, and their new values
+  const st = T.states[k], o = st.op, Y = yOf(st), n = T.n;
+  const who = scope === 'all' ? Array.from({length:n}, (_, h) => h) : [o.g];
+  return JSON.stringify(who.map(h => o.k === 'L' ? ['r', h, v] : ['y', h, o.j, op === '=' ? v : Y[h][o.j] + v]));
+}
+function options(T, k){
+  const o = T.states[k].out, st = T.states[k], n = T.n, xg = st.X[o.g][o.j], col = st.X.reduce((a, r) => a + r[o.j], 0);
+  const tgt = o.k === 'L' ? '寄存器' : '第 ' + o.j + ' 片';
+  const scopes = [{id:'one', label:'只有 GPU ' + o.g + ' 的' + tgt}, {id:'all', label:'所有 ' + n + ' 个 GPU 的' + tgt}];
+  const right = {op:o.op, v:o.value};
+  const cands = o.k === 'L' ? [{op:'=', v:o.own}, {op:'=', v:o.value - o.own}, {op:'=', v:st.X[o.g].reduce((a, b) => a + b, 0)}, {op:'=', v:o.value + 1}]
+              : o.k === 'R' ? [{op:'=', v:o.value}, {op:'+=', v:col}, {op:'+=', v:2 * o.value}, {op:'+=', v:o.value + 1}]
+              :               [{op:'+=', v:o.value}, {op:'=', v:xg}, {op:'=', v:0}, {op:'=', v:o.value + 1}];
+  const build = d => { const res = [];
+    const pair = [right, d].sort((p, q) => p.v - q.v || (p.op === '=' ? -1 : 1));   // order by value, never by correctness
+    for(const sc of scopes) for(const va of pair)
+      res.push({id:sc.id + va.op + va.v, label:sc.label + ' ' + va.op + ' ' + va.v, ok:sc.id === o.scope && va === right, out:outcomeOf(T, k, sc.id, va.op, va.v)});
+    return res; };
+  let res = null;
+  for(const d of cands){ const r = build(d); if(new Set(r.map(x => x.out)).size === 4){ res = r; break; } }
+  if(!res) res = build(cands[0]);
+  return res.map(({id, label, ok}) => ({id, label, ok}));
+}
+// third stage: which links this instruction loads, under this lesson's model. The same five fixed patterns for every
+// instruction, in a fixed order (never chosen or sorted by correctness, so the option set cannot give away the local store). "The issuer's own replica skips its link" is deliberately not a distractor: the
+// alternative accounting in the prose says the sources do not rule it out.
+const LINK_PATS = {none:['none', 'none'], iss:['iss', 'iss'], allU:['all', 'iss'], allD:['iss', 'all'], both:['all', 'all']};
+const linkVec = (w, g, n) => Array.from({length:n}, (_, h) => w === 'all' || (w === 'iss' && h === g) ? 1 : 0);
+function linkOptions(T, k){
+  const o = T.states[k].out, n = T.n, g = o.g, truth = JSON.stringify([o.dUp, o.dDown]);
+  const lbl = {none:'所有链路都不变', iss:'只有 GPU ' + g + ' ↑+1 ↓+1', allU:'每个 GPU ↑+1，只有 GPU ' + g + ' ↓+1',
+               allD:'只有 GPU ' + g + ' ↑+1，每个 GPU ↓+1', both:'每个 GPU ↑+1 ↓+1'};
+  const ids = ['none', 'iss', 'allU', 'allD', 'both'];
+  return ids.map(id => { const dUp = linkVec(LINK_PATS[id][0], g, n), dDown = linkVec(LINK_PATS[id][1], g, n);
+    return {id, label:lbl[id], dUp, dDown, ok:JSON.stringify([dUp, dDown]) === truth}; });
+}
+// first stage: a click is right if the instruction writes that cell (register for L)
+function hitCell(out, cell){ return out.writes.some(w => w.length === cell.length && w.every((v, i) => v === cell[i])); }
+// in place, x and y are the same cells: normalise 'x' clicks to 'y'
+function normCell(T, cell){ return (!T.out && cell[0] === 'x') ? ['y', cell[1], cell[2]] : cell; }
+
+// a run of >= 3 instructions of one kind: predict the first one, then one aggregate question about the rest
+function runAt(T, k){
+  const ops = T.states.map(s => s.op);
+  if(!ops[k] || k === 0 || ops[k - 1].k !== ops[k].k) return null;
+  if(k >= 2 && ops[k - 2].k === ops[k].k) return null;       // only right after the first instruction of the run
+  let e = k; while(e + 1 < ops.length && ops[e + 1] && ops[e + 1].k === ops[k].k) e++;
+  return e - k + 2 >= 3 ? {a:k, b:e} : null;
+}
+const AGG_GPU = 0;
+function aggOptions(T, r){
+  const s0 = T.states[r.a], s1 = T.states[r.b + 1], m = r.b - r.a + 1, g = AGG_GPU, n = T.n;
+  const du = s1.up[g] - s0.up[g], dd = s1.down[g] - s0.down[g];
+  const cands = [[du, dd], [dd, du], [m, m], [m, 0], [0, m], [1, m], [m, 1], [m * n, m]];
+  const seen = new Set(), res = [];
+  for(const [a, b] of cands){ const key = a + ',' + b; if(seen.has(key)) continue; seen.add(key);
+    res.push({du:a, dd:b, up:s0.up[g] + a, down:s0.down[g] + b, ok:a === du && b === dd}); if(res.length === 4) break; }
+  res.sort((p, q) => p.du - q.du || p.dd - q.dd);
+  return res;
+}
+
+// closed forms used in the prose and by the oracle
+const ringPerDir = n => 2 * (n - 1);     // slices (S/n each) per GPU per direction, ring AllReduce
+const nvlsPerDir = n => n + 1;           // this lesson's model, ld_reduce + st AllReduce
+
+// ---- self-test against an independent oracle: the definition of the collective + closed-form link counts ----
+function mulberry32(a){ return function(){ a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+const colSum = (x, j) => x.reduce((a, r) => a + r[j], 0);
+const finalOf = T => T.states[T.states.length - 1];
+let linkChecks = 0;
+function oracleCheck(inp, kind, label){
+  const T = trace(inp), F = finalOf(T), n = inp.n, x = inp.x, Y = yOf(F);
+  const owner = {}; inp.ops.forEach(o => { if(o.k === 'S' || o.k === 'W') owner[o.j] = o.g; });
+  for(let h = 0; h < n; h++) for(let j = 0; j < n; j++){
+    const want = (kind === 'AR' || kind === 'RED') ? colSum(x, j) : (owner[j] === h ? colSum(x, j) : (inp.out ? 0 : x[h][j]));
+    if(Y[h][j] !== want) throw new Error(label + ': GPU ' + h + ' 片 ' + j + ' = ' + Y[h][j] + '，定义给出 ' + want);
+    if(inp.out && F.X[h][j] !== x[h][j]) throw new Error(label + ': 输入被改写');
+  }
+  const exp = kind === 'AR' ? [n + 1, n + 1] : kind === 'RED' ? [n, n * n] : [n, 1];
+  for(let h = 0; h < n; h++)
+    if(F.up[h] !== exp[0] || F.down[h] !== exp[1]) throw new Error(label + ': GPU ' + h + ' 链路 ↑' + F.up[h] + ' ↓' + F.down[h] + '，公式给出 ↑' + exp[0] + ' ↓' + exp[1]);
+  if(kind === 'AR' && (exp[0] !== nvlsPerDir(n))) throw new Error('closed form');
+  for(let k = 0; k < inp.ops.length; k++){
+    const op = options(T, k);
+    if(op.filter(o => o.ok).length !== 1 || new Set(op.map(o => o.label)).size !== op.length) throw new Error(label + ' 第 ' + (k + 1) + ' 条: 选项不唯一');
+    { const o = T.states[k].out, outs = op.map(x => { const m = /^(只有|所有)\S* .*? (\+?=) (-?\d+)$/.exec(x.label); return outcomeOf(T, k, m[1] === '所有' ? 'all' : 'one', m[2], +m[3]); });
+      if(new Set(outs).size !== 4) throw new Error(label + ' 第 ' + (k + 1) + ' 条: 两个选项结果相同');
+      const nx = T.states[k + 1], truth = JSON.stringify(T.states[k].out.writes.map(w => w[0] === 'r' ? ['r', w[1], nx.reg[w[1]].v] : ['y', w[1], w[2], yOf(nx)[w[1]][w[2]]]));
+      if(outs.filter(z => z === truth).length !== 1 || outs[op.findIndex(x => x.ok)] !== truth) throw new Error(label + ' 第 ' + (k + 1) + ' 条: 正确选项与下一状态不符'); }
+    if(!hitCell(T.states[k].out, T.states[k].out.writes[0])) throw new Error('hitCell');
+    { const lo = linkOptions(T, k), nx = T.states[k + 1], st = T.states[k];
+      const real = JSON.stringify([nx.up.map((v, h) => v - st.up[h]), nx.down.map((v, h) => v - st.down[h])]);
+      if(lo.length !== 5 || lo.filter(z => z.ok).length !== 1 || new Set(lo.map(z => JSON.stringify([z.dUp, z.dDown]))).size !== 5
+         || new Set(lo.map(z => z.label)).size !== 5 || JSON.stringify([lo.find(z => z.ok).dUp, lo.find(z => z.ok).dDown]) !== real)
+        throw new Error(label + ' 第 ' + (k + 1) + ' 条: 链路选项坏了'); linkChecks++; }
+    const r = runAt(T, k);
+    if(r){ const ao = aggOptions(T, r); if(ao.filter(o => o.ok).length !== 1 || ao.length < 3) throw new Error(label + ': 汇总题选项坏了'); }
+  }
+  return T;
+}
+function randX(rnd, n){ return Array.from({length:n}, () => Array.from({length:n}, () => 1 + Math.floor(rnd() * 9))); }
+function shuffle(rnd, a){ for(let i = a.length - 1; i > 0; i--){ const j = Math.floor(rnd() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; }
+function randProgram(rnd, n, kind){
+  if(kind === 'RED'){ const ops = []; for(let g = 0; g < n; g++) for(let j = 0; j < n; j++) ops.push({k:'R', g, j}); return shuffle(rnd, ops); }
+  const perm = shuffle(rnd, Array.from({length:n}, (_, i) => i));      // GPU g owns slice perm[g]
+  const pendL = shuffle(rnd, perm.map((j, g) => ({k:'L', g, j}))), ops = [], ready = [];
+  while(pendL.length || ready.length){                                  // random interleaving, each store after its load
+    if(pendL.length && (!ready.length || rnd() < 0.5)){ const o = pendL.pop(); ops.push(o); ready.push({k:kind === 'AR' ? 'S' : 'W', g:o.g, j:o.j}); }
+    else ops.push(ready.splice(Math.floor(rnd() * ready.length), 1)[0]);
+  }
+  return ops;
+}
+const fmt = ops => ops.map(o => o.k + o.g + o.j).join(' ');
+const xsrc = x => x.map(r => r.join(' ')).join(' / ');
+
+function selfTest(){
+  const lines = [], kinds = ['AR', 'AR', 'RED', 'RS'];
+  PRESETS.forEach((p, i) => { const inp = parseInput(p.src), F = finalOf(oracleCheck(inp, kinds[i], p.name));
+    lines.push(p.name + ': ' + inp.ops.length + ' 条指令, 结果 ' + JSON.stringify(yOf(F)[0]) + ', GPU0 链路 ↑' + F.up[0] + ' ↓' + F.down[0]); });
+  const rnd = mulberry32(20261111);
+  let runs = 0, badRed = 0, badOrder = 0;
+  for(let t = 0; t < 2000; t++){
+    const n = 2 + Math.floor(rnd() * 7), kind = ['AR', 'RED', 'RS'][t % 3], out = kind === 'RED' ? true : rnd() < 0.5;
+    const x = randX(rnd, n), ops = randProgram(rnd, n, kind);
+    const src = 'n=' + n + (out ? ' out' : '') + '; x=' + xsrc(x) + '; ' + fmt(ops);
+    oracleCheck(parseInput(src), kind, 'random#' + t); runs++;
+    if(kind === 'RED'){   // negative: multimem.red in place (y is x) must disagree with the definition somewhere
+      const F = finalOf(trace(parseInput(src.replace(' out', ''))));
+      let diff = 0; for(let h = 0; h < n; h++) for(let j = 0; j < n; j++) if(F.X[h][j] !== colSum(x, j)) diff++;
+      if(!diff) throw new Error('in-place red agreed with AllReduce: oracle would be vacuous'); badRed++;
+    }
+    if(kind === 'AR' && !out){   // negative: slice 0 stored before GPU 1 reduces it in place -> n * sum, not sum
+      const T = trace(parseInput('n=' + n + '; x=' + xsrc(x) + '; L00 S00 L10')), got = T.states[3].reg[1].v;
+      if(got !== n * colSum(x, 0) || got === colSum(x, 0)) throw new Error('store-before-reduce case not detected'); badOrder++;
+    }
+  }
+  const bad = ['L00', 'n=1; AR', 'n=9; AR', 'n=4; Q00', 'n=4; L40', 'n=4; S00', 'n=4; L01 S00', 'n=2; x=1 2; AR', 'n=2; x=1 2 / 3; AR', 'n=2 foo; AR', 'n=2; x=1 a / 2 3; AR'];
+  for(const b of bad){ let threw = false; try{ parseInput(b); }catch(e){ threw = true; } if(!threw) throw new Error('parser accepted ' + b); }
+  // numbers quoted in the prose
+  const D = trace(parseInput(PRESETS[0].src));
+  const q = [D.states[1].reg[0].v === 14, D.states[4].up[0] === 4 && D.states[4].down[0] === 1, D.states[5].up[0] === 5 && D.states[5].down[0] === 2,
+             JSON.stringify(yOf(finalOf(D))[0]) === '[14,20,15,21]',
+             finalOf(trace(parseInput(PRESETS[2].src.replace(' out', '')))).X[0][0] === 44,
+             trace(parseInput('n=4; x=2 7 1 8 / 3 1 4 6 / 5 9 2 6 / 4 3 8 1; L00 S00 L10')).states[3].reg[1].v === 56];
+  if(q.some(v => !v)) throw new Error('prose numbers changed: ' + q.join(','));
+  lines.push('ring vs NVLS 模型（每 GPU 每方向，单位 S/n）: ' + [2, 3, 4, 8, 64].map(n => 'n=' + n + ' ' + ringPerDir(n) + '/' + nvlsPerDir(n)).join('; '));
+  lines.push('SELFTEST PASS: ' + PRESETS.length + ' presets + ' + runs + ' random programs agree with the AllReduce / ReduceScatter definition and the closed-form link counts; ' + badRed + ' in-place red and ' + badOrder + ' store-before-reduce cases correctly disagree; ' + linkChecks + ' link-delta option sets checked against the trace');
+  return lines;
+}
+if(typeof window === 'undefined' && typeof module !== 'undefined'){
+  for(const l of selfTest()) console.log(l);
+}
+</script>
+<script>
+const $=s=>document.querySelector(s);
+const TEXCOL={'#000001':'var(--blue)','#000002':'var(--yellow)','#000003':'var(--teal)','#000004':'var(--red)','#000005':'var(--magenta)','#000006':'var(--violet)'};
+function renderTex(){
+  document.querySelectorAll('.tex').forEach(el=>{
+    const tex=el.dataset.src||el.textContent; el.dataset.src=tex;
+    if(window.katex){ try{ katex.render(tex,el,{output:'mathml',colorIsTextColor:true,displayMode:el.classList.contains('display'),throwOnError:false});
+      el.querySelectorAll('[mathcolor]').forEach(n=>{const c=TEXCOL[n.getAttribute('mathcolor').toLowerCase()]; if(c){n.removeAttribute('mathcolor'); n.style.color=c;}}); return; }catch(e){} }
+    el.textContent=tex;
+  });
+}
+$('#openAll').addEventListener('click',()=>document.querySelectorAll('details.more').forEach(d=>d.open=true));
+$('#closeAll').addEventListener('click',()=>document.querySelectorAll('details.more').forEach(d=>d.open=false));
+
+// k = current state; half = first stage (cell) answered right, waiting for the option; lq = write answered, waiting for the link stage;
+// solo = runs the learner wants step by step
+let T,k=0,score={ok:0,n:0},flash=null,half=null,lq=null,solo=new Set();
+// scored: questions already counted or already revealed ('q:w' write stage of instruction q, 'q:l' link stage, 'run'+a aggregate);
+// a question in it can still be answered after a back step but never changes the score again
+let scored=new Set(), runs=[];
+function tally(key,ok){ if(scored.has(key)) return; scored.add(key); score.n++; if(ok) score.ok++; }
+// moving forward from k to k1 shows the effect of instructions k..k1-1 and the totals of every run that ends before k1
+function reveal(k1){ for(let q=k;q<k1;q++){ scored.add(q+':w'); scored.add(q+':l'); } runs.forEach(r=>{ if(r.b<k1) scored.add('run'+r.a); }); }
+const presetBox=$('#presets'), choiceBox=$('#choices');
+PRESETS.forEach((p,j)=>{const b=document.createElement('button');b.className='chip';b.type='button';b.textContent=p.name;b.dataset.p=j;b.addEventListener('click',()=>load(p.src));presetBox.append(b)});
+document.querySelectorAll('[data-load]').forEach(b=>b.addEventListener('click',()=>{load(PRESETS[+b.dataset.load].src);$('#lab').scrollIntoView({behavior:'smooth',block:'start'})}));
+$('#custom').addEventListener('submit',e=>{e.preventDefault();load($('#customInput').value)});
+
+function load(src){
+  let inp; try{ inp=parseInput(src); }catch(err){ const e=$('#err'); e.textContent=err.message; e.hidden=false; return; }
+  $('#err').hidden=true; $('#customInput').value=src; T=trace(inp); k=0; score={ok:0,n:0}; flash=null; half=null; lq=null; solo=new Set(); scored=new Set();
+  runs=T.states.map((_,q)=>runAt(T,q)).filter(Boolean);
+  presetBox.querySelectorAll('.chip').forEach(b=>b.setAttribute('aria-pressed',String(PRESETS[+b.dataset.p].src===src)));
+  $('#legend').textContent=(T.out?'蓝 = 输入 x，青 = 输出 y（先清零）':'蓝 = 原地缓冲区（输入 x，被写过后变青 = 输出 y）')+'，黄 = 寄存器 r；链路列品红 ↑ = GPU→交换机、紫 ↓ = 交换机→GPU，单位是片（S/n 字节），按本课模型计数';
+  render();
+}
+const last=()=>T.states.length-1;
+const predicting=()=>$('#predict').checked&&k<last();
+const aggNow=()=>{ if(!predicting()||half||lq||solo.has(k)) return null; return runAt(T,k); };
+const esc=t=>String(t).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+const opName=o=>KINDS[o.k];
+function opText(o){ return `GPU ${o.g}：<b>${opName(o)}</b>，第 ${o.j} 片`; }
+
+function describe(kk){
+  const s=T.states[kk], o=s.out; if(!o) return '';
+  const all=`所有 ${T.n} 个 GPU`;
+  if(o.k==='L') return `交换机读 ${T.n} 份第 ${o.j} 片：${o.terms.join(' + ')} = ${o.value}，写进 r${o.g}；内存不变。链路：每个 GPU ↑+1，GPU ${o.g} ↓+1`;
+  if(o.k==='S') return `r${o.g} = ${o.value} 写进${all} 的第 ${o.j} 片。链路：GPU ${o.g} ↑+1，每个 GPU ↓+1`;
+  if(o.k==='R') return `GPU ${o.g} 本地读出 x[${o.j}] = ${o.value}，加到${all} 的第 ${o.j} 片上。链路：GPU ${o.g} ↑+1，每个 GPU ↓+1`;
+  if(o.k==='W') return `r${o.g} = ${o.value} 用普通 store 写进 GPU ${o.g} 自己的第 ${o.j} 片。链路不变`;
+  return '';
+}
+
+function render(){
+  const s=T.states[k], pred=predicting(), agg=aggNow(), n=T.n;
+  $('#lab').classList.toggle('predicting',pred);
+  // what to reveal: the instruction(s) just executed (k-1, or a whole aggregated run)
+  const base=flash&&flash.run?flash.run.a:k-1;
+  const shown=k>0?T.states[k-1].out:null;
+  const reads=new Set(), writes=new Set();
+  if(shown&&!pred||shown&&flash){ for(let q=Math.max(0,base);q<k;q++){ const o=T.states[q].out; o.reads.forEach(c=>reads.add(normCell(T,c).join())); o.writes.forEach(c=>writes.add(c.join())); } }
+  const issuer=pred?(agg?null:s.op.g):(shown?shown.g:null);
+  // grid
+  const view=$('#view'); view.innerHTML='';
+  const cols=['56px','52px','44px'].concat(Array(n).fill('34px'), T.out?['10px'].concat(Array(n).fill('34px')):[], ['44px']);
+  view.style.gridTemplateColumns=cols.join(' ');
+  const add=(html,cls,style)=>{ const d=document.createElement('div'); if(cls) d.className=cls; if(style) d.style.cssText=style; d.innerHTML=html; view.append(d); return d; };
+  add('',''); add('链路','hd'); add('','hd');
+  for(let j=0;j<n;j++) add(T.out?`x<sub>${j}</sub>`:`片 ${j}`,'hd x');
+  if(T.out){ add('',''); for(let j=0;j<n;j++) add(`y<sub>${j}</sub>`,'hd y'); }
+  add('r','hd r');
+  const sw=add('NVSwitch','sw',`grid-row:2 / span ${n}`); sw.id='sw';
+  const showDelta=k>0&&(!pred||flash);
+  const live=pred&&!half&&!lq&&!agg;
+  for(let h=0;h<n;h++){
+    const du=showDelta?s.up[h]-T.states[Math.max(0,base)].up[h]:0, dd=showDelta?s.down[h]-T.states[Math.max(0,base)].down[h]:0;
+    const lk=add(`<span class="u">↑${s.up[h]}${du?` <span class="dl">+${du}</span>`:''}</span><span class="d">↓${s.down[h]}${dd?` <span class="dl">+${dd}</span>`:''}</span>`,'lk',`grid-column:2;grid-row:${h+2}`);
+    lk.dataset.lk=h; lk.dataset.du=du; lk.dataset.dd=dd;
+    add(`GPU ${h}`,'gl'+(issuer===h?' iss':''),`grid-column:3;grid-row:${h+2}`);
+    const cell=(t,j,val,cls,col)=>{
+      const b=document.createElement('button'); b.type='button'; b.className='cell '+cls; b.style.gridColumn=col; b.style.gridRow=h+2;
+      const id=t==='r'?['r',h]:[t,h,j], key=normCell(T,id).join();
+      b.textContent=val; b.setAttribute('aria-label',`GPU ${h} ${t==='r'?'寄存器':(t==='x'?(T.out?'输入':'缓冲区'):'输出')+' 第 '+j+' 片'}`);
+      if(reads.has(key)) b.classList.add('rd');
+      if(writes.has(t==='r'?'r,'+h:key)) b.classList.add('wr');
+      if(flash&&flash.cell&&flash.cell.join()===normCell(T,id).join()) b.classList.add(flash.cellOk?'good':'bad');
+      if(half&&half.cell.join()===normCell(T,id).join()) b.classList.add('good');
+      if(lq&&lq.cell.join()===normCell(T,id).join()) b.classList.add(lq.cellOk?'good':'bad');
+      if(live){ b.classList.add('live'); b.tabIndex=0; } else b.tabIndex=-1;
+      b.addEventListener('click',()=>clickCell(normCell(T,id)));
+      view.append(b);
+    };
+    for(let j=0;j<n;j++){ const w=!T.out&&s.wrote[h][j]; cell('x',j,s.X[h][j],(T.out?'x':(w?'y done':'x')),4+j); }
+    if(T.out){ add('','gap',`grid-column:${4+n};grid-row:${h+2}`); for(let j=0;j<n;j++) cell('y',j,s.Y[h][j],'y'+(s.wrote[h][j]?' done':''),5+n+j); }
+    const r=s.reg[h]; cell('r',null,r?r.v:'—','r'+(r?'':' empty'),cols.length);
+  }
+  // choices
+  choiceBox.innerHTML=''; choiceBox.classList.toggle('agg',!!agg);
+  const mk=(label,fn,cls)=>{ const b=document.createElement('button'); b.type='button'; b.className='choice'+(cls?' '+cls:''); b.textContent=label; b.addEventListener('click',fn); choiceBox.append(b); return b; };
+  const marked=()=>{
+    (flash.opts||[]).forEach(o=>{ const b=mk(o.label,()=>{},'wide'); b.disabled=true; if(o.ok) b.classList.add('good'); else if(flash.pick&&flash.pick.id===o.id) b.classList.add('bad'); });
+    (flash.linkOpts||[]).forEach(o=>{ const b=mk(o.label,()=>{},'wide'); b.disabled=true; if(o.ok) b.classList.add('good'); else if(flash.linkPick&&flash.linkPick.id===o.id) b.classList.add('bad'); });
+  };
+  if(agg){
+    if(flash&&(flash.opts||flash.linkOpts)){
+      const h=document.createElement('p'); h.className='who wide'; h.style.margin='0'; h.textContent=`第 ${k} 条的答案：`; choiceBox.append(h); marked();
+      const h2=document.createElement('p'); h2.className='who wide'; h2.style.margin='6px 0 0'; h2.textContent=`第 ${agg.a+1}–${agg.b+1} 条走完时：`; choiceBox.append(h2);
+    }
+    aggOptions(T,agg).forEach(o=>mk(`GPU 0：↑${o.up} ↓${o.down}`,()=>guessRun(agg,o)));
+    mk('逐个预测',()=>{solo.add(k);render();},'wide');
+  } else if(half){
+    options(T,k).forEach(o=>mk(o.label,()=>guessOpt(o)));
+  } else if(lq){
+    linkOptions(T,k).forEach(o=>mk(o.label,()=>guessLink(o)));
+  } else if(flash&&(flash.opts||flash.linkOpts)){
+    marked();
+  } else if(flash&&flash.aggOpts){
+    flash.aggOpts.forEach(o=>{ const b=mk(`GPU 0：↑${o.up} ↓${o.down}`,()=>{}); if(o.ok) b.classList.add('good'); else if(flash.pick===o) b.classList.add('bad'); });
+  }
+  const st=T.states[k];
+  $('#choicesTitle').textContent=agg?(agg.b===last()-1?'整个程序走完时，GPU 0 每个方向一共多少片？':'这一串走完时，GPU 0 的链路累计多少片？'):half?'改写成什么？':lq?'哪些链路计数增加？':pred?'这条指令改写哪里？':'刚才那条指令';
+  $('#who').innerHTML=agg?`第 ${agg.a+1}–${agg.b+1} 条：连续 ${agg.b-agg.a+1} 条 <b>${opName(st.op)}</b>。`
+    :half?`第 ${k+1} 条，${opText(st.op)}。你选的格子会变。还有谁一起变？变成多少？`
+    :lq?`第 ${k+1} 条，${opText(st.op)}。改写${lq.ok1?'预测对了':'预测不对，答案随链路一起揭晓'}。按本课模型，每条链路各 +几片？`
+    :pred?`第 ${k+1} 条，${opText(st.op)}。选一个会被改写的格子（内存或寄存器）。`
+    :(k>0?`第 ${k} 条，${opText(T.states[k-1].op)}。`:'尚未开始。');
+  // calc pane: rules, then the step just taken, then running totals vs ring
+  const calc=$('#calc');
+  let html=`<div class="row"><span class="lbl">ld_reduce</span><span><span class="k-r">r<sub>g</sub></span> ← Σ<sub>h</sub> <span class="k-x">x<sub>h</sub>[j]</span></span></div>`+
+    `<div class="row"><span class="lbl">st</span><span>∀h: <span class="k-y">y<sub>h</sub>[j]</span> ← <span class="k-r">r<sub>g</sub></span></span></div>`+
+    `<div class="row"><span class="lbl">red</span><span>∀h: <span class="k-y">y<sub>h</sub>[j]</span> += <span class="k-x">x<sub>g</sub>[j]</span></span></div>`;
+  if(k>0&&(!pred||flash)) html+=`<div class="row"><span class="lbl">第 ${k} 条</span><span class="now">${esc(describe(k-1))}</span></div>`;
+  if(k>=last()) html+=`<div class="row"><span class="lbl">结束</span><span>GPU 0 ↑${s.up[0]} ↓${s.down[0]} 片；ring AllReduce 每方向 <span class="k-ring">2(n−1) = ${ringPerDir(n)}</span> 片，ld_reduce + st 模型 n + 1 = ${nvlsPerDir(n)} 片</span></div>`;
+  calc.innerHTML=html;
+  $('#bBack').disabled=k===0; $('#bNext').disabled=k>=last(); $('#bEnd').disabled=k>=last();
+  $('#bNext').textContent=pred?'跳过，直接看答案 →':'下一步 →';
+  const stEl=$('#status'), where=`已执行 ${k}/${last()} 条`;
+  const mark=(ok,t)=>ok?`<span class="good">✓ ${t}</span>`:`<span class="bad">✗ ${t}</span>`;
+  if(flash&&flash.linkPick) stEl.innerHTML=mark(flash.ok1,'改写')+' '+mark(flash.linkPick.ok,'链路')+' · '+esc(flash.msg);
+  else if(flash) stEl.innerHTML=(flash.ok?'<span class="good">✓ 对了</span> · ':'<span class="bad">✗ 不对</span> · ')+esc(flash.msg);
+  else if(k>=last()) stEl.textContent='程序结束 · '+where;
+  else stEl.textContent=where;
+  $('#score').textContent=score.n?`预测 ${score.ok}/${score.n}`:'';
+  requestAnimationFrame(drawWire);
+}
+function drawWire(){
+  const svg=$('#wire'); svg.innerHTML='';
+  const gw=$('#gw').getBoundingClientRect(), sw=$('#sw'); if(!sw) return;
+  const sr=sw.getBoundingClientRect(), x1=sr.right-gw.left;
+  const parts=[];
+  document.querySelectorAll('.lk').forEach(el=>{
+    const du=+el.dataset.du, dd=+el.dataset.dd; if(!du&&!dd) return;
+    const r=el.getBoundingClientRect(), x2=r.left-gw.left-2, y=r.top+r.height/2-gw.top;
+    if(du){ const yy=y-5; parts.push(`<g class="u"><line x1="${x2}" y1="${yy}" x2="${x1+6}" y2="${yy}"/><path d="M${x1},${yy} l7,-4 v8 z"/></g>`); }
+    if(dd){ const yy=y+5; parts.push(`<g class="d"><line x1="${x1}" y1="${yy}" x2="${x2-6}" y2="${yy}"/><path d="M${x2},${yy} l-7,-4 v8 z"/></g>`); }
+  });
+  svg.innerHTML=parts.join('');
+}
+function clickCell(cell){
+  if(!predicting()||half||lq||aggNow()) return;
+  const o=T.states[k].out;
+  if(hitCell(o,cell)){ half={cell}; render(); return; }
+  tally(k+':w',false); lq={cell,cellOk:false,ok1:false,opts:null,pick:null,pre:'这个格子不变。'}; render();
+}
+function guessOpt(opt){
+  if(!predicting()||!half) return;
+  const ok=opt.ok, opts=options(T,k); tally(k+':w',ok);
+  lq={cell:half.cell,cellOk:true,ok1:ok,opts,pick:opt,pre:''}; half=null; render();
+}
+function guessLink(lo){
+  if(!predicting()||!lq) return;
+  tally(k+':l',lo.ok);
+  flash={ok:lq.ok1&&lo.ok,ok1:lq.ok1,cell:lq.cell,cellOk:lq.cellOk,opts:lq.opts,pick:lq.pick,linkOpts:linkOptions(T,k),linkPick:lo,msg:'第 '+(k+1)+' 条：'+lq.pre+describe(k)};
+  lq=null; reveal(k+1); k++; render();
+}
+function guessRun(r,opt){
+  if(!predicting()) return;
+  const opts=aggOptions(T,r), ok=opt.ok; tally('run'+r.a,ok);
+  const right=opts.find(o=>o.ok);
+  flash={ok,run:r,aggOpts:opts,pick:opts.find(o=>o.du===opt.du&&o.dd===opt.dd),msg:`第 ${r.a+1}–${r.b+1} 条走完，GPU 0 链路 ↑${right.up} ↓${right.down}（这一串 ↑+${right.du} ↓+${right.dd}）。最后一条：`+describe(r.b)};
+  reveal(r.b+1); k=r.b+1; render();
+}
+function step(d){ flash=null; half=null; lq=null; const k1=Math.max(0,Math.min(last(),k+d)); if(k1>k) reveal(k1); k=k1; render(); }
+$('#bNext').addEventListener('click',()=>step(1));
+$('#bBack').addEventListener('click',()=>step(-1));
+$('#bReset').addEventListener('click',()=>{k=0;flash=null;half=null;lq=null;solo=new Set();score={ok:0,n:0};scored=new Set();render()});
+$('#bEnd').addEventListener('click',()=>{flash=null;half=null;lq=null;reveal(last());k=last();render()});
+$('#predict').addEventListener('change',()=>{flash=null;half=null;lq=null;render()});
+document.addEventListener('keydown',e=>{ if(e.target.closest('input,textarea'))return; if(e.key==='ArrowRight')step(1); if(e.key==='ArrowLeft')step(-1); });
+window.addEventListener('resize',()=>requestAnimationFrame(drawWire));
+document.querySelectorAll('details').forEach(d=>d.addEventListener('toggle',()=>requestAnimationFrame(drawWire)));
+renderTex();
+load(PRESETS[0].src);
+</script>

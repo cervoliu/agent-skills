@@ -1,0 +1,1041 @@
+<meta charset="utf-8">
+<title>CXL 缓存一致性</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Noto+Sans+SC:wght@400;500;700&family=Noto+Serif+SC:wght@600;900&display=swap">
+<style>
+/* Layout: one reading column (≤720px) interleaved with wide "stage" widgets (≤1080px); sticky top bar */
+/* Semantic colors (keep consistent between formulas, widget and prose): blue = CPU, yellow = device / snoop-filter record f,
+   teal = data value, red = snoop; green = right answer, brown = wrong answer (red stays reserved for snoop) */
+:root{
+  --bg:#f3f5f6; --panel:#ffffff; --stage:#e9eef1; --ink:#1a1e23; --muted:#5a6570; --line:#d3dae0;
+  --blue:#1b7aa0; --yellow:#a07400; --teal:#0d7c66; --red:#c0392b; --green:#3b8226; --brown:#985a1c;
+  --f-body:"Noto Sans SC", -apple-system, "PingFang SC", system-ui, sans-serif;
+  --f-head:"Noto Serif SC", "Songti SC", serif;
+  --f-mono:"JetBrains Mono", ui-monospace, Menlo, monospace;
+}
+@media (prefers-color-scheme: dark){ :root:not([data-theme="light"]){
+  --bg:#101317; --panel:#171b21; --stage:#0b0e11; --ink:#e7e5e0; --muted:#97a1ab; --line:#29303a;
+  --blue:#58c4dd; --yellow:#f0d25a; --teal:#5cd0b3; --red:#fc6255; --green:#83c167; --brown:#d1955b; color-scheme:dark } }
+:root[data-theme="dark"]{
+  --bg:#101317; --panel:#171b21; --stage:#0b0e11; --ink:#e7e5e0; --muted:#97a1ab; --line:#29303a;
+  --blue:#58c4dd; --yellow:#f0d25a; --teal:#5cd0b3; --red:#fc6255; --green:#83c167; --brown:#d1955b; color-scheme:dark }
+
+body{background:var(--bg);color:var(--ink);font-family:var(--f-body);font-size:16px;line-height:1.75;
+  padding-left:max(16px, env(safe-area-inset-left, 0px));padding-right:max(16px, env(safe-area-inset-right, 0px))}
+body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top, 0px);z-index:10;background:var(--bg)}
+.top{position:sticky;top:env(safe-area-inset-top, 0px);z-index:5;background:var(--bg);border-bottom:1px solid var(--line);
+  display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;justify-content:space-between;padding-block:10px;max-width:1080px;margin:0 auto}
+.crumb{font-size:13px;color:var(--muted);letter-spacing:.04em}
+.crumb b{color:var(--ink);font-weight:500}
+main{max-width:1080px;margin:0 auto;padding-block:8px 80px}
+.col{max-width:720px;margin:0 auto}
+.kicker{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--blue);margin:40px 0 4px}
+h1{font-family:var(--f-head);font-weight:900;font-size:clamp(30px,5vw,44px);line-height:1.2;margin:0 0 12px;text-wrap:balance}
+h2{font-family:var(--f-head);font-weight:600;font-size:22px;margin:48px 0 8px;text-wrap:balance}
+h3{font-size:12px;font-weight:500;letter-spacing:.1em;color:var(--muted);margin:0 0 8px}
+p{margin:10px 0}
+.lede{font-size:18px;color:var(--muted)}
+code,.mono{font-family:var(--f-mono);font-size:.9em}
+.tex.display{display:block;overflow-x:auto;padding:6px 0;margin:6px 0;font-size:1.12em}
+math{font-family:"STIX Two Math","Cambria Math","Latin Modern Math",math}
+.k-blue{color:var(--blue)} .k-yellow{color:var(--yellow)} .k-teal{color:var(--teal)} .k-red{color:var(--red)}
+.takeaway{border-top:2px solid var(--ink);border-bottom:1px solid var(--line);padding:10px 0;margin:24px 0;font-weight:500}
+pre.code{font-family:var(--f-mono);font-size:13px;line-height:1.6;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 12px;overflow-x:auto}
+ul.plain{padding-left:1.2em;margin:8px 0} ul.plain li{margin:4px 0}
+.loadrow{margin:12px 0 4px}
+
+/* content tree: expandable nodes sit right under the paragraph they deepen; nesting draws the tree */
+details.more{margin:10px 0;border-left:1px solid var(--line);padding-left:14px}
+details.more>summary{cursor:pointer;list-style:none;color:var(--blue);font-weight:500;font-size:15px;padding:2px 0;display:flex;gap:8px;align-items:baseline}
+details.more>summary::-webkit-details-marker{display:none}
+details.more>summary::before{content:"+";font-family:var(--f-mono);color:var(--muted);width:1ch;flex:none}
+details.more[open]>summary::before{content:"−"}
+details.more>summary:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+details.more>.body{padding:2px 0 6px}
+details.more>.body>p:first-child{margin-top:4px}
+details.more details.more>summary{font-size:14.5px}
+.treebtns{display:flex;gap:6px}
+
+/* stage widget (stepper) */
+.stage{background:var(--stage);border:1px solid var(--line);border-radius:14px;padding:18px;margin:24px 0;position:relative}
+.stage-head{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:14px}
+.chip{font:inherit;font-size:13px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:4px 10px;cursor:pointer}
+.chip[aria-pressed="true"]{border-color:var(--blue);color:var(--blue)}
+.chip:focus-visible,.btn:focus-visible,.choice:focus-visible,input:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+#custom{display:flex;gap:6px;flex:1 1 260px;min-width:0}
+#custom input{flex:1;min-width:0;font-family:var(--f-mono);font-size:13px;padding:4px 8px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--ink)}
+.err{color:var(--red);font-size:13px;margin:0 0 10px}
+.pane{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px;min-width:0}
+.lab{display:grid;grid-template-columns:minmax(0,1fr) 260px;gap:14px;align-items:start}
+@media (max-width:760px){.lab{grid-template-columns:minmax(0,1fr)}}
+.choices{display:grid;gap:6px}
+.choice{font:inherit;text-align:left;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:6px 10px;cursor:default}
+.predicting .choice{cursor:pointer}
+.predicting .choice:hover{border-color:var(--yellow)}
+.choice.fired{border-color:var(--ink);box-shadow:0 0 0 1px var(--ink)}
+.choice.good{border-color:var(--green);box-shadow:0 0 0 2px var(--green)}
+.choice.bad{border-color:var(--brown);box-shadow:0 0 0 2px var(--brown)}
+.controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:16px}
+.btn{font:inherit;font-size:14px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:5px 12px;cursor:pointer}
+.btn.primary{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.btn:disabled{opacity:.4;cursor:default}
+.toggle{display:flex;gap:6px;align-items:center;font-size:14px;margin-left:4px}
+.status{flex:1 1 220px;font-size:14px;color:var(--muted);min-width:0}
+.status .good{color:var(--green)} .status .bad{color:var(--brown)}
+.score{font-family:var(--f-mono);font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
+.prereq{font-size:13px;color:var(--muted);margin:-2px 0 0}
+.prereq:empty{display:none}
+.prereq a,.dag a{color:var(--blue)}
+.dag{margin-top:56px;border-top:1px solid var(--line);padding-top:14px;display:grid;gap:6px;font-size:13px;color:var(--muted)}
+.dag .row{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline}
+.dag .lbl{min-width:3.5em}
+.dag .none{opacity:.7}
+@media (prefers-reduced-motion: reduce){*{animation:none!important;transition:none!important}}
+/* ---- cxl-coherence: cache-state table, message sequence, counters ----
+   lesson colors: blue = CPU side (CPU cache, CPU state), yellow = device side (device cache, device state),
+   teal = data / values (memory, data messages, value read), red = snoop (H2D Req) / invalidation; ink = current focus */
+.k-cpu{color:var(--blue)} .k-dev{color:var(--yellow)} .k-val{color:var(--teal)} .k-snp{color:var(--red)}
+.ops{display:flex;flex-wrap:wrap;gap:4px;margin:0 0 12px}
+.op{font-family:var(--f-mono);font-size:12px;line-height:1.4;padding:2px 6px;border:1px solid var(--line);border-radius:6px;background:var(--panel)}
+.op.c{color:var(--blue)} .op.d{color:var(--yellow)}
+.op.past{opacity:.45}
+.op.auto{border-style:dashed}
+.op.cur{border-color:var(--ink);box-shadow:0 0 0 2px var(--ink);opacity:1}
+.syntax{font-size:12px;color:var(--muted);margin:-4px 0 10px;font-family:var(--f-mono)}
+.predicting .choice:hover{border-color:var(--ink)}
+.nextop{font-family:var(--f-mono);font-size:13px;margin:0 0 10px;padding:6px 8px;border:1px dashed var(--muted);border-radius:8px;overflow-wrap:anywhere}
+.choice{font-size:13.5px;line-height:1.5;font-family:var(--f-mono);overflow-wrap:anywhere;min-width:0}
+.tscroll{overflow-x:auto}
+table.st{border-collapse:separate;border-spacing:4px;font-size:13px;min-width:360px;width:100%}
+table.st th{font-weight:500;color:var(--muted);font-size:12px;text-align:left;padding:0 4px}
+table.st td{border:1px solid var(--line);border-radius:8px;padding:4px 8px;vertical-align:top;background:var(--panel)}
+table.st td.ln{font-family:var(--f-mono);font-weight:600;border:none;background:none;font-size:15px;padding-top:8px}
+table.st tr.changed td:not(.ln){box-shadow:0 0 0 1.5px var(--ink)}
+.cell-s{font-family:var(--f-mono);font-size:20px;font-weight:600;line-height:1.2}
+.cell-v{font-family:var(--f-mono);font-size:12px;color:var(--teal)}
+.cell-n{font-size:11.5px;color:var(--muted);line-height:1.35}
+td.cpu .cell-s{color:var(--blue)} td.dev .cell-s{color:var(--yellow)} td.mem .cell-s{color:var(--teal);font-size:16px}
+td.na{color:var(--muted);font-size:12px}
+.stale{color:var(--muted)!important;text-decoration:line-through}
+td.sf .cell-s{font-size:14px;color:var(--yellow)}
+.inv{font-size:12.5px;color:var(--muted);margin-top:8px;font-family:var(--f-mono)}
+.inv .ok{color:var(--green)} .inv .bad{color:var(--brown)}
+.sub{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:14px;margin-top:14px}
+@media (max-width:760px){.sub{grid-template-columns:minmax(0,1fr)}}
+.seq svg{width:100%;max-width:420px;display:block;height:auto}
+.seq text{font-family:var(--f-mono);fill:var(--ink)}
+.seq .lane{stroke:var(--line);stroke-width:2}
+.seq .lanelab{font-size:12px;fill:var(--muted)}
+.seq .m{stroke-width:2;fill:none}
+.seq .m-req{stroke:var(--ink)} .seq .t-req{fill:var(--ink)}
+.seq .m-snp{stroke:var(--red)} .seq .t-snp{fill:var(--red)}
+.seq .m-rsp{stroke:var(--muted)} .seq .t-rsp{fill:var(--muted)}
+.seq .m-dat{stroke:var(--teal)} .seq .t-dat{fill:var(--teal)}
+.seq .ml{font-size:11.5px}
+.seq .ch{font-size:10px;fill:var(--muted)}
+.seq .empty{font-size:12px;fill:var(--muted)}
+.notes{list-style:none;margin:0;padding:0;font-size:12.5px;line-height:1.55;color:var(--muted)}
+.notes li{padding:2px 0;border-bottom:1px dotted var(--line)}
+.ctrs{font-family:var(--f-mono);font-size:12px;color:var(--muted);margin-top:8px;font-variant-numeric:tabular-nums}
+.ctrs b{font-weight:600} .ctrs b:not([class]){color:var(--ink)}
+.legend{display:flex;flex-wrap:wrap;gap:4px 12px;font-size:12px;color:var(--muted);margin-top:6px}
+.legend i{display:inline-block;width:14px;height:0;border-top:2px solid;margin-right:4px;vertical-align:3px}
+.lg-req{border-color:var(--ink)!important} .lg-snp{border-color:var(--red)!important} .lg-rsp{border-color:var(--muted)!important} .lg-dat{border-color:var(--teal)!important}
+table.cmp{border-collapse:collapse;font-size:14px;margin:8px 0;min-width:460px}
+table.cmp th,table.cmp td{border-bottom:1px solid var(--line);padding:4px 8px;text-align:left;vertical-align:top}
+table.cmp td.n{font-family:var(--f-mono);font-variant-numeric:tabular-nums;text-align:right}
+table.cmp code{font-size:12.5px}
+</style>
+
+<div class="top">
+  <div class="crumb">高性能网络与互联课程 · <b>CXL 缓存一致性</b></div>
+  <div class="treebtns"><button class="chip" id="openAll">全部展开</button><button class="chip" id="closeAll">全部收起</button></div>
+</div>
+
+<main>
+<div class="col">
+  <p class="kicker">CXL.cache</p>
+  <h1>设备也有了缓存，谁来保证它和 CPU 看到同一个值</h1>
+  <p class="lede">CXL 保留 PCIe 的物理层，在上面多加了两种协议，其中 CXL.cache 让设备像 CPU 一样缓存主机内存。缓存一多，同一行数据就可能有好几份副本。CXL 的做法是让主机统一记账：设备要读要写时先向主机申请；主机发现别人持有这一行，就先去 snoop 持有者，也就是要求它降级或失效、并交回改过的数据；最后用一条 GO 消息告诉设备它拿到的是什么状态。</p>
+  <p class="prereq"><!--PREREQ-->前置：<a href="https://claude.ai/artifact/5QAZ7hhMUt9gDj8KQQzsXg">PCIe 事务：TLP、Posted 与 Non-Posted</a><!--/PREREQ--></p>
+
+  <h2>问题：PCIe 设备只能“借”主机内存，不能缓存它</h2>
+  <p>看一个最常见的生产者–消费者交互。CPU 把任务描述符写进内存，设备读描述符、干活、把结果写回内存，CPU 再去读结果：</p>
+<pre class="code">// CPU（生产者）                         // 设备（消费者）
+desc-&gt;src = buf; desc-&gt;len = n;  // 行 X
+                                        d = load(X);          // 读描述符
+                                        ... 计算 ...
+                                        store(Y, result);     // 写结果行 Y
+while (load(Y)-&gt;done == 0) ;     // 行 Y</pre>
+  <p>在“PCIe 事务：TLP、Posted 与 Non-Posted”里，设备的每次 <code>load</code> 都是一个 non-posted 的 MemRd，要等完成包回来；每次 <code>store</code> 是一个 posted 的 MemWr。这些请求都经过主机的根复合体（RC，Root Complex），RC 负责让它们和 CPU 缓存保持一致：CPU 缓存里有更新的数据，RC 会先拿到它。所以 DMA 不会读到旧值。</p>
+  <p>问题在于设备手里不能留副本。描述符里的字段要反复读，或者设备要在一个共享数据结构上做原子的读-改-写，每一次都得重新跨过链路。设备若自己缓存一份，CPU 之后改了这一行，没有人会通知设备，它的副本就悄悄过期了。只能由软件约定“谁在什么时候拥有哪段数据”，用门铃（设备上的一个寄存器，CPU 写它表示有新任务）和中断来交接。</p>
+  <p>CXL 的目标是让硬件来管这件事：设备可以缓存主机内存，CPU 和设备看到的永远是同一个值。</p>
+  <details class="more"><summary>PCIe 为什么只能做到“DMA 一致”</summary><div class="body">
+    <p>PCIe 的读写是 load/store 语义，但没有缓存状态的概念：TLP 里没有“我要一份共享副本”或“请你失效”这样的消息。RC 能保证一次 DMA 看到 CPU 缓存里的最新数据，因为 RC 在主机内部，可以直接参与主机的一致性协议；PCIe 设备不在这个协议里。</p>
+    <p>反方向同样如此：设备自己的内存（比如加速卡上的显存）通过 BAR 映射给主机后，主机对它的访问是不可缓存的，每次都要由设备处理，不能像普通内存那样放进 CPU 缓存。</p>
+  </div></details>
+
+  <h2>出处：从 Intel 的 IAL 到 CXL 联盟</h2>
+  <p>按 CXL 规范作者 Das Sharma、Blankenship 与 Berger 2023 年的综述，Intel 从 2005 年起就在琢磨给 PCIe 加一套简化的一致性；PCIe 5.0 把单线速率提到 32 GT/s（GT/s 是每条线路每秒十亿次传输；PCIe 5.0 用 NRZ 两电平信号，一次传输就是 1 bit，32 GT/s 即每条线路每秒 32×10⁹ bit）之后，这条路才走得通。Intel 先做了私有的 IAL（Intel Accelerator Link），2019 年 3 月把规范捐出，与 Alibaba、Cisco、Dell、Google、Huawei、Meta、Microsoft、HPE 一起成立 CXL 联盟，IAL 1.0 改名为 CXL 1.0。之后是 CXL 1.1（2019 年）、2.0（2020 年 11 月）和 3.0（2022 年 8 月）。同期还有 CCIX、OpenCAPI、Gen-Z 等竞争标准，其中 Gen-Z 和 OpenCAPI 后来把各自的资产捐给了 CXL 联盟。</p>
+  <p>CXL 与“PCIe 事务：TLP、Posted 与 Non-Posted”的关系是分层复用：物理层就是 PCIe 的（CXL 1.x/2.0 用 PCIe 5.0 的 32 GT/s，CXL 3.x 用 PCIe 6.0 的 64 GT/s PAM-4，PAM-4 是四电平信号，每个符号带 2 bit，所以 64 GT/s 只需每秒 32×10⁹ 个符号），设备插在 PCIe 插槽里；在物理层之上同时跑三种协议：</p>
+  <ul class="plain">
+    <li><b>CXL.io</b>：就是 PCIe 的 TLP，负责设备发现、配置、地址翻译和普通 DMA。所有 CXL 设备都必须支持。</li>
+    <li><b>CXL.cache</b>：设备缓存主机内存。本页的主角。</li>
+    <li><b>CXL.mem</b>：主机用 load/store 访问设备上的内存，并且可以缓存它。这种内存叫 HDM（Host-managed Device Memory，主机管理的设备内存）。</li>
+  </ul>
+  <p>按支持哪几种协议，CXL 设备分三类：<b>Type 1</b> 只有 CXL.io + CXL.cache（不带内存的加速器，如智能网卡）；<b>Type 2</b> 三种都有（带本地内存的加速器，如 GPU、FPGA）；<b>Type 3</b> 只有 CXL.io + CXL.mem（内存扩展卡）。</p>
+  <details class="more"><summary>三种协议与 Type 1 / 2 / 3 设备</summary><div class="body">
+    <div class="tscroll"><table class="cmp">
+      <tr><th>类型</th><th>协议</th><th>典型设备</th><th>用途</th></tr>
+      <tr><td>Type 1</td><td>CXL.io + CXL.cache</td><td>智能网卡等没有自带内存的加速器</td><td>缓存主机内存，配合 PCIe 式 DMA</td></tr>
+      <tr><td>Type 2</td><td>CXL.io + CXL.cache + CXL.mem</td><td>GPGPU、FPGA 等带本地内存的加速器</td><td>既缓存主机内存，又把自己的内存交给主机缓存</td></tr>
+      <tr><td>Type 3</td><td>CXL.io + CXL.mem</td><td>内存扩展卡</td><td>扩展内存带宽与容量</td></tr>
+    </table></div>
+    <p>这一划分出自 CXL 1.0/1.1。CXL 3.0 起，设备内存的一致性语义改用 HDM-H（只由主机维护一致性，Type 3 的情形）、HDM-D（由设备参与维护，Type 2 的情形）和 HDM-DB（带 back-invalidate）这些名字描述，不再与设备类型一一绑定。</p>
+  </div></details>
+  <details class="more"><summary>Flex Bus：同一个物理口，协商成 PCIe 或 CXL</summary><div class="body">
+    <p>CXL 设备上电后先按 PCIe Gen1 的 2.5 GT/s 做链路训练，在训练过程中用 PCIe 5.0 引入的 alternate protocol negotiation 交换能力；双方都支持 CXL 时链路以 CXL 模式工作，否则退回普通 PCIe。CXL 规范把这种既能跑 PCIe 又能跑 CXL 的端口称为 Flex Bus 端口。</p>
+    <details class="more"><summary>三种协议怎样共享一条链路</summary><div class="body">
+      <p>CXL 1.x/2.0 的传输单位是 68 字节的 flit：2 字节协议 ID、64 字节载荷、2 字节 CRC。载荷正好一个缓存行，所以 CXL.cache 和 CXL.mem 的消息直接按 16 字节的槽塞进 flit，不经过 PCIe 那套变长 TLP、事务层排序和权限检查，这是它们延迟低的主要原因。CXL.io 的 TLP 与 DLLP 原样放进 flit 载荷，用自己的 CRC。CXL 3.0 跟随 PCIe 6.0 增加了 256 字节的 flit（跑 64 GT/s 时用它），68 字节 flit 仍保留，用于向后兼容。</p>
+    </div></details>
+  </div></details>
+  <details class="more"><summary>为什么是“不对称”的一致性</summary><div class="body">
+    <p>以往的一致性互连大多是对称的：多路 CPU 之间的 QPI/UPI、AMD 的 Infinity Fabric、NVLink，每个节点实现同一套协议、追踪同样的状态。这套协议往往是厂商私有的，而且随每一代 CPU 变化，让第三方设备去实现它很难。</p>
+    <p>CXL 把复杂度全放在主机一侧。设备只实现一个简单的 MESI 缓存，命令集很小；主机负责记录谁持有什么、解决冲突、和自己内部的 CPU 缓存协调。设备从不直接与其他缓存打交道，主机内部用什么协议，设备无须知道。</p>
+  </div></details>
+
+  <h2>定义：MESI、snoop filter 和六个通道</h2>
+  <p>CXL.cache 的一致性单位是 64 字节的缓存行。每个缓存对每一行处于四种 <b>MESI</b> 状态之一：</p>
+  <ul class="plain">
+    <li><b>M</b>（Modified）：只有我有，而且我改过，内存里是旧值；</li>
+    <li><b>E</b>（Exclusive）：只有我有，没改过；写它不必问任何人，写完变 M；</li>
+    <li><b>S</b>（Shared）：别人也可能有，只能读；</li>
+    <li><b>I</b>（Invalid）：没有。</li>
+  </ul>
+  <p>所有规则都为了维护两条不变量。第一条是<b>单写者/多读者</b>（SWMR，Single-Writer/Multiple-Reader）：任何时刻，一行要么只有一个缓存能写，要么所有持有者都只能读。记 CPU 缓存和设备缓存里这一行的状态为 <span class="tex">\color{#000001}{s_{\mathrm{CPU}}}</span>、<span class="tex">\color{#000002}{s_{\mathrm{dev}}}</span>，用本页的两个缓存写出来就是</p>
+  <div class="tex display">\color{#000001}{s_{\mathrm{CPU}}}\in\{\mathrm{M},\mathrm{E}\}\;\Rightarrow\;\color{#000002}{s_{\mathrm{dev}}}=\mathrm{I},\qquad \color{#000002}{s_{\mathrm{dev}}}\in\{\mathrm{M},\mathrm{E}\}\;\Rightarrow\;\color{#000001}{s_{\mathrm{CPU}}}=\mathrm{I}</div>
+  <p>第二条是<b>数据值不变量</b>：每份有效副本都等于最后一次写入的值 <span class="tex">\color{#000003}{v}</span>；没有任何缓存处于 M 时，内存也等于 <span class="tex">\color{#000003}{v}</span>。</p>
+  <p>谁来维护？CXL.cache 的主机里有一个 <b>home agent</b>（主机内存的“户主”），每一行内存的一致性都由它裁决。它用一个 <b>snoop filter</b> 记录设备可能缓存了哪些行、以什么权限持有，据此决定什么时候必须去 snoop 设备。snoop filter 的容量决定了设备最多能缓存多少主机内存。</p>
+  <p>消息走六个通道：每个方向各有请求（Req）、响应（Rsp）、数据（Data）三个。<b>D2H</b>（Device-to-Host）方向，设备发请求，比如读共享副本的 <code>RdShared</code>、要独占副本的 <code>RdOwn</code>、已有数据只缺写权限时用的 <code>RdOwnNoData</code>；<b>H2D</b>（Host-to-Device）方向，主机用请求通道发 <b>snoop</b>（要求持有者降级或失效，若数据改过就交回主机），比如要求降为 S（或 I）的 <code>SnpData</code>、要求失效的 <code>SnpInv</code>，用响应通道发 <b>GO</b>（Global Observation）。GO 带着授予设备的 MESI 状态（如 <code>GO-S</code> 授予 S），表示这个请求已被全系统观察到：设备在收到 GO 的那一刻才算真正拥有这一行。</p>
+  <p>CPU 之间的一致性由主机自己的协议维护（同一插槽内的核走片上互连，多路 CPU 之间走 Intel 的 UPI，Ultra Path Interconnect 等链路），不走 CXL：主机去 snoop 自己的 CPU 发生在主机内部，链路上看不见，所以 H2D 方向的 snoop 只发给设备。</p>
+  <details class="more"><summary>CPU 的缓存不在 CXL 链路上</summary><div class="body">
+    <p>所以设备读一行被 CPU 改过的数据时，链路上只有设备的请求和主机的 GO + 数据；主机内部怎样从 CPU 缓存取回这一行，CXL 不规定。</p>
+    <p>因此 CPU 一侧的状态变化属于主机内部，本页用的是一个模型：例如设备读走 CPU 的 M 行之后，模型让 CPU 降为 S 并把数据写回内存，真实主机也可以让 CPU 直接失效。</p>
+  </div></details>
+
+  <h2>机制：请求、snoop、GO</h2>
+  <p>先从 SWMR 推出什么时候必须 snoop。CPU 要读一行时，只有设备握着可写权限才冲突；CPU 要写时，设备的任何副本都冲突。主机只知道 snoop filter 里的记录 <span class="tex">\color{#000002}{f}</span>（设备没有 / 可能有 S / 独占），而设备拿到独占之后可以不打招呼地从 E 写成 M，所以“独占”对主机来说就意味着“可能是脏的”：</p>
+  <div class="tex display">\color{#000004}{\text{snoop}}(\text{CPU 读}) \iff \color{#000002}{f}=\text{独占},\qquad \color{#000004}{\text{snoop}}(\text{CPU 写}) \iff \color{#000002}{f}\neq\text{无}</div>
+  <p>设备一侧对称：设备在 I 下读、或在 S/I 下写，都必须先发 D2H 请求，由主机去处理 CPU 一侧的冲突；设备在 E/M 下写、在任何有效状态下读，都是本地命中，链路上没有消息。本页的模型把每种访问展开如下：</p>
+  <div class="tscroll"><table class="cmp">
+    <tr><th>访问</th><th>前提</th><th>CXL 消息</th><th>结果</th></tr>
+    <tr><td class="k-dev">设备读</td><td>设备 I</td><td><code>RdShared</code> → <code>GO-S</code> + <span class="k-val">H2D 数据</span></td><td>设备 S；CPU 若持有 M/E，主机内部让它降为 S（M 先写回）</td></tr>
+    <tr><td class="k-dev">设备写</td><td>设备 I</td><td><code>RdOwn</code> → <code>GO</code>（独占）+ <span class="k-val">H2D 数据</span></td><td>设备 M；CPU 失效（M 先写回）</td></tr>
+    <tr><td class="k-dev">设备写</td><td>设备 S</td><td><code>RdOwnNoData</code> → <code>GO</code>（独占）</td><td>设备已有数据，只要权限；CPU 失效</td></tr>
+    <tr><td class="k-cpu">CPU 读</td><td>设备独占</td><td><span class="k-snp"><code>SnpData</code></span> → <code>RspSFwdM</code> + <span class="k-val">D2H 数据</span>（若为 M），否则 <code>RspSHitSE</code></td><td>设备降为 S，脏数据交回主机</td></tr>
+    <tr><td class="k-cpu">CPU 写</td><td>设备有副本</td><td><span class="k-snp"><code>SnpInv</code></span> → <code>RspIFwdM</code> + <span class="k-val">D2H 数据</span>（若为 M），否则 <code>RspIHitSE</code></td><td>设备失效</td></tr>
+  </table></div>
+  <p>响应名字本身就是状态报告：<code>RspIHitSE</code> 读作“最终 I，命中时是 S 或 E”，<code>RspSHitSE</code> 读作“最终 S，命中时是 S 或 E”，<code>RspSFwdM</code> 读作“最终 S，原来是 M，数据随后转发”，<code>RspIFwdM</code> 读作“最终 I，原来是 M，数据随后转发”；设备本来就没有这一行时回 <code>RspIHitI</code>（最终 I，命中时也是 I）。</p>
+  <p>设备要逐出（evict：把一行移出缓存，脏行须写回）自己缓存的行时，同样先发 D2H 请求：脏行发 <code>DirtyEvict</code>，主机回 <code>GO_WritePull</code>，让设备把数据推上来；干净行发 <code>CleanEvict</code>，主机可以同样要数据，也可以让设备直接丢弃。</p>
+  <details class="more"><summary>消息名称从哪里来</summary><div class="body">
+    <p>综述列出 D2H 请求通道共有 15 条命令，分四类：Read（要状态也要数据，如 <code>RdShared</code>、<code>RdOwn</code>）、Read0（只要状态不要数据，如 <code>RdOwnNoData</code>，用于 S→E 升级或整行将被覆盖时）、Read0-Write（不先取得状态就直接写）和 Write（驱逐，如 <code>DirtyEvict</code>，主机用 <code>GO_WritePull</code> 让设备把数据推上来）。<code>SnpInv</code>、<code>RspIHitSE</code>、GO 携带 MESI 状态这几点出自该综述；<code>SnpData</code>、<code>RspSFwdM</code>、<code>RspIFwdM</code> 的含义取自 Tan、Donaldson、Wickerson 对 CXL 3.1 规范的形式化（ASPLOS 2025）。</p>
+    <p>本页对设备的 <code>RdOwn</code> 只写“GO(独占)”，不细分规范中 GO 携带的具体状态。设备在 S 下写时，用 <code>RdOwn</code> 重新取一次数据同样合法，本页取更省的 <code>RdOwnNoData</code>。</p>
+  </div></details>
+  <details class="more"><summary>为什么设备读到的是 S 而不是 E</summary><div class="body">
+    <p>经典 MESI 里，读一行而别人都没有时会拿到 E，之后写它不用再发消息。CXL 的 <code>RdShared</code> 按规范表格只能得到 GO-S（或 GO-I、出错时 GO-Err），即使没有别人持有；想要独占，设备应该直接发 <code>RdOwn</code>。这一点来自研究者对 CXL 3.0 规范表格的引述，也有人提议放宽它。对设备来说，“读完马上要写”的行就该用 <code>RdOwn</code> 去读。</p>
+  </div></details>
+  <details class="more"><summary>GO 与 snoop 的顺序：snoop 必须推着 GO 走</summary><div class="body">
+    <p>六个通道彼此独立、可以乱序，只有一个例外：主机发往同一行的 snoop 不能超过此前已发出的 GO。设想主机先给设备回了 GO(独占)，随后 CPU 要写这一行，主机又发出 <code>SnpInv</code>。若 snoop 先到，设备会以为自己还处于 I，回复“我没有”，然后才收到 GO，把自己升为独占：两边同时以为能写。规定 snoop 推着同一地址的 GO 走，设备就总是先看到 GO 再处理 snoop。</p>
+    <p>反过来，若主机先处理 snoop、后处理请求，它会把同一行的新请求挡住，直到 snoop 完成。设备驱逐脏行时与 snoop 相撞（<code>DirtyEvict</code> 还在路上，snoop 到了），设备要在 snoop 响应里交出当前的 M 数据，随后 <code>GO_WritePull</code> 要求的那份数据会被标成过期，由主机丢弃。</p>
+  </div></details>
+
+  <h2>实验台</h2>
+  <p>默认例子就是开头的生产者–消费者，外加两步：设备随后又写了描述符行 X，CPU 再写 X。问题：六步里哪几步要跨链路，链路上的 snoop 出现在哪几步？</p>
+</div>
+
+<section class="stage" id="lab" aria-label="CXL 缓存一致性实验台">
+  <div class="stage-head">
+    <div role="group" aria-label="预设" id="presets"></div>
+    <form id="custom"><input id="customInput" aria-label="自定义脚本：设备类型: 操作序列" placeholder="1: cwX drX dwY crY" spellcheck="false"><button class="chip" type="submit">载入</button></form>
+  </div>
+  <p class="syntax">脚本 = 类型(1/2/3): 操作… · c = CPU，d = 设备 · r 读，w 写，e 逐出（仅 CPU）· X、Y 在主机内存，Z 在设备内存（类型 2/3）· 相同的连续操作算一步</p>
+  <p class="err" id="err" hidden></p>
+  <div class="ops" id="ops" aria-label="操作序列"></div>
+  <div class="lab">
+    <div class="pane"><h3>缓存状态 · 蓝 = CPU · 黄 = 设备 · 青 = 值 · 框住的是上一步改动的行</h3><div class="tscroll" id="view"></div><div class="inv" id="inv"></div></div>
+    <div class="pane"><h3 id="choicesTitle">下一步</h3><p class="nextop" id="nextop"></p><div class="choices" id="choices"></div></div>
+  </div>
+  <div class="sub">
+    <div class="pane seq"><h3>这一步的 CXL 消息（左 = 主机，右 = 设备）</h3><div id="seq"></div>
+      <div class="legend"><span><i class="lg-req"></i>请求</span><span><i class="lg-snp"></i>snoop</span><span><i class="lg-rsp"></i>响应 / GO</span><span><i class="lg-dat"></i>携带数据</span></div>
+      <div class="ctrs" id="ctrs"></div></div>
+    <div class="pane"><h3>链路之外（主机或设备内部，模型）</h3><ul class="notes" id="notes"></ul></div>
+  </div>
+  <div class="controls">
+    <button class="btn" id="bReset" title="重置">⟲</button>
+    <button class="btn" id="bBack" title="上一步 (←)">← 上一步</button>
+    <button class="btn primary" id="bNext" title="下一步 (→)">下一步 →</button>
+    <button class="btn" id="bEnd">跳到结尾</button>
+    <label class="toggle"><input type="checkbox" id="predict" checked> 先预测</label>
+    <span class="status" id="status" aria-live="polite"></span>
+    <span class="score" id="score"></span>
+  </div>
+</section>
+
+<div class="col">
+  <p>这是一个简化的协议模型：一个主机、一个设备，没有驱逐竞争和并发请求。消息名称按规范写，GO 携带的具体状态以规范为准。</p>
+
+  <h2>默认例子走一遍</h2>
+  <p>第 1 步 CPU 写 X：snoop filter 记录设备没有 X，主机内部把 X 交给 CPU，链路上没有任何 CXL 消息，CPU 进入 M，<span class="k-val">X=1</span>，内存里仍是 0。</p>
+  <p>第 2 步设备读 X。设备只发 <code>RdShared</code>，主机在内部 snoop 自己的 CPU，让它把 M 数据写回并降为 S，再回 <code>GO-S</code> 和数据。设备读到 <span class="k-val">X=1</span>。如果主机不管 CPU 缓存、直接从内存取，设备会读到旧值 <span class="k-val">X=0</span>。</p>
+  <p>第 3 步设备写 Y：<code>RdOwn</code> → GO(独占)+ 数据，设备进入 M。第 4 步 CPU 读 Y。snoop filter 说设备独占 Y，主机必须发 <span class="k-snp"><code>SnpData</code></span>；设备回 <code>RspSFwdM</code> 并把脏数据 <span class="k-val">Y=1</span> 交上来，自己降为 S。这是默认例子里第一次在链路上出现 snoop。</p>
+  <p>第 5 步设备再写 X。它已经有 S 副本，数据是新的，缺的只是写权限，所以发 <code>RdOwnNoData</code>，主机让 CPU 的 S 副本失效后回 GO。设备不能悄悄地从 S 直接写成 M：CPU 手里的 S 副本会停在旧值上，违反 SWMR。第 6 步 CPU 写 X，主机发 <span class="k-snp"><code>SnpInv</code></span>，设备以 <code>RspIFwdM</code> 交回 <span class="k-val">X=2</span> 并失效，CPU 写入 <span class="k-val">X=3</span>。六步里有五步跨链路，两次 snoop 分别出现在 CPU 读 Y（第 4 步）和 CPU 写 X（第 6 步）时。逐步相加（下标是步号）：</p>
+  <div class="tex display">\text{合计 }14\text{ 条 CXL 消息}=\underbrace{0}_{1}+\underbrace{3}_{2}+\underbrace{3}_{3}+\underbrace{3}_{4}+\underbrace{2}_{5}+\underbrace{3}_{6},\qquad \color{#000004}{\text{snoop}=2},\quad \color{#000003}{\text{数据}=4}</div>
+
+  <h2>实验一：两个方向各读一次对方的 M 行</h2>
+  <p><code>1: dwX crX cwY drY</code> 把两个方向对照起来：先让设备独占并改写 X，再让 CPU 读 X；然后让 CPU 独占并改写 Y，再让设备读 Y。两次读碰到的都是对方手里的 M 行。问题：这 4 次访问里，链路上一共出现几条 H2D snoop？</p>
+  <div class="loadrow"><button class="chip" data-load="1">在实验台载入实验一</button></div>
+  <p>第 2 步 CPU 读设备持有 M 的 X：链路上是一次 <span class="k-snp">snoop</span> 加一次数据转发，<code>SnpData</code> → <code>RspSFwdM</code> + D2H 数据。第 4 步设备读 CPU 持有 M 的 Y：链路上是 <code>RdShared</code> → <code>GO-S</code> + H2D 数据，同样 3 条消息，却没有一条 snoop，对 CPU 的 snoop 发生在主机内部。全程 9 条消息里只有 1 条 H2D snoop。</p>
+  <p>这就是不对称的含义：H2D 请求通道只承载 snoop，而它的唯一接收者是设备。主机内存的户主永远是主机，设备的一切请求都先交给主机裁决。</p>
+
+  <h2>实验二：Type 2 设备的 bias</h2>
+  <p>Type 2 设备自己有内存（比如加速卡上的 HBM，High Bandwidth Memory，高带宽内存），这部分内存又通过 CXL.mem 映射给主机、允许 CPU 缓存。于是设备访问自己的内存时也要担心：CPU 缓存里会不会有更新的副本？</p>
+  <p>CXL.mem 的通道按方向分：主机（Master）到设备（Subordinate）的 <b>M2S</b> 方向有 Req（不带数据的请求，如读请求 <code>MemRd</code>）和 RwD（Request with Data，带数据的请求，如写回 <code>MemWrite</code>）；反方向 <b>S2M</b> 有 DRS（Data Response，带数据的响应，如 <code>MemData</code>）和 NDR（No-Data Response，不带数据的响应，如完成消息 <code>Cmp</code>）。按综述对链路带宽的估算，CPU 读 Type 3 设备只回 <code>MemData</code>，读 Type 2 设备还要多一条 NDR 的 <code>Cmp</code>。CPU 写一行时先用 <code>MemRd</code> 把整行读进缓存；脏行被逐出、或设备要收回这一行时交回，才用 <code>MemWrite</code> 加数据写回，设备回 <code>Cmp</code>。</p>
+  <p>CXL 用 <b>bias</b> 来回答。设备为自己的内存维护一张 bias 表：<b>host bias</b> 表示主机可能缓存了这一行，设备访问前必须先找主机；<b>device bias</b> 表示主机肯定没有副本，设备可以直接读写本地内存，链路上没有任何消息。从 host bias 翻到 device bias 的流程叫 bias flip：设备发 <code>RdOwnNoData</code>，主机让自己所有缓存里的这一行失效，然后在 CXL.mem 的 M2S Req 通道上回 <code>MemRdFwd</code> 表示完成。</p>
+  <p><code>2: dwZ drZ dwZ drZ</code> 里设备独自反复访问自己的 Z；<code>2: dwZ crZ dwZ cwZ dwZ</code> 让 CPU 在中间读一次、写一次。问题：两段各在链路上产生多少条 CXL 消息，差别来自哪几步？</p>
+  <div class="loadrow"><button class="chip" data-load="2">在实验台载入：设备独占 Z</button> <button class="chip" data-load="3">载入：与 CPU 交替</button></div>
+  <p>设备独占 Z 时，第 1 步的 flip 花 2 条消息，之后 3 步都是本地访问，全程 2 条。CPU 插进来以后，CPU 每次访问都经 CXL.mem 读 Z（<code>MemRd</code> → <code>MemData</code> + <code>Cmp</code>），并把 Z 拉回 host bias；设备下一次访问又得 flip。第 5 步更贵，CPU 刚写过 Z，主机得先把脏数据用 <code>MemWrite</code> 写回设备内存，flip 才能完成。全程 14 条消息。</p>
+  <div class="tex display">\text{设备独占使用：}\;2\;(\text{一次 flip}),\qquad \text{与 CPU 交替：}\;14</div>
+  <p>bias 不改变一致性，只决定检查放在哪里。所以 bias 适合按阶段使用：设备独自处理一块数据时让它停在 device bias，CPU 频繁访问的数据留在 host bias，否则每次换手都要多付一次翻转。</p>
+  <details class="more"><summary>bias 表里记的是什么</summary><div class="body">
+    <p>按综述的说法，bias 表就是设备一侧的一致性目录，记录主机可能持有的状态：Host-S（主机只可能有共享副本）、Host-A（主机可能有任意状态）、Device（主机没有副本，即 device bias）。CPU 访问 device bias 的行时，本页模型让设备侧把它翻回 host bias 再返回数据；规范里这一侧的具体流程更复杂，这里只保留结论：CPU 一碰，设备就失去免检访问的资格。</p>
+    <p>本页还做了一个简化：设备访问自己的 Z 时不经过它的 CXL.cache 缓存，直接读写本地内存（加速器流式访问显存时大多如此）。</p>
+  </div></details>
+  <details class="more"><summary>CXL 3.x：back-invalidate 与多主机共享</summary><div class="body">
+    <p>在 CXL 1.1/2.0 里，设备没有办法反过来 snoop 主机，所以要用 bias 表把映射给主机的整片内存都跟踪起来。CXL 3.0 在 CXL.mem 中加了一对新通道：S2M 方向的 back-invalidate snoop（BISnp）和 M2S 方向的响应（BIRsp）。设备内存的户主（设备）可以主动让主机缓存失效，于是 Type 2 设备可以只用一个 snoop filter 跟踪主机实际缓存的行，而不必为整片内存维护完整目录，对应的内存类型叫 HDM-DB。</p>
+    <p>同一机制也让一块挂在交换机后面的内存被多台主机以硬件一致的方式共享：内存设备维护目录，某台主机要独占时，设备向其他持有者发 back-invalidate。细节以规范为准。</p>
+  </div></details>
+
+  <h2>实验三：Type 3 内存扩展</h2>
+  <p><code>3: crZ cwZ ceZ crZ</code>：Type 3 设备只有 CXL.io 和 CXL.mem，没有缓存，也不主动访问内存。CPU 读 Z、写 Z、把 Z 逐出、再读回。问题：哪几步要跨链路，一共多少条消息，会不会出现 snoop？</p>
+  <div class="loadrow"><button class="chip" data-load="4">在实验台载入实验三</button></div>
+  <p>第 1 步 CPU 读 Z 是 <code>MemRd</code> → <code>MemData</code>；第 2 步写 Z 时 CPU 已有 E 副本，本地命中，没有消息；第 3 步逐出脏行是 <code>MemWrite</code> → <code>Cmp</code>；第 4 步重新读回。全程 6 条消息，没有一条 snoop。</p>
+  <p>原因是设备一侧没有任何缓存需要协调，唯一的缓存在主机里，主机内部的协议照常处理，CXL.mem 只负责读写。这种内存在 CPU 看来就是一个没有 CPU 核的 NUMA 节点（NUMA，Non-Uniform Memory Access：多插槽机器里访问远端节点的内存比本地慢的内存结构）。与普通 PCIe 设备内存的区别在于可缓存：PCIe BAR（Base Address Register，设备把自己的寄存器或内存映射进主机地址空间的窗口）上的内存每次访问都要跨链路，CXL.mem 的内存可以留在 CPU 缓存里，命中时（第 2 步）完全不碰链路。</p>
+  <details class="more"><summary>延迟量级</summary><div class="body">
+    <p>综述的结论是：CXL.cache 和 CXL.mem 的访问延迟与 CPU 之间对称一致性链路相当，从 CPU 访问 Type 3 设备上的 DRAM 大致相当于访问另一个 socket 上的内存，比本地 DDR 慢。负载重时，CXL 增加的内存带宽能减少排队，抵消一部分额外延迟。具体数字因实现而异，本页只给量级。</p>
+    <p>CXL.io 走的是 PCIe 的事务层，有变长 TLP、排序规则和权限检查，延迟明显更高；这也是 CXL.cache/mem 要在 flit 层直接复用、绕开 TLP 的原因。</p>
+  </div></details>
+
+  <h2>实验四：两个写者交替写同一行</h2>
+  <p><code>1: cwX dwX cwX dwX cwX dwX</code>：CPU 和设备轮流写 X，共 6 次。对照组 <code>1: cwX cwX cwX dwX dwX dwX</code> 是同样的 6 次写，只是 CPU 先连写三次，设备再连写三次。问题：两种顺序各在链路上产生多少条 CXL 消息？消息数跟什么成正比？</p>
+  <div class="loadrow"><button class="chip" data-load="5">在实验台载入：交替写</button> <button class="chip" data-load="6">载入：成批写</button></div>
+  <p>每次换手，所有权都要过一趟链路：设备写时是 <code>RdOwn</code> → GO + 数据，CPU 写时是 <span class="k-snp"><code>SnpInv</code></span> → <code>RspIFwdM</code> + 数据，各 3 条。<span class="tex">n</span> 次交替的写共有 <span class="tex">n-1</span> 次换手：</p>
+  <div class="tex display">\text{消息数} = 3\,(n-1),\qquad n=6 \;\Rightarrow\; 15</div>
+  <p>成批写时相同的连续写合成两步，只换手一次，3 条消息。消息数由换手次数决定，与写的次数无关。这就是缓存行乒乓（ping-pong）：两个参与者高频写同一行（比如共享的计数器、两个变量碰巧落在同一个 64 字节行里的 false sharing），一致性流量随换手次数线性增长，而且每次换手都要等一个跨链路往返。</p>
+
+  <h2>小结</h2>
+  <p class="takeaway">CXL.cache 让设备用 MESI 缓存主机内存，一致性全由主机裁决：设备缺数据或缺写权限时发 D2H 请求，主机处理完 CPU 一侧的冲突后用 GO 授予状态；CPU 访问设备独占或持有的行时，主机按 snoop filter 向设备发 snoop。</p>
+  <ul class="plain">
+    <li>何时 snoop 由 SWMR 推出：CPU 读只与设备的独占冲突，CPU 写与设备的任何副本冲突。</li>
+    <li>链路上的 snoop 只从主机发往设备；主机对自己 CPU 的 snoop 不在 CXL 上。</li>
+    <li>Type 2 的 bias 决定设备访问自己内存时要不要先问主机；Type 3 只有 CXL.mem 读写，没有一致性消息。</li>
+    <li>一致性流量跟着所有权的换手走：交替写同一行，消息数随换手次数线性增长。</li>
+  </ul>
+
+  <h2>接下来</h2>
+  <p>本页只有一个主机、一个设备，主机的 snoop filter 精确记账。真实系统里，snoop filter 容量有限，记不下时主机只能先 snoop 掉设备缓存的某些行来腾出记录，这限制了设备能缓存多少主机内存；CXL 3.0 还允许一个根端口（RC 上连出一条 PCIe/CXL 链路的端口）后面挂多个缓存设备（用 CacheID 区分，最多 16 个），主机得分别跟踪每个设备，否则只能退化为广播 snoop。多主机共享内存时，户主换成了内存设备，back-invalidate（CXL 3.0 加入的、由设备主动发给主机的失效 snoop）成为主要手段。</p>
+  <p>CXL 是“在 PCIe 上加一致性”的路线。GPU 之间的另一条路线是专用的高带宽链路和交换芯片，带宽和拓扑的取舍完全不同，见“NVLink 与 NVSwitch：拓扑决定带宽”。缓存一致性保证的是同一行“看到同一个值”；多个地址的写“按什么顺序被看到”是另一个问题，属于内存一致性模型（memory consistency model），分布式通信课程的“put 何时可见：fence、quiet 与 signal”从 NVSHMEM（NVIDIA 的 GPU 间单边 put/get 通信库）的角度碰到了它。</p>
+
+  <!-- generated by courses/build_nav.py from the course manifest; do not hand-edit -->
+  <nav class="dag" aria-label="课程图"><!--DAGNAV--><div class="row"><span class="lbl">前置</span><a href="https://claude.ai/artifact/5QAZ7hhMUt9gDj8KQQzsXg">PCIe 事务：TLP、Posted 与 Non-Posted</a></div><div class="row"><span class="lbl">后续</span><span class="none">暂无</span></div><div class="row"><span class="lbl">课程图</span><a href="https://claude.ai/artifact/189ok5G174EYoZ7TNtBHQY">高性能网络与互联课程</a></div><!--/DAGNAV--></nav>
+</div>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
+<script id="logic">
+// ---- pure logic: no DOM. Simplified CXL.cache / CXL.mem coherence model (one host, one device). ----
+// Lines X, Y live in host DRAM (device may cache them via CXL.cache). Line Z lives in device memory (HDM, Type 2/3).
+// Device accesses to Z bypass the device cache in this model; Type 2 tracks a per-line bias.
+const WHO={c:'CPU',d:'设备'}, ACT={r:'读',w:'写',e:'逐出'};
+const MAXOPS=40;
+function parseInput(src){
+  const m=/^\s*([0-9]+)\s*[:：]\s*(.*)$/.exec(src);
+  if(!m) throw new Error('格式是“设备类型: 操作序列”，例如 1: cwX drX dwY crY');
+  const type=+m[1];
+  if(type<1||type>3) throw new Error('设备类型只能是 1、2 或 3，现在是 '+m[1]);
+  const toks=m[2].trim().split(/[\s,，]+/).filter(Boolean);
+  if(!toks.length) throw new Error('操作序列是空的，例如 1: cwX drX dwY crY');
+  if(toks.length>MAXOPS) throw new Error('最多 '+MAXOPS+' 个操作，现在有 '+toks.length+' 个');
+  const ops=toks.map(t=>{
+    const mm=/^([cdCD])([rweRWE])([xyzXYZ])$/.exec(t);
+    if(!mm) throw new Error('不认识的操作“'+t+'”：每个操作是 谁 + 做什么 + 哪一行，例如 cwX（CPU 写 X）、drY（设备读 Y）、ceZ（CPU 把 Z 逐出缓存）');
+    const who=mm[1].toLowerCase(), act=mm[2].toLowerCase(), line=mm[3].toUpperCase();
+    if(who==='d'&&act==='e') throw new Error('“'+t+'”：本模型只有 CPU 的逐出（ce），设备逐出没有建模');
+    if(line==='Z'&&type===1) throw new Error('“'+t+'”：类型 1 设备没有自己的内存，没有 Z 行；Z 只在类型 2、3 中存在');
+    if(who==='d'&&type===3) throw new Error('“'+t+'”：类型 3 设备没有 CXL.cache，也不主动访问内存，只能用 cr / cw / ce');
+    return {who,act,line,tok:who+act+line};
+  });
+  return {type,ops};
+}
+// consecutive identical operations form one step (the repeats are always hits)
+function groups(ops){ const out=[]; ops.forEach((o,j)=>{ const g=out[out.length-1];
+  if(g&&g.tok===o.tok){ g.n++; g.idx.push(j); } else out.push({...o,n:1,idx:[j]}); }); return out; }
+
+// channel of each message name; 'host' = host-internal (not on the CXL link)
+const CH={RdShared:'D2H Req',RdOwn:'D2H Req',RdOwnNoData:'D2H Req',SnpData:'H2D Req',SnpInv:'H2D Req',
+  RspSFwdM:'D2H Rsp',RspIFwdM:'D2H Rsp',RspIHitSE:'D2H Rsp',RspSHitSE:'D2H Rsp',RspIHitI:'D2H Rsp','GO-S':'H2D Rsp','GO(独占)':'H2D Rsp',
+  'H2D 数据':'H2D Data','D2H 数据':'D2H Data',MemRd:'M2S Req',MemRdFwd:'M2S Req',MemWrite:'M2S RwD',MemData:'S2M DRS',Cmp:'S2M NDR'};
+const UP=new Set(['D2H Req','D2H Rsp','D2H Data','S2M DRS','S2M NDR']); // device -> host
+function cloneS(s){ return {type:s.type, L:{X:{...s.L.X},Y:{...s.L.Y},Z:{...s.L.Z}}, ver:{...s.ver}, cnt:{...s.cnt}}; }
+function init(type){ const ln=()=>({c:'I',cv:null,d:'I',dv:null,mem:0});
+  return {type, L:{X:ln(),Y:ln(),Z:{c:'I',cv:null,d:'-',dv:null,mem:0,bias:type===2?'host':'-'}}, ver:{X:0,Y:0,Z:0}, cnt:{cxl:0,snp:0,data:0}}; }
+
+// one access; returns {msgs:[names], notes:[host/device-internal text], read}
+function step1(s,o){
+  const {who,act,line}=o, l=s.L[line], msgs=[], notes=[]; let read=null;
+  const wr=()=>{ s.ver[line]++; return s.ver[line]; };
+  if(line!=='Z'){
+    if(who==='c'){
+      if(act==='r'){
+        if(l.c==='I'){
+          if(l.d==='M'||l.d==='E'){ msgs.push('SnpData'); if(l.d==='M'){ msgs.push('RspSFwdM','D2H 数据'); l.mem=l.dv; notes.push(`设备转发脏数据，主机写回内存：${line}=${l.dv}`);} else msgs.push('RspSHitSE'); l.d='S'; l.c='S'; }
+          else if(l.d==='S'){ l.c='S'; notes.push(`设备只持有 S，CPU 读不与它冲突，不必 snoop`); }
+          else { l.c='E'; }
+          l.cv=l.mem; if(!msgs.length) notes.push(`CPU 从主机内存取 ${line}=${l.mem}`);
+        }
+        read=l.cv;
+      } else if(act==='w'){
+        if(l.c!=='M'&&l.c!=='E'){
+          if(l.d!=='I'){ msgs.push('SnpInv'); if(l.d==='M'){ msgs.push('RspIFwdM','D2H 数据'); l.mem=l.dv; notes.push(`设备交回脏数据，主机写回内存：${line}=${l.dv}`);} else msgs.push('RspIHitSE'); l.d='I'; l.dv=null; }
+          if(l.c==='I') notes.push(`CPU 取得独占（读入整行）`); else notes.push(`CPU S → 独占（主机内部升级）`);
+        }
+        for(let i=0;i<o.n;i++) l.cv=wr(); l.c='M';
+      } else { // evict
+        if(l.c==='M'){ l.mem=l.cv; notes.push(`CPU 回写主机内存：${line}=${l.cv}`); }
+        else if(l.c!=='I') notes.push('干净的行直接丢弃');
+        l.c='I'; l.cv=null;
+      }
+    } else {
+      if(act==='r'){
+        if(l.d==='I'){
+          msgs.push('RdShared');
+          if(l.c==='M'){ l.mem=l.cv; l.c='S'; notes.push(`主机内部 snoop CPU：M → S，回写 ${line}=${l.cv}`); }
+          else if(l.c==='E'){ l.c='S'; notes.push('主机内部 snoop CPU：E → S'); }
+          msgs.push('GO-S','H2D 数据'); l.d='S'; l.dv=l.mem;
+        }
+        read=l.dv;
+      } else {
+        if(l.d==='S'){ msgs.push('RdOwnNoData'); if(l.c!=='I') notes.push(`主机内部让 CPU 失效：${l.c} → I`); l.c='I'; l.cv=null; msgs.push('GO(独占)'); }
+        else if(l.d==='I'){ msgs.push('RdOwn');
+          if(l.c==='M'){ l.mem=l.cv; notes.push(`主机内部 snoop CPU：M → I，回写 ${line}=${l.cv}`); }
+          else if(l.c!=='I') notes.push(`主机内部让 CPU 失效：${l.c} → I`);
+          l.c='I'; l.cv=null; msgs.push('GO(独占)','H2D 数据'); l.dv=l.mem; }
+        for(let i=0;i<o.n;i++) l.dv=wr(); l.d='M';
+      }
+    }
+  } else { // Z: device memory
+    const T2=s.type===2;
+    if(who==='d'){
+      if(l.bias==='host'){
+        msgs.push('RdOwnNoData');
+        if(l.c==='M'){ msgs.push('MemWrite','Cmp'); l.mem=l.cv; notes.push(`主机内部让 CPU 失效（M → I），脏数据经 CXL.mem 写回设备内存：Z=${l.cv}`); }
+        else if(l.c!=='I') notes.push(`主机内部让 CPU 失效：${l.c} → I`);
+        l.c='I'; l.cv=null; msgs.push('MemRdFwd'); l.bias='device'; notes.push('bias 翻到 device');
+      }
+      if(act==='r'){ read=l.mem; notes.push(`设备读本地内存 Z=${l.mem}`); }
+      else { for(let i=0;i<o.n;i++) l.mem=wr(); notes.push(`设备写本地内存 Z=${l.mem}`); }
+    } else if(act==='r'||act==='w'){
+      if(l.c==='I'){
+        msgs.push('MemRd','MemData'); if(T2) msgs.push('Cmp');
+        if(T2&&l.bias==='device'){ l.bias='host'; notes.push('设备侧把 Z 翻回 host bias（模型）'); }
+        l.c='E'; l.cv=l.mem;
+      }
+      if(act==='r') read=l.cv; else { for(let i=0;i<o.n;i++) l.cv=wr(); l.c='M'; }
+    } else {
+      if(l.c==='M'){ msgs.push('MemWrite','Cmp'); l.mem=l.cv; }
+      else if(l.c!=='I') notes.push('干净的行直接丢弃');
+      l.c='I'; l.cv=null;
+    }
+  }
+  s.cnt.cxl+=msgs.length; s.cnt.snp+=msgs.filter(m=>CH[m]==='H2D Req').length; s.cnt.data+=msgs.filter(m=>/数据|MemData|MemWrite/.test(m)).length;
+  return {msgs,notes,read};
+}
+// ---- answer labels: CXL messages (each with its sender) + resulting states (+ value read / bias) ----
+// R.msgs keeps raw names; the sender prefix is added only here, so the direction is part of what is judged.
+const SHOW={'H2D 数据':'数据','D2H 数据':'数据'};
+function msgText(m){ if(m.includes('→')) return m; return (UP.has(CH[m])?'设备→':'主机→')+(SHOW[m]||m); }
+function label(type,o,r){
+  const m=r.msgs.length?r.msgs.map(msgText).join(' · '):'无 CXL 消息';
+  let st;
+  if(o.line==='Z') st=`CPU ${r.c}`+(type===2?`，Z 在 ${r.bias} bias`:'');
+  else st=type===3?`CPU ${r.c}`:`CPU ${r.c}，设备 ${r.d}`;
+  if(r.read!=null) st+=`，读到 ${o.line}=${r.read}`;
+  if(r.mem!=null) st+=`，内存 ${o.line}=${r.mem}`;
+  return `${m} ⇒ ${st}`;
+}
+// outcomes the page itself calls legal (a real host or device may choose them); never offered as wrong
+function legalAlts(type,o,l,R){ const out=[], L=x=>out.push(label(type,o,{...R,...x}));
+  if(o.line!=='Z'){
+    if(o.who==='d'&&o.act==='r'&&l.d==='I'&&l.c!=='I') L({c:'I'});                       // host may invalidate the CPU instead of S
+    if(o.who==='d'&&o.act==='w'&&l.d==='S') L({msgs:['RdOwn','GO(独占)','H2D 数据']});      // RdOwn from S is legal
+    if(o.who==='d'&&o.act==='w'&&l.d==='I') L({msgs:['RdOwnNoData','GO(独占)']});           // Read0 when the whole line is written
+    if(o.who==='c'&&o.act==='r'&&l.c==='I'&&l.d==='M'){ L({msgs:['SnpData','RspIFwdM','D2H 数据'],d:'I'}); L({msgs:['SnpData','RspIFwdM','D2H 数据'],d:'I',c:'E'}); }
+    if(o.who==='c'&&o.act==='r'&&l.c==='I'&&l.d==='E'){ L({msgs:['SnpData','RspIHitSE'],d:'I'}); L({msgs:['SnpData','RspIHitSE'],d:'I',c:'E'}); }
+  } else if(o.who==='d'&&type===2&&l.bias==='host') L({bias:'host'});                     // flow completed but bias left at host: conservative
+  return out;
+}
+// wrong variants: each encodes one concrete misconception of the mechanism
+function wrongs(s0,o,R){
+  const l=s0.L[o.line], out=[], add=(why,x)=>out.push({why,r:{...R,...x}});
+  const T=s0.type;
+  if(o.line!=='Z'){
+    if(o.who==='c'&&o.act==='r'){
+      if(l.c==='I'&&(l.d==='M'||l.d==='E')){
+        add('noSnoop',{msgs:[],c:'E',d:l.d,read:l.mem});
+        if(l.d==='M'){ add('noFwd',{msgs:['SnpData','RspSHitSE'],read:l.mem}); add('rspNameI',{msgs:['SnpData','RspIFwdM','D2H 数据']}); }
+        else add('fwdFromClean',{msgs:['SnpData','RspSFwdM','D2H 数据']});
+        add('goAfterSnoop',{msgs:[...R.msgs,'GO-S']});         // a snoop is not a request: no GO follows it
+        add('keepOwner',{d:l.d});
+      } else if(l.c==='I'){
+        if(l.d==='S'){ add('exclWithSharer',{c:'E'}); add('snoopSharer',{msgs:['SnpData','RspSHitSE']}); add('fwdFromClean',{msgs:['SnpData','RspSFwdM','D2H 数据']}); }
+        else { add('readDirty',{c:'M'}); add('phantomCopy',{d:'S'}); add('snoopAnyway',{msgs:['SnpData','RspIHitI']}); }   // snoop although the filter says the device has nothing
+        add('cpuOnLink',{msgs:['CPU→RdShared','GO-S','H2D 数据']});
+      } else {
+        if(l.mem!==l.cv) add('readMem',{read:l.mem});
+        if(l.c!=='M') add('readDirty',{c:'M'});
+        if(l.c!=='S') add('readDowngrades',{c:'S'});
+        if(l.d==='S') add('silentDevChange',{d:'I'});      // device state cannot change without a snoop on the link
+        if(l.d==='S') add('snoopSharer',{msgs:['SnpData','RspSHitSE']}); else if(l.d==='I') add('snoopAnyway',{msgs:['SnpData','RspIHitI']});
+        add('cpuOnLink',{msgs:['CPU→RdShared','GO-S','H2D 数据']});
+      }
+    } else if(o.who==='c'&&o.act==='w'){
+      if(l.c!=='M'&&l.c!=='E'&&l.d!=='I'){
+        add('noSnoop',{msgs:[],d:l.d});
+        add('snpDataOnWrite',{msgs:['SnpData',...(l.d==='M'?['RspSFwdM','D2H 数据']:['RspSHitSE'])],d:'S'});
+        if(l.d==='M'){ add('dropDirty',{msgs:['SnpInv','RspIHitSE']}); add('rspNameS',{msgs:['SnpInv','RspSFwdM','D2H 数据']}); }
+        else add('rspNameS',{msgs:['SnpInv','RspSHitSE']});   // response name says "final S" although the device ends in I
+        add('goAfterSnoop',{msgs:[...R.msgs,'GO-S']});
+        
+      } else {
+        
+        add('writeStaysShared',{c:'S'});
+        if(T!==3) add('snoopAnyway',{msgs:['SnpInv','RspIHitI']});
+        add('cpuOnLink',{msgs:['CPU→RdOwn','GO(独占)','H2D 数据']});
+      }
+    } else if(o.who==='c'){
+      if(l.c==='M') add('dropDirty',{mem:l.mem});
+      if(l.c!=='M') add('evictKeeps',{c:l.c==='I'?'S':l.c});   // fallback, clean evictions only (no preset reaches it)
+      add('cpuOnLink',{msgs:['CPU→DirtyEvict','GO_WritePull','CPU→数据']});
+    } else if(o.act==='r'){
+      if(l.d==='I'){
+        if(l.c==='M'){ add('noSnoop',{c:'M',read:l.mem}); }
+        if(l.c==='M'||l.c==='E') add('keepOwner',{c:l.c});
+        add('snoopCpuOnLink',{msgs:['RdShared','主机→CPU SnpData',...(l.c==='M'?['CPU→RspSFwdM','CPU→数据']:['CPU→RspSHitSE']),'GO-S','H2D 数据']});
+        if(l.c==='I') add('readGetsE',{msgs:['RdShared','GO(独占)','H2D 数据'],d:'E'});   // classic MESI: alone ⇒ E
+        else add('ownForRead',{msgs:['RdOwn','GO(独占)','H2D 数据']});   // asks for ownership, yet both end in S
+        add('noData',{msgs:['RdShared','GO-S'],read:l.mem});
+        if(l.c==='I') add('readDirty',{d:'M'});
+      } else {
+        add('snoopCpuOnLink',{msgs:['主机→CPU SnpData','CPU→RspSHitSE']});
+        add('pcieRead',{msgs:['RdShared','GO-S','H2D 数据']});   // PCIe thinking: every device read goes to the host
+        if(l.d!=='M') add('readDirty',{d:'M'});
+        if(l.d!=='S') add('readDowngrades',{d:'S'}); else add('readUpgrades',{d:'E'});
+        if(l.mem!==l.dv) add('readMem',{read:l.mem});
+        if(l.c==='I'&&l.d!=='S') add('cpuGetsCopy',{c:'S'});   // a read hit in the device cache does not touch the CPU's copy
+      }
+    } else { // device write
+      if(l.d==='S'){
+        add('silentS',{msgs:[],c:l.c});
+        if(l.c!=='I') add('forgotInv',{c:l.c});
+        add('snoopCpuOnLink',{msgs:['主机→CPU SnpInv','CPU→RspIHitSE']});
+        add('writeWithShared',{msgs:['RdShared','GO-S','H2D 数据']});
+        add('writeThrough',{msgs:[...R.msgs,'D2H 数据']});      // write-through thinking: the new value is pushed to the host at once
+        
+      } else if(l.d==='I'){
+        add('silentWrite',{msgs:[],c:l.c});
+        add('writeWithShared',{msgs:['RdShared','GO-S','H2D 数据'],c:l.c==='I'?'I':'S'});
+        if(l.c!=='I') add('forgotInv',{c:l.c});
+        add('snoopCpuOnLink',{msgs:['主机→CPU SnpInv','CPU→RspIFwdM','CPU→数据']});
+        add('writeThrough',{msgs:[...R.msgs,'D2H 数据']});
+        if(l.c==='I') add('devWriteStaysShared',{d:'S'});   // the write is done, but the line is still only shared (the only state-varying wrong here)
+        
+      } else {
+        add('snoopCpuOnLink',{msgs:['主机→CPU SnpInv','CPU→RspIHitSE']});
+        
+        add('writeWithShared',{d:'S'});
+        add('writeUpdate',{c:'S'});
+      }
+    }
+  } else {
+    if(o.who==='d'){
+      // under host bias these two keep the bias: the device treats Z like host memory and never flips it
+      add('deviceAsMaster',{msgs:['设备→MemRd','主机→MemData'],...(l.bias==='host'?{bias:'host'}:{})});
+      if(l.bias==='device'){
+        add('flipEveryTime',{msgs:['RdOwnNoData','MemRdFwd']});
+        add('hostKeepsDirty',{c:'M'});   // under device bias the host holds no copy
+        add('askHostDram',{msgs:['RdOwn','GO(独占)','H2D 数据']});
+      } else {
+        add('bypassHost',{msgs:[],c:l.c,bias:'host'});
+        if(l.c!=='I') add('forgotInv',{c:l.c});
+        if(l.c==='M') add('dropDirty',{msgs:['RdOwnNoData','MemRdFwd']});
+        add('askHostDramKeep',{msgs:['RdOwn','GO(独占)','H2D 数据'],bias:'host'});
+        add('flipOnCache',{msgs:R.msgs.map(m=>m==='MemRdFwd'?'GO(独占)':m)});   // the flip completes on CXL.mem, not with a CXL.cache GO
+        add('askHostDram',{msgs:['RdOwn','GO(独占)','H2D 数据']});
+      }
+      if(o.act==='r'&&l.c==='M') add('readStale',{read:l.mem});
+    } else if(o.act==='r'||o.act==='w'){
+      const W=o.act==='w';
+      if(l.c==='I'){
+        add('noMsg',{msgs:[]});
+        if(T===2&&l.bias==='device') add('noFlip',{bias:'device'});
+        if(T===3){ add('snoopType3',{msgs:['SnpData','RspSFwdM','D2H 数据']}); add('cmpOnType3',{msgs:['MemRd','MemData','Cmp']}); }
+        else { add('cpuOnLink',{msgs:['CPU→RdOwnNoData','GO(独占)']}); add('noCmp',{msgs:['MemRd','MemData']}); }
+        if(W) add('writeNoRead',{msgs:['MemWrite','Cmp']});   // the write goes straight to memory instead of reading the line in
+        if(!W) add('readDirty',{c:'M'}); else add('writeStaysShared',{c:'S'});
+      } else {
+        add('memEveryAccess',{msgs:T===2?['MemRd','MemData','Cmp']:['MemRd','MemData']});
+        add('cpuOnLink',{msgs:['CPU→RdOwnNoData','GO(独占)']});
+        if(W){ add('writeStaysShared',{c:'S'}); }
+        else { if(l.c!=='M') add('readDirty',{c:'M'}); if(l.c!=='S') add('readDowngrades',{c:'S'}); }
+      }
+    } else {
+      if(l.c==='M'){ add('dropDirty',{msgs:[],mem:l.mem}); add('postedWrite',{msgs:['MemWrite']}); add('drsForWrite',{msgs:['MemWrite','MemData']}); add('cpuOnLink',{msgs:['CPU→DirtyEvict','GO_WritePull','CPU→数据']}); }
+      else { add('cleanWriteback',{msgs:['MemWrite','Cmp']}); add('cpuOnLink',{msgs:['CPU→CleanEvict','GO_WritePull']}); add('evictKeeps',{c:l.c==='I'?'S':l.c}); }
+    }
+  }
+  return out;
+}
+// ---- choosing distractors ----
+// A wrong option usually changes one part of the answer (messages, a state, the value). Picking the option that shares
+// the most parts with the others would then find the answer without knowing CXL. So the pool also holds pairs of
+// misconceptions, and the subset is chosen so that this vote and the other simple guessers below (length, value read,
+// majority message, ...) land on the answer about as often as chance (checked in selfTest).
+const parts=c=>{ const [m,st]=c.split(' ⇒ '); return ['m:'+m,...st.split('，').map(x=>'s:'+x)]; };
+function votes(ch){ return ch.map(c=>{ const f=parts(c); return ch.filter(d=>d!==c).reduce((a,d)=>a+parts(d).filter(x=>f.includes(x)).length,0); }); }
+const readOf=t=>{ const m=/读到 [XYZ]=(\d+)/.exec(t); return m?+m[1]:-1; };
+const KEYS=['msgs','c','d','bias','read','mem'];
+const same=(a,b,k)=>k==='msgs'?a.msgs.join()===b.msgs.join():a[k]===b[k];
+const cpuLink=t=>t.includes('CPU→');
+// guessers that know nothing about CXL: each scores the options; the highest score is its pick (ties broken at random)
+const msgOf=c=>c.split(' ⇒ ')[0], stOf=c=>c.split(' ⇒ ')[1]||'';
+const notMax=v=>{ const b=Math.max(...v); return v.map(x=>x===b?0:1); };
+const constClauses=ch=>stOf(ch[0]).split('，').filter(x=>ch.every(c=>stOf(c).split('，').includes(x)));
+const constMsgs=ch=>noMsg(ch[0])?[]:msgOf(ch[0]).split(' · ').filter(x=>ch.every(c=>!noMsg(c)&&msgOf(c).split(' · ').includes(x)));
+const tk=c=>c.split(/ ⇒ |，| · /), noMsg=c=>c.startsWith('无 CXL 消息'), nMsg=c=>noMsg(c)?0:msgOf(c).split(' · ').length;
+const GUESS={first:ch=>ch.map((c,i)=>-i), last:ch=>ch.map((c,i)=>i), longest:ch=>ch.map(c=>c.length), shortest:ch=>ch.map(c=>-c.length),
+  mostShared:votes, leastShared:ch=>votes(ch).map(x=>-x),
+  mostSharedNoCpu:ch=>{ const k=ch.filter(c=>!cpuLink(c)), v=votes(k); return ch.map(c=>cpuLink(c)?-1e9:v[k.indexOf(c)]); },
+  leastSharedNoCpu:ch=>{ const k=ch.filter(c=>!cpuLink(c)), v=votes(k); return ch.map(c=>cpuLink(c)?-1e9:-v[k.indexOf(c)]); },
+  msgMajority:ch=>ch.map(c=>ch.filter(d=>msgOf(d)===msgOf(c)).length), msgUnique:ch=>ch.map(c=>-ch.filter(d=>msgOf(d)===msgOf(c)).length),
+  stateMajority:ch=>ch.map(c=>ch.filter(d=>stOf(d)===stOf(c)).length), stateUnique:ch=>ch.map(c=>-ch.filter(d=>stOf(d)===stOf(c)).length),
+  maxRead:ch=>ch.map(readOf), minRead:ch=>ch.map(c=>readOf(c)<0?-1e9:-readOf(c)),
+  // token level: every message and every state clause is one token
+  tokShared:ch=>ch.map(c=>tk(c).reduce((a,t)=>a+ch.filter(d=>d!==c&&tk(d).includes(t)).length,0)), tokUnique:ch=>GUESS.tokShared(ch).map(x=>-x),
+  hasMsgs:ch=>ch.map(c=>noMsg(c)?0:1), noMsgs:ch=>ch.map(c=>noMsg(c)?1:0),
+  mostMsgs:ch=>ch.map(nMsg), fewestMsgs:ch=>ch.map(c=>-nMsg(c)),
+  kindMajority:ch=>ch.map(c=>ch.filter(d=>noMsg(d)===noMsg(c)).length), kindMinority:ch=>ch.map(c=>-ch.filter(d=>noMsg(d)===noMsg(c)).length),
+  hasM:ch=>ch.map(c=>/ M(，|$)/.test(c)?1:0), noM:ch=>ch.map(c=>/ M(，|$)/.test(c)?0:1),
+  // "rule one option out": pick at random among the others
+  notLongest:ch=>notMax(GUESS.longest(ch)), notShortest:ch=>notMax(GUESS.shortest(ch)), notMostMsgs:ch=>notMax(GUESS.mostMsgs(ch)), notFewestMsgs:ch=>notMax(GUESS.fewestMsgs(ch))};
+const PICK_GUESSERS=['mostShared','leastShared','mostSharedNoCpu','leastSharedNoCpu','msgMajority','msgUnique','stateMajority','stateUnique','maxRead','minRead','longest','shortest',
+  'tokShared','tokUnique','hasMsgs','noMsgs','mostMsgs','fewestMsgs','kindMajority','kindMinority','hasM','noM','notLongest','notShortest','notMostMsgs','notFewestMsgs'];
+const GW={noM:3,hasM:3}, NOMSG_W=0.5;   // per-guesser weight in the subset cost
+const tieBroken=(v,i)=>{ const b=Math.max(...v); return v[i]===b?1/v.filter(x=>x===b).length:0; };
+function pickDistractors(type,o,before,R,correct,tally,pin){
+  const banned=new Set([correct,...legalAlts(type,o,before.L[o.line],R)]), seen=new Set(), singles=[], pool=[];
+  for(const w of wrongs(before,o,R)){ const t=label(type,o,w.r); if(banned.has(t)||seen.has(t)) continue; seen.add(t); singles.push({t,why:w.why,r:w.r,n:1}); }
+  singles.sort((a,b)=>cpuLink(a.t)-cpuLink(b.t));   // stable: CPU-on-link options never forced in as the first one
+  singles.forEach(s=>pool.push(s));
+  for(let i=0;i<singles.length;i++) for(let j=i+1;j<singles.length;j++){
+    const a=singles[i], b=singles[j], da=KEYS.filter(k=>!same(a.r,R,k)), db=KEYS.filter(k=>!same(b.r,R,k));
+    if(da.some(k=>db.includes(k))) continue;
+    const r={...R}; da.forEach(k=>r[k]=a.r[k]); db.forEach(k=>r[k]=b.r[k]);
+    const t=label(type,o,r); if(banned.has(t)||seen.has(t)) continue; seen.add(t); pool.push({t,why:a.why+'+'+b.why,r,n:2,ix:i+j});
+  }
+  if(!pool.length) return [];
+  const need=Math.min(3,pool.length); let best=null;
+  // cost: how far each guesser's tie-broken chance of landing on the answer is from 1/(options); the subset closest to
+  // "every guesser is at chance" wins, so none of them carries information about which option is right (checked in selfTest)
+  // a scored step also looks at the tally of the steps already scored in this run (tally[g] = summed hit chance of
+  // guesser g, tally.ch = summed chance), so a step that cannot be balanced on its own is evened out by its neighbours
+  const consider=idx=>{ const S=idx.map(i=>pool[i]); if(S.filter(x=>cpuLink(x.t)).length>1) return;
+    const ch=[correct,...S.map(x=>x.t)], m=ch.length;
+    let cost=0; PICK_GUESSERS.forEach(g=>{ if(/Read/.test(g)&&readOf(correct)<0) return; const p=tieBroken(GUESS[g](ch),0);
+      cost+=(GW[g]||1)*(tally?Math.abs((tally[g]||0)+p-tally.ch-1/m)+0.25*Math.abs(p-1/m):Math.abs(p-1/m)); });
+    // at most one option without messages when the answer has some (soft), at most one stale value read
+    if(!noMsg(correct)) cost+=NOMSG_W*Math.max(0,S.filter(x=>noMsg(x.t)).length-1);
+    if(ch.every(c=>stOf(c)===stOf(correct))) cost+=2;   // the whole state part the same in every option
+    cost+=constClauses(ch).reduce((a,c)=>a+(/bias|内存/.test(c)?2:0.5),0)+constMsgs(ch).reduce((a,x)=>a+(x===msgOf(correct).split(' · ')[0]?2:0.5),0);   // a state clause shared by every option gives that part of the answer away
+    if(readOf(correct)>=0) cost+=2*Math.max(0,S.filter(x=>readOf(x.t)>=0&&readOf(x.t)!==readOf(correct)).length-1);
+    const key=[cost, S.filter(x=>x.n===2).length, idx.reduce((a,b)=>a+b,0)];
+    if(!best||key[0]<best.key[0]||(key[0]===best.key[0]&&(key[1]<best.key[1]||(key[1]===best.key[1]&&key[2]<best.key[2])))) best={key,S}; };
+  const P=pool.length;
+  // on pinned steps (PIN) the first single misconception is always offered, because the prose discusses it
+  if(pin){ if(need===1) consider([0]); else if(need===2){ for(let j=1;j<P;j++) consider([0,j]); } else { for(let i=1;i<P;i++) for(let j=i+1;j<P;j++) consider([0,i,j]); } }
+  else if(need===1){ for(let i=0;i<P;i++) consider([i]); }
+  else if(need===2){ for(let i=0;i<P;i++) for(let j=i+1;j<P;j++) consider([i,j]); }
+  else { for(let h=0;h<P;h++) for(let i=h+1;i<P;i++) for(let j=i+1;j<P;j++) consider([h,i,j]); }
+  if(!best){ const idx=[]; let nc=0; pool.forEach((x,i)=>{ if(idx.length<need&&(!cpuLink(x.t)||nc++<1)) idx.push(i); }); consider(idx); }
+  if(best&&tally){ const ch=[correct,...best.S.map(x=>x.t)]; tally.ch+=1/ch.length; PICK_GUESSERS.forEach(g=>{ tally[g]=(tally[g]||0)+tieBroken(GUESS[g](ch),0); }); }
+  return best?best.S:[];
+}
+// seeded Fisher–Yates for the distractors; the answer's slot comes from a per-script dealer that hands out
+// shuffled bags of [0,1,2,3], so within one run every slot is used about equally often (checked in selfTest)
+function hashStr(t){ let h=2166136261; for(const ch of t) h=Math.imul(h^ch.codePointAt(0),16777619)>>>0; return h; }
+function rng(seed){ let x=(seed>>>0)||1; return ()=>((x=(Math.imul(x,1664525)+1013904223)>>>0)/4294967296); }
+function shuffle(a,r){ a=a.slice(); for(let i=a.length-1;i>0;i--){ const j=Math.floor(r()*(i+1)); [a[i],a[j]]=[a[j],a[i]]; } return a; }
+const SLOT_SALT='s1:';
+function slotDealer(key){ const r=rng(hashStr(SLOT_SALT+key)); let bag=[];
+  return (m,forced)=>{ if(!bag.length) bag=shuffle([0,1,2,3],r);
+    if(forced!=null){ const f=bag.indexOf(forced); if(f>=0) bag.splice(f,1); return forced; }
+    const i=bag.findIndex(x=>x<m); return i<0?Math.floor(r()*m):bag.splice(i,1)[0]; }; }
+function place(correct,others,slot,r){ const a=shuffle(others,r); a.splice(slot,0,correct); return a; }
+function describe(o){ const n=o.n>1?`（连续 ${o.n} 次）`:''; const where=o.line==='Z'?'设备内存里的 Z':`主机内存里的 ${o.line}`;
+  return `${o.who==='c'?'CPU ':'设备'}${ACT[o.act]}${where}${n}`; }
+// aggregate questions for presets whose steps repeat earlier transitions: predict the total first, then only the
+// listed (0-based) steps; the others are played automatically and not scored. count = which counter is asked about;
+// slot = where the answer sits among the four options, fixed so the aggregate answers are spread over the slots.
+// opts[0] is the answer; each other value is what a misconception predicts
+const AGG={
+  '1: dwX crX cwY drY':{slot:1,predict:[],count:'snp',q:'这 4 次访问里，链路上一共出现几条 H2D snoop？',opts:[1,2,0,4]},        // 2: snoops go both ways; 0: no snoop on the link; 4: every access snoops
+  '2: dwZ drZ dwZ drZ':{slot:2,predict:[0],q:'这 4 次访问在链路上一共产生多少条 CXL 消息？',opts:[2,8,0,4]},             // 8: flip on every access; 0: device never asks; 4: one per access
+  '3: crZ cwZ ceZ crZ':{slot:0,predict:[0,1,2],q:'这 4 次访问在链路上一共产生多少条 CXL 消息？',opts:[6,8,4,0]},          // 8: two per access, the write hit included; 4: the dirty line is dropped, no write-back; 0: memory expansion is invisible
+  '2: dwZ crZ dwZ cwZ dwZ':{slot:2,predict:[1,4],q:'这 5 次访问在链路上一共产生多少条 CXL 消息？',opts:[14,5,12,10]},   // 5: a CPU access leaves Z in device bias (only the first flip + one MemRd triple); 12: step 5 flips without writing the dirty Z back; 10: two per access
+  '1: cwX dwX cwX dwX cwX dwX':{slot:3,predict:[1],q:'这 6 次交替写在链路上一共产生多少条 CXL 消息？',opts:[15,10,6,3]},  // 10: two per handoff, the data message forgotten (5 × 2); 6: one per write; 3: only the first handoff
+  '1: cwX cwX cwX dwX dwX dwX':{slot:0,predict:[],q:'同样 6 次写，CPU 先连写三次、设备再连写三次，链路上一共产生多少条 CXL 消息？',opts:[3,15,6,18]} // 15: same as alternating; 6: one per write; 18: three per write
+};
+// presets without an aggregate question that still auto-play steps already predicted in another preset
+const PREDICT_ONLY={'1: cwX drX dwY crY dwX cwX':[1,2,3,4,5]};   // default: step 1 (a CPU write to a line nobody holds) is shown, not asked
+// steps (0-based) whose first misconception is always offered, because the prose after the stepper discusses it
+const PIN={'1: cwX drX dwY crY dwX cwX':[1,3,4]};
+// steps that never involve CXL.cache are shown, not predicted: a CPU eviction of host memory,
+// and any access to host memory when the device has no CXL.cache (Type 3)
+const hostOnly=(type,o)=>o.line!=='Z'&&(type===3||(o.who==='c'&&o.act==='e'));
+function trace(inp){
+  let s=init(inp.type); const states=[];
+  const G=groups(inp.ops), key=inp.type+': '+inp.ops.map(o=>o.tok).join(' '), A=AGG[key], PO=A?A.predict:PREDICT_ONLY[key];
+  const deal=slotDealer(key), rr=rng(hashStr('o:'+key));
+  let agg=null; const tally={ch:0};
+  if(A){ const lab=v=>v+' 条', opts=A.opts.map(lab); agg={q:A.q,rule:opts[0],choices:place(opts[0],opts.slice(1),deal(4,A.slot),rr),opts:A.opts,predict:A.predict,count:A.count||'cxl'}; }
+  G.forEach((o,j)=>{
+    const before=cloneS(s), n=cloneS(s), r=step1(n,o), l=n.L[o.line];
+    const R={msgs:r.msgs,c:l.c,d:l.d,bias:l.bias,read:r.read,mem:o.act==='e'?l.mem:null};
+    const correct=label(inp.type,o,R);
+    const auto=(!!PO&&!PO.includes(j))||hostOnly(inp.type,o);
+    const pick=pickDistractors(inp.type,o,before,R,correct,auto?null:tally,!!PIN[key]&&PIN[key].includes(j)), m=1+pick.length;
+    const slot=auto?Math.floor(rr()*m):deal(m);
+    const snap={...before, op:o, desc:describe(o), opIdx:o.idx, rule:correct, choices:place(correct,pick.map(d=>d.t),slot,rr),
+      why:Object.fromEntries(pick.map(d=>[d.t,d.why])), result:R, auto};
+    states.push(snap);
+    snap.evNext=r.msgs.map(m=>({m,ch:CH[m],up:UP.has(CH[m])})).concat(r.notes.map(t=>({note:t})));
+    s=n;
+  });
+  states.push({...cloneS(s),done:true,opIdx:[]});
+  // each state k>0 shows the messages of step k
+  for(let k=1;k<states.length;k++){ states[k].ev=states[k-1].evNext; states[k].changed=[states[k-1].op.line]; }
+  states[0].ev=[]; states[0].changed=[];
+  return {states,type:inp.type,agg};
+}
+
+// ---- independent oracle: a literal transition table + invariant checks ----
+// key: op + ':' + cpuState + devState  ->  [CXL message names, new cpu, new dev]
+const TAB={
+  'cr:II':['', 'E','I'], 'cr:IS':['', 'S','S'], 'cr:IE':['SnpData,RspSHitSE','S','S'], 'cr:IM':['SnpData,RspSFwdM,D2H 数据','S','S'],
+  'cw:II':['', 'M','I'], 'cw:IS':['SnpInv,RspIHitSE','M','I'], 'cw:IE':['SnpInv,RspIHitSE','M','I'], 'cw:IM':['SnpInv,RspIFwdM,D2H 数据','M','I'],
+  'cw:SS':['SnpInv,RspIHitSE','M','I'], 'cw:SI':['', 'M','I'], 'cw:EI':['', 'M','I'], 'cw:MI':['', 'M','I'],
+  'dr:II':['RdShared,GO-S,H2D 数据','I','S'], 'dr:SI':['RdShared,GO-S,H2D 数据','S','S'], 'dr:EI':['RdShared,GO-S,H2D 数据','S','S'], 'dr:MI':['RdShared,GO-S,H2D 数据','S','S'],
+  'dw:II':['RdOwn,GO(独占),H2D 数据','I','M'], 'dw:SI':['RdOwn,GO(独占),H2D 数据','I','M'], 'dw:EI':['RdOwn,GO(独占),H2D 数据','I','M'], 'dw:MI':['RdOwn,GO(独占),H2D 数据','I','M'],
+  'dw:SS':['RdOwnNoData,GO(独占)','I','M'], 'dw:IS':['RdOwnNoData,GO(独占)','I','M'], 'dw:IM':['', 'I','M'], 'dw:IE':['', 'I','M']};
+function oracleStep(type,o,st){ // st: {c,d,bias}
+  const hit=(o.who==='c'?st.c:st.d)!=='I';
+  if(o.line!=='Z'){
+    if(o.act==='e') return {m:'',c:'I',d:st.d};
+    if(o.act==='r'&&hit) return {m:'',c:st.c,d:st.d};
+    if(o.who==='c'&&o.act==='w'&&(st.c==='M'||st.c==='E')) return {m:'',c:'M',d:st.d};
+    if(o.who==='d'&&o.act==='w'&&(st.d==='M'||st.d==='E')) return {m:'',c:st.c,d:'M'};
+    const t=TAB[o.who+o.act+':'+st.c+st.d]; if(!t) throw new Error('oracle: no row for '+o.tok+' '+st.c+st.d);
+    return {m:t[0],c:t[1],d:t[2]};
+  }
+  const cmp=type===2?',Cmp':'';
+  if(o.who==='d') return st.bias==='device'?{m:'',c:st.c,bias:'device'}:{m:'RdOwnNoData'+(st.c==='M'?',MemWrite,Cmp':'')+',MemRdFwd',c:'I',bias:'device'};
+  if(o.act==='e') return {m:st.c==='M'?'MemWrite,Cmp':'',c:'I',bias:st.bias};
+  if(st.c!=='I') return {m:'',c:o.act==='w'?'M':st.c,bias:st.bias};
+  return {m:'MemRd,MemData'+cmp,c:o.act==='w'?'M':'E',bias:type===2?'host':st.bias};
+}
+function oracle(inp){
+  const st={X:{c:'I',d:'I'},Y:{c:'I',d:'I'},Z:{c:'I',d:'-',bias:inp.type===2?'host':'-'}}; const out=[];
+  groups(inp.ops).forEach(o=>{ const r=oracleStep(inp.type,o,st[o.line]); Object.assign(st[o.line],{c:r.c,...(r.d?{d:r.d}:{}),...(r.bias?{bias:r.bias}:{})}); out.push({m:r.m,c:st[o.line].c,d:st[o.line].d,bias:st[o.line].bias}); });
+  return out;
+}
+function invariants(s){ const bad=[];
+  for(const ln of ['X','Y','Z']){ const l=s.L[ln], v=s.ver[ln];
+    const ex=x=>x==='M'||x==='E', valid=x=>x==='M'||x==='E'||x==='S';
+    if(ln!=='Z'&&((ex(l.c)&&l.d!=='I')||(ex(l.d)&&l.c!=='I'))) bad.push(ln+': SWMR');
+    if(valid(l.c)&&l.cv!==v) bad.push(ln+': CPU copy stale');
+    if(ln!=='Z'&&valid(l.d)&&l.dv!==v) bad.push(ln+': device copy stale');
+    const dirty=l.c==='M'||(ln!=='Z'&&l.d==='M'); if(!dirty&&l.mem!==v) bad.push(ln+': memory stale without M copy');
+    if(ln==='Z'&&s.type===2&&l.bias==='device'&&l.c!=='I') bad.push('Z: host copy under device bias');
+  } return bad; }
+const PRESET_SRC=['1: cwX drX dwY crY dwX cwX','1: dwX crX cwY drY','2: dwZ drZ dwZ drZ','2: dwZ crZ dwZ cwZ dwZ','3: crZ cwZ ceZ crZ','1: cwX dwX cwX dwX cwX dwX','1: cwX cwX cwX dwX dwX dwX'];
+function selfTest(){
+  const fails=[], want=(c,m)=>{ if(!c) fails.push('prose: '+m); };
+  const check=src=>{ const inp=parseInput(src), T=trace(inp), O=oracle(inp);
+    if(T.states.length!==O.length+1) fails.push(src+': length');
+    O.forEach((o,j)=>{ const s=T.states[j], s1=T.states[j+1], R=s.result, ln=s.op.line, tag=`${src} #${j+1}`;
+      if(R.msgs.join(',')!==o.m) fails.push(`${tag}: msgs ${R.msgs.join(',')} vs ${o.m}`);
+      if(s1.L[ln].c!==o.c) fails.push(`${tag}: cpu ${s1.L[ln].c} vs ${o.c}`);
+      if(ln!=='Z'&&s1.L[ln].d!==o.d) fails.push(`${tag}: dev`);
+      if(ln==='Z'&&s1.L[ln].bias!==o.bias) fails.push(`${tag}: bias`);
+      if(R.read!=null&&R.read!==s1.ver[ln]) fails.push(`${tag}: read value not latest`);
+      invariants(s1).forEach(b=>fails.push(`${tag}: invariant ${b}`));
+      if(!s.choices.includes(s.rule)) fails.push(`${tag}: answer not in choices`);
+      if(new Set(s.choices).size!==s.choices.length) fails.push(`${tag}: duplicate choices`);
+      if(s.choices.length<3) fails.push(`${tag}: <3 choices (${s.choices.length})`);
+      // every distractor must differ from the oracle's answer in messages, states, value read or memory
+      const okLab=label(T.type,s.op,{msgs:o.m?o.m.split(','):[],c:o.c,d:o.d,bias:o.bias,read:R.read,mem:R.mem});
+      if(okLab!==s.rule) fails.push(`${tag}: oracle label differs`);
+      s.choices.filter(c=>c!==s.rule).forEach(c=>{ if(c.replace(/\s+/g,'')===s.rule.replace(/\s+/g,'')) fails.push(`${tag}: distractor equals answer`); });
+      // no option is an outcome the page calls legal; no parenthesised notes; at most one option puts the CPU on the link
+      const LA=legalAlts(T.type,s.op,s.L[ln],R);
+      s.choices.forEach(c=>{ if(c!==s.rule&&LA.includes(c)) fails.push(`${tag}: legal alternative offered as wrong: ${c}`); if(/（/.test(c)) fails.push(`${tag}: parenthesis in messages`); });
+      if(s.choices.filter(cpuLink).length>1) fails.push(`${tag}: >1 CPU-on-link option`);
+      if(cpuLink(s.rule)) fails.push(`${tag}: answer puts CPU on the link`);
+      if(!s.auto) items.push({ch:s.choices,ans:s.rule,preset:isPreset});
+    });
+    if(T.agg) aggItems.push({ch:T.agg.choices,ans:T.agg.rule});
+    return T; };
+  const items=[], aggItems=[]; let isPreset=true;
+  // ---- answer slots per preset: aggregate question + scored steps, dealt from shuffled bags ----
+  const slotAll=[0,0,0,0]; let n4=0;
+  const sigSeen=new Set();
+  PRESET_SRC.forEach((src,p)=>{ const T=check(src), sl=[0,0,0,0]; let m=0;
+    const its=[...(T.agg?[{ch:T.agg.choices,ans:T.agg.rule}]:[]),...T.states.slice(0,-1).filter(x=>!x.auto).map(x=>({ch:x.choices,ans:x.rule}))];
+    its.forEach(x=>{ const i=x.ch.indexOf(x.ans); sl[i]++; m++; if(x.ch.length===4){ slotAll[i]++; n4++; } });
+    if(Math.max(...sl)>Math.ceil(m/4)+1) fails.push(`${src}: answer slots ${sl.join('/')} unbalanced`);
+    if(!its.length) fails.push(`${src}: no scored prediction`);
+    // no scored step repeats a transition already scored (earlier in this preset or in an earlier preset)
+    const sigs=new Set();
+    T.states.slice(0,-1).forEach((x,j)=>{ if(x.auto) return; const l=x.L[x.op.line];
+      const sig=(x.op.line==='Z'?T.type+':Z ':'XY ')+x.op.who+x.op.act+' '+l.c+'/'+l.d+'/'+(l.bias||'');
+      if(sigSeen.has(sig)||sigs.has(sig)) fails.push(`${src} #${j+1}: scored step repeats transition ${sig}`); sigs.add(sig); });
+    sigs.forEach(x=>sigSeen.add(x));
+    // scored steps of one preset are not near-duplicates: no two share the same answer messages
+    const ms=T.states.slice(0,-1).filter(x=>!x.auto).map(x=>msgOf(x.rule));
+    // a bias or memory clause shared by every option would give away the outcome the step is about
+    T.states.slice(0,-1).forEach((x,j)=>{ if(!x.auto&&constClauses(x.choices).some(c=>/bias|内存/.test(c))) fails.push(`${src} #${j+1}: constant clause ${constClauses(x.choices).join('|')}`);
+      if(!x.auto&&x.choices.every(c=>stOf(c)===stOf(x.rule))) fails.push(`${src} #${j+1}: every option ends in the same states`);
+      // nor does every option carry the answer's request / snoop (the first message), or all of its messages
+      if(!x.auto&&!noMsg(x.rule)&&(constMsgs(x.choices).includes(msgOf(x.rule).split(' · ')[0])||constMsgs(x.choices).length===msgOf(x.rule).split(' · ').length)) fails.push(`${src} #${j+1}: every option starts with the answer's first message`); });
+    if(new Set(ms).size!==ms.length) fails.push(`${src}: two scored steps with the same answer messages`);
+    const A=AGG[src]; if(p>0&&!A&&!sigs.size) fails.push(`${src}: no interaction of its own`);
+  });
+  const aggSl=[0,0,0,0]; aggItems.forEach(x=>aggSl[x.ch.indexOf(x.ans)]++);
+  if(aggItems.length!==Object.keys(AGG).length||Math.max(...aggSl)>Math.ceil(aggItems.length/4)) fails.push(`aggregate answer slots ${aggSl.join('/')}`);
+  selfTest.aggSlots=aggSl.join('/');
+  // rank of the aggregate answer among its four values: neither "pick the middle" nor "pick an extreme" finds it
+  { const rk=Object.values(AGG).map(A=>[...A.opts].sort((a,b)=>a-b).indexOf(A.opts[0])), mid=rk.filter(x=>x===1||x===2).length;
+    selfTest.aggRanks=rk.join(','); if(mid>Math.ceil(rk.length/2)+1||rk.length-mid>Math.ceil(rk.length/2)+1) fails.push('aggregate answer ranks '+rk.join(',')); }
+  slotAll.forEach((x,i)=>{ const f=x/n4; if(f<0.15||f>0.35) fails.push(`presets: answer in slot ${i+1} of 4 in ${x}/${n4}`); });
+  selfTest.slots=slotAll.join('/')+' of '+n4;
+  isPreset=false; aggItems.length=0;
+  let seed=11; const rnd=()=>{ seed=(seed*1103515245+12345)%2147483648; return seed/2147483648; };
+  for(let t=0;t<400;t++){ const type=1+Math.floor(rnd()*3); const L=3+Math.floor(rnd()*20); const ops=[];
+    while(ops.length<L){ const who=type===3?'c':'cd'[Math.floor(rnd()*2)]; const act=who==='c'?'rwe'[Math.floor(rnd()*3)]:'rw'[Math.floor(rnd()*2)];
+      const line=type===1?'XY'[Math.floor(rnd()*2)]:'XYZ'[Math.floor(rnd()*3)]; ops.push(who+act+line); }
+    check(type+': '+ops.join(' ')); }
+  // ---- simple guessers that know nothing about CXL: tie-broken expected accuracy vs chance ----
+  const acc=(its,g)=>{ let a=0,ch=0; its.forEach(x=>{ const v=g(x.ch), b=Math.max(...v), i=x.ch.indexOf(x.ans); a+=v[i]===b?1/v.filter(y=>y===b).length:0; ch+=1/x.ch.length; });
+    return {a:its.length?a/its.length:0, ch:its.length?ch/its.length:0, n:its.length}; };
+  const gs={};
+  // "rule one option out" guessers are printed but not bounded: the answer is rarely the longest option because a
+  // message-free answer (a local hit) is shorter than any option with messages (see the report)
+  const REPORT_ONLY=new Set(['notLongest','notShortest','notMostMsgs','notFewestMsgs']);
+  for(const [name,g] of Object.entries(GUESS)){ const all=acc(items,g), pre=acc(items.filter(x=>x.preset),g); gs[name]=[pre.a,all.a];
+    if(REPORT_ONLY.has(name)) continue;
+    if(all.a>all.ch+0.02) fails.push(`guesser ${name}: ${(100*all.a).toFixed(1)}% vs chance ${(100*all.ch).toFixed(1)}% on ${all.n} steps`);
+    if(pre.a>pre.ch+0.10) fails.push(`guesser ${name} on presets: ${(100*pre.a).toFixed(1)}% vs chance ${(100*pre.ch).toFixed(1)}%`); }
+  selfTest.guess={gs,n:items.length,nPre:items.filter(x=>x.preset).length,chance:acc(items,GUESS.first).ch,chancePre:acc(items.filter(x=>x.preset),GUESS.first).ch};
+  // aggregate questions: the answer is the run's total on the asked counter; each other option is a named misconception
+  for(const [src,A] of Object.entries(AGG)){ const T=trace(parseInput(src)), g=T.agg;
+    if(!PRESET_SRC.includes(src)) fails.push('agg not a preset '+src);
+    if(!g||T.states.at(-1).cnt[A.count||'cxl']!==A.opts[0]) fails.push('agg answer '+src);
+    if(!g.choices.includes(g.rule)||new Set(g.choices).size!==4) fails.push('agg choices '+src);
+    if(!T.states.slice(0,-1).every((x,j)=>x.auto===!A.predict.includes(j))) fails.push('agg auto flags '+src); }
+  for(const [src,P] of Object.entries(PREDICT_ONLY)){ const T=trace(parseInput(src));
+    if(T.agg||!T.states.slice(0,-1).every((x,j)=>x.auto===!P.includes(j))) fails.push('predict-only auto flags '+src); }
+  want(AGG[PRESET_SRC[1]].count==='snp'&&AGG[PRESET_SRC[1]].opts.join()==='1,2,0,4'&&AGG[PRESET_SRC[1]].predict.length===0,'two directions: snoop-count question 1/2/0/4, all steps auto');
+  want(AGG[PRESET_SRC[2]].opts.join()==='2,8,0,4'&&AGG[PRESET_SRC[2]].opts[1]===2*4&&AGG[PRESET_SRC[2]].predict.join()==='0','device-bias aggregate options 2/8/0/4, step 1 predicted');
+  want(AGG[PRESET_SRC[3]].opts.join()==='14,5,12,10'&&AGG[PRESET_SRC[3]].predict.join()==='1,4','alternating Z: aggregate 14/5/12/10, steps 2 and 5 predicted');
+  { const Z=trace(parseInput(PRESET_SRC[3])).states, c=Z.map(x=>x.result?x.result.msgs.length:0);
+    want(c.slice(0,5).join()==='2,3,2,3,4','alternating Z per-step counts 2,3,2,3,4');
+    want(AGG[PRESET_SRC[3]].opts[1]===c[0]+c[1]&&AGG[PRESET_SRC[3]].opts[2]===14-2&&AGG[PRESET_SRC[3]].opts[3]===2*5,'alternating Z misconceptions: 5 = first flip + one MemRd, 12 = no write-back, 10 = two per access'); }
+  want(AGG[PRESET_SRC[4]].opts.join()==='6,8,4,0'&&AGG[PRESET_SRC[4]].predict.join()==='0,1,2','type 3: options 6/8/4/0, steps 1-3 predicted');
+  want(AGG[PRESET_SRC[5]].opts.join()==='15,10,6,3'&&AGG[PRESET_SRC[5]].opts[1]===2*5&&AGG[PRESET_SRC[5]].predict.join()==='1','ping-pong aggregate options 15/10/6/3, step 2 predicted');
+  want(AGG[PRESET_SRC[6]].opts.join()==='3,15,6,18'&&AGG[PRESET_SRC[6]].predict.length===0,'batched: aggregate only, options 3/15/6/18');
+  { const D0=trace(parseInput(PRESET_SRC[0])); want(!D0.agg&&D0.states.slice(0,-1).map(x=>x.auto).join()==='true,false,false,false,false,false','default: no aggregate question, step 1 shown, steps 2-6 predicted'); }
+  // misconception values of the aggregate options
+  { const T3s=trace(parseInput(PRESET_SRC[4])).states; want(T3s.length-1===4&&AGG[PRESET_SRC[4]].opts[1]===2*4&&T3s[2].result.msgs.length===2&&AGG[PRESET_SRC[4]].opts[2]===T3s.at(-1).cnt.cxl-2,'type 3 misconceptions: 8 = 2 per access, 4 = without the write-back'); }
+  // parse errors are actionable
+  ['','1:','4: cwX','1: cqX','1: crZ','3: drZ','2: deX'].forEach(b=>{ try{ parseInput(b); fails.push('parse accepted '+b); }catch(e){ if(!/[一-龥]/.test(e.message)) fails.push('error not Chinese: '+b); } });
+  // ---- every number / step quoted in the prose ----
+  const R=s=>trace(parseInput(s)).states;
+  const D=R(PRESET_SRC[0]), r=D.slice(0,-1).map(x=>x.result);
+  want(D.length===7,'default has 6 steps');
+  want(r[0].msgs.length===0&&D[1].L.X.c==='M'&&D[1].L.X.cv===1,'step 1: CPU writes X=1, M, no CXL message');
+  want(r[1].msgs.join()==='RdShared,GO-S,H2D 数据'&&D[2].L.X.c==='S'&&D[2].L.X.d==='S'&&r[1].read===1&&D[2].L.X.mem===1,'step 2: RdShared GO-S data, both S, read 1, memory 1');
+  want(D[1].choices.some(c=>c.includes('读到 X=0')),'step 2 offers stale-memory distractor');
+  want(r[2].msgs.join()==='RdOwn,GO(独占),H2D 数据'&&D[3].L.Y.d==='M'&&D[3].L.Y.dv===1,'step 3: RdOwn, device M, Y=1');
+  want(r[3].msgs.join()==='SnpData,RspSFwdM,D2H 数据'&&D[4].L.Y.c==='S'&&D[4].L.Y.d==='S'&&r[3].read===1,'step 4: SnpData RspSFwdM data');
+  want(D[3].choices.some(c=>c.startsWith('无 CXL 消息')&&c.includes('读到 Y=0')),'step 4 offers no-snoop stale distractor');
+  want(r[4].msgs.join()==='RdOwnNoData,GO(独占)'&&D[5].L.X.c==='I'&&D[5].L.X.d==='M'&&D[5].L.X.dv===2,'step 5: RdOwnNoData, CPU I, device M X=2');
+  want(D[4].choices.some(c=>c.startsWith('无 CXL 消息')&&c.includes('CPU S，设备 M')),'step 5 offers silent-S-write distractor');
+  want(r[5].msgs.join()==='SnpInv,RspIFwdM,D2H 数据'&&D[6].L.X.c==='M'&&D[6].L.X.cv===3&&D[6].L.X.mem===2,'step 6: SnpInv RspIFwdM, CPU X=3, memory 2');
+  want(r.filter(x=>x.msgs.length>0).length===5,'default: five of six steps cross the link');
+  want(r.findIndex(x=>x.msgs.some(m=>CH[m]==="H2D Req"))===3&&r.filter(x=>x.msgs.some(m=>CH[m]==="H2D Req")).length===2&&r[5].msgs[0]==='SnpInv','default: first H2D snoop at step 4, second at step 6');
+  want(r.map(x=>x.msgs.length).join()==='0,3,3,3,2,3','default per-step counts 0,3,3,3,2,3');
+  want(D[6].cnt.cxl===14&&D[6].cnt.snp===2&&D[6].cnt.data===4,'default totals 14 msgs / 2 snoops / 4 data');
+  const E1=R(PRESET_SRC[1]), e1=E1.map(x=>x.result);
+  want(e1[1].msgs.join()==='SnpData,RspSFwdM,D2H 数据'&&e1[3].msgs.join()==='RdShared,GO-S,H2D 数据'&&E1[4].cnt.snp===1&&E1[4].cnt.cxl===9,'exp1: step 2 snoop on wire, step 4 not; 9 msgs, 1 snoop');
+  const B1=R(PRESET_SRC[2]), B2=R(PRESET_SRC[3]);
+  want(B1.at(-1).cnt.cxl===2&&B1[0].result.msgs.join()==='RdOwnNoData,MemRdFwd'&&B1.slice(1,4).every(x=>x.result.msgs.length===0),'exp2a: one flip, 2 msgs total');
+  want(B2.at(-1).cnt.cxl===14&&B2[1].result.msgs.join()==='MemRd,MemData,Cmp'&&B2[2].result.msgs.join()==='RdOwnNoData,MemRdFwd'&&B2[4].result.msgs.join()==='RdOwnNoData,MemWrite,Cmp,MemRdFwd','exp2b: 14 msgs; step 5 writes back');
+  want(B2.at(-1).cnt.snp===0&&B1.at(-1).cnt.snp===0,'exp2: no H2D snoops');
+  const T3=R(PRESET_SRC[4]); want(T3.at(-1).cnt.cxl===6&&T3.at(-1).cnt.snp===0&&T3[1].result.msgs.length===0&&T3[2].result.msgs.join()==='MemWrite,Cmp'&&T3[0].result.msgs.join()==='MemRd,MemData'&&T3[3].result.msgs.join()==='MemRd,MemData'&&T3[1].L.Z.c==='E','exp3: steps 1/4 MemRd MemData, step 2 hit on E, step 3 MemWrite Cmp; 6 msgs, 0 snoops');
+  const P=R(PRESET_SRC[5]), Bt=R(PRESET_SRC[6]);
+  want(P.length===7&&P.at(-1).cnt.cxl===15&&P.slice(1,6).every(x=>x.result.msgs.length===3),'exp4: 15 = 3(6-1)');
+  want(Bt.length===3&&Bt.at(-1).cnt.cxl===3,'exp4 batched: 2 steps, 3 msgs');
+  for(let n=2;n<=12;n++){ const ops=[]; for(let i=0;i<n;i++) ops.push(i%2?'dwX':'cwX'); want(R('1: '+ops.join(' ')).at(-1).cnt.cxl===3*(n-1),'ping-pong formula n='+n); }
+  return fails;
+}
+if(typeof window==='undefined'){ const f=selfTest(), G=selfTest.guess, pc=x=>(100*x).toFixed(1)+'%';
+  console.log(`preset answer slots ${selfTest.slots}; aggregate answer slots ${selfTest.aggSlots}; guessers (presets ${G.nPre} steps, chance ${pc(G.chancePre)} / all ${G.n} steps, chance ${pc(G.chance)}):`);
+  for(const [k,[a,b]] of Object.entries(G.gs)) console.log(`  ${k}: ${pc(a)} / ${pc(b)}`); console.log(f.length?'FAIL\n'+f.slice(0,40).join('\n')+(f.length>40?`\n... ${f.length} total`:''):'self-test ok'); if(f.length) process.exitCode=1; }
+</script>
+<script>
+const $=s=>document.querySelector(s);
+const TEXCOL={'#000001':'var(--blue)','#000002':'var(--yellow)','#000003':'var(--teal)','#000004':'var(--red)'};
+function renderTex(){
+  document.querySelectorAll('.tex').forEach(el=>{
+    const tex=el.dataset.src||el.textContent; el.dataset.src=tex;
+    if(window.katex){ try{ katex.render(tex,el,{output:'mathml',displayMode:el.classList.contains('display'),throwOnError:false,colorIsTextColor:true});
+      el.querySelectorAll('[mathcolor]').forEach(n=>{const c=TEXCOL[n.getAttribute('mathcolor').toLowerCase()]; if(c){n.removeAttribute('mathcolor'); n.style.color=c;}}); return; }catch(e){} }
+    el.textContent=tex;
+  });
+}
+$('#openAll').addEventListener('click',()=>document.querySelectorAll('details.more').forEach(d=>d.open=true));
+$('#closeAll').addEventListener('click',()=>document.querySelectorAll('details.more').forEach(d=>d.open=false));
+
+const PRESETS=[{name:'默认：生产者–消费者',src:PRESET_SRC[0]},{name:'两个方向',src:PRESET_SRC[1]},{name:'设备独占 Z',src:PRESET_SRC[2]},{name:'与 CPU 交替用 Z',src:PRESET_SRC[3]},{name:'Type 3 内存扩展',src:PRESET_SRC[4]},{name:'交替写',src:PRESET_SRC[5]},{name:'成批写',src:PRESET_SRC[6]}];
+let T,INP,k=0,rec=new Map(),flash=null,aggDone=false,timer=null;
+// first attempt only: rec maps a step index k (or 'agg') to {guess,ok,scored}; a skipped or already-seen step is kept
+// with scored:false, so stepping back and answering again never changes the score
+const scoreNow=()=>{ let ok=0,n=0; rec.forEach(r=>{ if(r.scored){ n++; if(r.ok) ok++; } }); return {ok,n}; };
+const seen=key=>{ if(!rec.has(key)) rec.set(key,{guess:null,ok:false,scored:false,skipped:true}); };
+const presetBox=$('#presets'), choiceBox=$('#choices');
+PRESETS.forEach((p,j)=>{const b=document.createElement('button');b.className='chip';b.textContent=p.name;b.dataset.p=j;b.addEventListener('click',()=>load(p.src));presetBox.append(b,' ')});
+document.querySelectorAll('[data-load]').forEach(b=>b.addEventListener('click',()=>{load(PRESETS[+b.dataset.load].src);$('#lab').scrollIntoView({behavior:'smooth',block:'start'})}));
+$('#custom').addEventListener('submit',e=>{e.preventDefault();load($('#customInput').value)});
+
+function load(src){
+  let inp; try{ inp=parseInput(src); }catch(err){ const e=$('#err'); e.textContent=err.message; e.hidden=false; return; }
+  stopPlay(); $('#err').hidden=true; $('#customInput').value=src; INP=inp; T=trace(inp); k=0; rec=new Map(); flash=null; aggDone=false;
+  presetBox.querySelectorAll('.chip').forEach(b=>b.setAttribute('aria-pressed',String(PRESETS[+b.dataset.p].src===src)));
+  render();
+}
+const last=()=>T.states.length-1;
+const predicting=()=>$('#predict').checked&&k<last()&&!T.states[k].auto;
+const askingAgg=()=>$('#predict').checked&&!!T.agg&&k===0&&!aggDone;
+const esc=t=>String(t).replace(/&/g,'&amp;').replace(/</g,'&lt;');
+const SF={I:'设备无副本',S:'设备可能有 S',E:'设备独占',M:'设备独占'};
+function tableHTML(s){
+  const type=T.type, rows=type===1?['X','Y']:['X','Y','Z'];
+  const cell=(cls,st,v,note,stale)=>`<td class="${cls}"><div class="cell-s">${st}</div>${v!=null?`<div class="cell-v${stale?' stale':''}">${v}</div>`:''}${note?`<div class="cell-n">${note}</div>`:''}</td>`;
+  let h='<table class="st"><tr><th></th><th>CPU 缓存</th><th>主机记录</th><th>内存</th><th>设备缓存</th></tr>';
+  for(const ln of rows){ const l=s.L[ln], v=s.ver[ln], ch=(s.changed||[]).includes(ln)?' class="changed"':'';
+    h+=`<tr${ch}><td class="ln">${ln}</td>`;
+    h+=cell('cpu',l.c,l.c==='I'?null:`${ln}=${l.cv}`);
+    if(ln==='Z'){
+      h+=type===2?cell('sf',`${l.bias} bias`,null,l.bias==='device'?'主机肯定没有副本':'主机可能有副本'):cell('sf','—',null,'无一致性记录');
+      h+=cell('mem',`${ln}=${l.mem}`,null,'设备内存'+(l.mem!==v?'（旧值）':''));
+      h+=`<td class="na">${type===2?'设备直接读写本地内存':'无缓存'}</td>`;
+    } else {
+      h+=type===3?cell('sf','—',null,'设备没有 CXL.cache'):cell('sf',SF[l.d],null,'snoop filter');
+      h+=cell('mem',`${ln}=${l.mem}`,null,'主机 DRAM'+(l.mem!==v?'（旧值）':''));
+      h+=type===3?'<td class="na">无缓存</td>':cell('dev',l.d,l.d==='I'?null:`${ln}=${l.dv}`);
+    }
+    h+='</tr>'; }
+  return h+'</table>';
+}
+function kind(m){ const ch=CH[m]||''; if(ch==='H2D Req') return 'snp'; if(/数据|MemData|MemWrite/.test(m)) return 'dat'; if(/Req/.test(ch)&&m!=='MemRdFwd') return 'req'; return 'rsp'; }
+function seqSVG(ev,line){
+  const ms=ev.filter(e=>e.m), W=400, hx=58, dx=342, top=34, gap=34, H=top+Math.max(1,ms.length)*gap+10;
+  let g=`<text class="lanelab" x="${hx}" y="14" text-anchor="middle">主机</text><text class="lanelab" x="${dx}" y="14" text-anchor="middle">设备</text>`+
+    `<line class="lane" x1="${hx}" y1="20" x2="${hx}" y2="${H-4}"/><line class="lane" x1="${dx}" y1="20" x2="${dx}" y2="${H-4}"/>`;
+  if(!ms.length) g+=`<text class="empty" x="${W/2}" y="${top+12}" text-anchor="middle">没有 CXL 消息</text>`;
+  ms.forEach((e,i)=>{ const y=top+i*gap+16, kd=kind(e.m), x1=e.up?dx:hx, x2=e.up?hx:dx, ah=e.up?8:-8;
+    g+=`<line class="m m-${kd}" x1="${x1}" y1="${y}" x2="${x2+ah}" y2="${y}"/><path class="t-${kd}" d="M${x2} ${y} l${ah} -5 l0 10 z"/>`+
+       `<text class="ml t-${kd}" x="${W/2}" y="${y-6}" text-anchor="middle">${esc(e.m)} ${line}</text>`+
+       `<text class="ch" x="${e.up?dx-6:hx+6}" y="${y+13}" text-anchor="${e.up?'end':'start'}">${esc(e.ch)}</text>`; });
+  return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="这一步的 CXL 消息序列">${g}</svg>`;
+}
+function invHTML(s){ const b=invariants(s);
+  return b.length?`<span class="bad">✗ ${esc(b.join('；'))}</span>`:`<span class="ok">✓</span> 单写者/多读者 · <span class="ok">✓</span> 每份有效副本都是最新值`; }
+function render(){
+  const s=T.states[k], prev=k>0?T.states[k-1]:null, fb=!!flash, pred=predicting()&&!fb&&!askingAgg();
+  const autoIdx=new Set(T.states.filter(x=>x.auto).flatMap(x=>x.opIdx));
+  const askA=askingAgg()&&!fb;   // while the total is asked, the strip shows the accesses only (no step grouping)
+  $('#ops').innerHTML=INP.ops.map((o,j)=>`<span class="op ${o.who}${autoIdx.has(j)&&!askA?' auto':''}${(s.done||j<s.opIdx[0])?' past':''}${!s.done&&!askA&&s.opIdx.includes(j)?' cur':''}"${autoIdx.has(j)&&!askA?' title="自动演示，不计分"':''}>${o.tok}</span>`).join('');
+  $('#view').innerHTML=tableHTML(s);
+  $('#inv').innerHTML=invHTML(s);
+  $('#seq').innerHTML=seqSVG(s.ev||[],prev?prev.op.line:'');
+  const notes=(s.ev||[]).filter(e=>e.note);
+  $('#notes').innerHTML=(notes.length?notes:[{note:prev?'无':'（尚未开始）'}]).map(e=>`<li>${esc(e.note)}</li>`).join('');
+  $('#ctrs').innerHTML=`累计：CXL 消息 <b>${s.cnt.cxl}</b> · 其中 snoop <b class="k-snp">${s.cnt.snp}</b> · 携带数据 <b class="k-val">${s.cnt.data}</b>`;
+  // the question shown: the aggregate one (before step 1), step k's, or (after answering) the one just answered
+  const agg=(askingAgg()&&!fb)||(fb&&flash.agg), aggQ=agg?T.agg:null;
+  const src=aggQ||(pred?s:(prev||null));
+  choiceBox.innerHTML='';
+  if(src) src.choices.forEach(c=>{ const b=document.createElement('button'); b.type='button'; b.className='choice'; b.textContent=c; b.tabIndex=(pred||agg)&&!fb?0:-1;
+    if(flash){ if(c===flash.guess) b.classList.add(flash.ok?'good':'bad'); if(!flash.ok&&c===flash.ans) b.classList.add('good'); }
+    else if(!pred&&!agg&&c===src.rule) b.classList.add('fired');
+    b.addEventListener('click',()=>guess(c)); choiceBox.append(b); });
+  $('#lab').classList.toggle('predicting',(pred||agg)&&!fb);
+  $('#choicesTitle').textContent=agg?aggQ.q:(pred?'链路上会出现什么，两边变成什么状态？':(prev?(prev.auto&&$('#predict').checked?'刚才这一步的结果（自动演示，不计分）':'刚才这一步的结果'):'下一步'));
+  const autoShow=!src&&!s.done&&s.auto&&$('#predict').checked;
+  $('#nextop').textContent=agg?`整段 ${INP.ops.length} 次访问：${INP.ops.map(o=>o.tok).join(' ')}`:(pred?`第 ${k+1} 步：${s.desc}`:(prev?`第 ${k} 步：${prev.desc}`:(autoShow?`第 ${k+1} 步（自动演示）：${s.desc}`:'')));
+  $('#nextop').hidden=!src&&!autoShow;
+  const onAuto=!fb&&!agg&&k<last()&&s.auto&&$('#predict').checked, restAuto=T.states.slice(k,last()).every(x=>x.auto), autoNext=onAuto&&restAuto;
+  $('#bBack').disabled=k===0; $('#bEnd').disabled=k>=last()||askingAgg();
+  $('#bNext').disabled=k>=last()&&!fb;
+  $('#bNext').textContent=fb?'继续 →':timer?'暂停':autoNext?'播放其余步骤 →':(agg?'跳过，从第 1 步开始 →':(pred?'跳过，直接看答案 →':'下一步 →'));
+  const st=$('#status'), where=agg?`共 ${INP.ops.length} 次访问`:`第 ${k}/${last()} 步`;
+  if(flash) st.innerHTML=(flash.ok?`<span class="good">✓ 正确</span>`:`<span class="bad">✗ 不对</span>，绿色的是正确结果`)+(flash.repeat?(flash.skipped?' · 这一步的答案已经看过，不计分':' · 已经答过，不重复计分'):'')+` · ${where}`;
+  else if(s.done) st.textContent=`结束 · CXL 消息 ${s.cnt.cxl} 条 · snoop ${s.cnt.snp} 次`;
+  else st.textContent=where+(onAuto||timer?(hostOnly(T.type,s.op)?' · 这一步不涉及 CXL.cache，自动演示':' · 自动演示，不计分'):'');
+  const sc=scoreNow(); $('#score').textContent=sc.n?`预测 ${sc.ok}/${sc.n}`:'';
+}
+function answer(key,ans,c){ const r=rec.get(key);
+  if(!r){ rec.set(key,{guess:c,ok:c===ans,scored:true}); return {guess:c,ans,ok:c===ans}; }
+  const g=r.guess!=null?r.guess:c; return {guess:g,ans,ok:g===ans,repeat:true,skipped:!!r.skipped}; }   // shows the first attempt again, score unchanged
+function guess(c){ if(flash) return;
+  if(askingAgg()){ flash={...answer('agg',T.agg.rule,c),agg:true}; aggDone=true; render(); return; }
+  if(!predicting()) return; flash=answer(k,T.states[k].rule,c); k++; render(); }
+function stopPlay(){ if(timer){ clearInterval(timer); timer=null; } }
+function play(){ stopPlay(); timer=setInterval(()=>{ if(k>=last()){ stopPlay(); render(); return; } k++; render(); },1100); render(); }
+function step(d){ stopPlay(); if(flash&&d>0){ flash=null; render(); return; } flash=null;
+  if(d>0&&askingAgg()){ seen('agg'); aggDone=true; render(); return; }
+  if(d>0&&k<last()){ if(T.agg){ seen('agg'); aggDone=true; } if(!T.states[k].auto) seen(k); }   // the answer is now visible
+  k=Math.max(0,Math.min(last(),k+d)); render(); }
+$('#bNext').addEventListener('click',()=>{ if(timer){ stopPlay(); render(); return; }
+  if(!flash&&!askingAgg()&&k<last()&&T.states.slice(k,last()).every(x=>x.auto)&&$('#predict').checked) play(); else step(1); });
+$('#bBack').addEventListener('click',()=>step(-1));
+$('#bReset').addEventListener('click',()=>{stopPlay();k=0;flash=null;aggDone=false;rec=new Map();render()});
+$('#bEnd').addEventListener('click',()=>{ if(askingAgg()) return; stopPlay(); flash=null;
+  if(T.agg){ seen('agg'); aggDone=true; } for(let j=k;j<last();j++) if(!T.states[j].auto) seen(j); k=last(); render(); });
+$('#predict').addEventListener('change',()=>{stopPlay();flash=null;render()});
+document.addEventListener('keydown',e=>{ if(e.target.closest('input,textarea'))return; if(e.key==='ArrowRight')step(1); if(e.key==='ArrowLeft')step(-1); });
+renderTex();
+load(PRESETS[0].src);
+</script>

@@ -1,0 +1,817 @@
+<meta charset="utf-8">
+<title>Tile IR 字节码</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Noto+Sans+SC:wght@400;500;700&family=Noto+Serif+SC:wght@600;900&display=swap">
+<style>
+/* Layout: one reading column (≤720px) interleaved with a wide "stage" (≤1080px); sticky top bar */
+/* Semantic colors: blue = payload values / data bytes / 7-bit groups, yellow = current field (focus),
+   teal = offsets, counts and table indices, brown = 0xcb envelope padding, red = continuation bit / invalid, green = correct */
+:root{
+  --bg:#f3f5f6; --panel:#ffffff; --stage:#e9eef1; --ink:#1a1e23; --muted:#5a6570; --line:#d3dae0;
+  --blue:#1b7aa0; --yellow:#a07400; --teal:#0d7c66; --red:#c0392b; --green:#3b8226; --brown:#985a1c;
+  --f-body:"Noto Sans SC", -apple-system, "PingFang SC", system-ui, sans-serif;
+  --f-head:"Noto Serif SC", "Songti SC", serif;
+  --f-mono:"JetBrains Mono", ui-monospace, Menlo, monospace;
+}
+@media (prefers-color-scheme: dark){ :root:not([data-theme="light"]){
+  --bg:#101317; --panel:#171b21; --stage:#0b0e11; --ink:#e7e5e0; --muted:#97a1ab; --line:#29303a;
+  --blue:#58c4dd; --yellow:#f0d25a; --teal:#5cd0b3; --red:#fc6255; --green:#83c167; --brown:#d1955b; color-scheme:dark } }
+:root[data-theme="dark"]{
+  --bg:#101317; --panel:#171b21; --stage:#0b0e11; --ink:#e7e5e0; --muted:#97a1ab; --line:#29303a;
+  --blue:#58c4dd; --yellow:#f0d25a; --teal:#5cd0b3; --red:#fc6255; --green:#83c167; --brown:#d1955b; color-scheme:dark }
+
+body{background:var(--bg);color:var(--ink);font-family:var(--f-body);font-size:16px;line-height:1.75;
+  padding-left:max(16px, env(safe-area-inset-left, 0px));padding-right:max(16px, env(safe-area-inset-right, 0px))}
+body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top, 0px);z-index:10;background:var(--bg)}
+.top{position:sticky;top:env(safe-area-inset-top, 0px);z-index:5;background:var(--bg);border-bottom:1px solid var(--line);
+  display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;justify-content:space-between;padding-block:10px;max-width:1080px;margin:0 auto}
+.crumb{font-size:13px;color:var(--muted);letter-spacing:.04em}
+.crumb b{color:var(--ink);font-weight:500}
+main{max-width:1080px;margin:0 auto;padding-block:8px 80px}
+.col{max-width:720px;margin:0 auto}
+.kicker{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--blue);margin:40px 0 4px}
+h1{font-family:var(--f-head);font-weight:900;font-size:clamp(30px,5vw,44px);line-height:1.2;margin:0 0 12px;text-wrap:balance}
+h2{font-family:var(--f-head);font-weight:600;font-size:22px;margin:48px 0 8px;text-wrap:balance}
+h3{font-size:12px;font-weight:500;letter-spacing:.1em;color:var(--muted);margin:0 0 8px}
+p{margin:10px 0}
+.lede{font-size:18px;color:var(--muted)}
+code,.mono{font-family:var(--f-mono);font-size:.9em}
+.tex.display{display:block;overflow-x:auto;padding:6px 0;margin:6px 0;font-size:1.12em}
+math{font-family:"STIX Two Math","Cambria Math","Latin Modern Math",math}
+.k-blue{color:var(--blue)} .k-yellow{color:var(--yellow)} .k-teal{color:var(--teal)} .k-red{color:var(--red)} .k-brown{color:var(--brown)}
+.takeaway{border-top:2px solid var(--ink);border-bottom:1px solid var(--line);padding:10px 0;margin:24px 0;font-weight:500}
+pre.code{font-family:var(--f-mono);font-size:13px;line-height:1.6;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 12px;overflow-x:auto}
+ul.plain{padding-left:1.2em;margin:8px 0} ul.plain li{margin:4px 0}
+.loadrow{margin:12px 0 4px}
+.tbl{overflow-x:auto;margin:8px 0}
+.tbl table{border-collapse:collapse;font-size:14px;min-width:100%}
+.tbl th,.tbl td{border-bottom:1px solid var(--line);padding:4px 10px;text-align:left;vertical-align:top}
+.tbl th{font-weight:500;color:var(--muted);font-size:13px}
+.tag{display:inline-block;font-size:12px;border:1px solid var(--line);border-radius:6px;padding:0 6px;color:var(--muted);margin-left:4px;vertical-align:1px}
+
+/* content tree */
+details.more{margin:10px 0;border-left:1px solid var(--line);padding-left:14px}
+details.more>summary{cursor:pointer;list-style:none;color:var(--blue);font-weight:500;font-size:15px;padding:2px 0;display:flex;gap:8px;align-items:baseline}
+details.more>summary::-webkit-details-marker{display:none}
+details.more>summary::before{content:"+";font-family:var(--f-mono);color:var(--muted);width:1ch;flex:none}
+details.more[open]>summary::before{content:"−"}
+details.more>summary:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+details.more>.body{padding:2px 0 6px}
+details.more>.body>p:first-child{margin-top:4px}
+details.more details.more>summary{font-size:14.5px}
+.treebtns{display:flex;gap:6px}
+
+/* stage */
+.stage{background:var(--stage);border:1px solid var(--line);border-radius:14px;padding:18px;margin:24px 0;position:relative}
+.stage-head{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:14px}
+.chip{font:inherit;font-size:13px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:4px 10px;cursor:pointer}
+.chip[aria-pressed="true"]{border-color:var(--blue);color:var(--blue)}
+.chip:focus-visible,.btn:focus-visible,.choice:focus-visible,input:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+#presets{display:flex;flex-wrap:wrap;gap:6px}
+#custom{display:flex;gap:6px;flex:1 1 260px;min-width:0}
+#custom input{flex:1;min-width:0;font-family:var(--f-mono);font-size:13px;padding:4px 8px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--ink)}
+.err{color:var(--red);font-size:13px;margin:0 0 10px}
+.pane{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px;min-width:0}
+.lab{display:grid;grid-template-columns:minmax(0,1fr) 290px;gap:14px;align-items:start}
+@media (max-width:760px){.lab{grid-template-columns:minmax(0,1fr)}}
+.leftcol{display:grid;gap:14px;min-width:0}
+.choices{display:grid;gap:6px}
+.choice{font:inherit;font-family:var(--f-mono);font-size:14px;text-align:left;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:6px 10px;cursor:default}
+.predicting .choice{cursor:pointer}
+.predicting .choice:hover{border-color:var(--yellow)}
+.choice.good{border-color:var(--green);box-shadow:0 0 0 2px var(--green)}
+.choice.bad{border-color:var(--red);box-shadow:0 0 0 2px var(--red)}
+.controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:16px}
+.btn{font:inherit;font-size:14px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:5px 12px;cursor:pointer}
+.btn.primary{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.btn:disabled{opacity:.4;cursor:default}
+.toggle{display:flex;gap:6px;align-items:center;font-size:14px;margin-left:4px}
+.status{flex:1 1 220px;font-size:14px;color:var(--muted);min-width:0}
+.status .good,.side .good{color:var(--green)} .status .bad,.side .bad{color:var(--red)}
+.score{font-family:var(--f-mono);font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
+.prereq{font-size:13px;color:var(--muted);margin:-2px 0 0}
+.prereq:empty{display:none}
+.prereq a,.dag a{color:var(--blue)}
+.dag{margin-top:56px;border-top:1px solid var(--line);padding-top:14px;display:grid;gap:6px;font-size:13px;color:var(--muted)}
+.dag .row{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline}
+.dag .lbl{min-width:3.5em}
+.dag .none{opacity:.7}
+@media (prefers-reduced-motion: reduce){*{animation:none!important;transition:none!important}}
+
+/* byte strip (hex dump, 16 per row, absolute offsets) */
+.scroll{overflow-x:auto;min-width:0}
+.strip{display:grid;grid-template-columns:40px repeat(var(--cols,16),30px);gap:3px 2px;font-family:var(--f-mono);font-size:13px;width:max-content}
+.strip .off{color:var(--muted);font-size:11px;align-self:center;text-align:right;padding-right:6px}
+.strip .b{height:30px;display:flex;align-items:center;justify-content:center;border:1px solid var(--line);border-radius:4px;background:var(--panel);position:relative}
+.strip .b.q4{margin-left:5px}
+.strip .b.empty{border-style:dashed;opacity:.35}
+.strip .b.hdr{color:var(--muted)}
+.strip .b.env{color:var(--ink);font-weight:600}
+.strip .b.idx{color:var(--teal)}
+.strip .b.data{color:var(--blue)}
+.strip .b.val{color:var(--blue)}
+.strip .b.end{color:var(--ink);font-weight:600}
+.strip .b.pad{color:var(--brown);background:repeating-linear-gradient(135deg,transparent 0 5px,color-mix(in oklab,var(--brown) 22%,transparent) 5px 7px),var(--panel)}
+.strip .b.unk{color:var(--muted);background:repeating-linear-gradient(135deg,transparent 0 5px,color-mix(in oklab,var(--muted) 30%,transparent) 5px 7px),var(--panel)}
+.strip .b.cur{border-color:var(--yellow);box-shadow:0 0 0 2px var(--yellow)}
+.strip .b.al::before{content:"";position:absolute;left:-4px;top:-3px;bottom:-3px;border-left:2px solid var(--yellow)}
+@media (max-width:480px){.strip{grid-template-columns:30px repeat(var(--cols,16),28px)}.strip .b{height:28px;font-size:12px}.stage{padding:12px}}
+.legend{font-size:12px;color:var(--muted);margin-top:8px}
+/* field list */
+.fields{max-height:300px;overflow:auto;font-size:13px}
+.fields table{border-collapse:collapse;width:100%}
+.fields td{padding:3px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+.fields td.at{font-family:var(--f-mono);color:var(--muted);white-space:nowrap;font-size:12px}
+.fields td.nm{min-width:7em}
+.fields td.bx{font-family:var(--f-mono);font-size:12px;min-width:9em;overflow-wrap:anywhere}
+.fields tr.now td{background:color-mix(in oklab,var(--yellow) 16%,transparent)}
+.fields tr.todo td{opacity:.6}
+.fields .grp-env .nm{font-weight:600}
+.fields .grp-idx .nm{color:var(--teal)}
+.fields .grp-data .nm,.fields .grp-val .nm{color:var(--blue)}
+.fields .grp-pad .nm{color:var(--brown)}
+/* side pane */
+.side{font-size:14px;display:grid;gap:10px}
+.side>*{min-width:0}
+.side .note,.groups .muted{overflow-wrap:anywhere}
+.side .sec{border-top:1px solid var(--line);padding-top:8px}
+.side .sec:first-child{border-top:0;padding-top:0}
+.side code{font-size:12px;overflow-wrap:anywhere}
+.side .q{font-weight:500}
+.side .note{font-size:13.5px;line-height:1.65}
+.groups{font-family:var(--f-mono);font-size:12.5px;display:grid;gap:3px}
+.groups .g{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.groups .g.cur{background:color-mix(in oklab,var(--yellow) 18%,transparent);border-radius:4px}
+.groups .cb{color:var(--red);font-weight:600}
+.groups .bits{color:var(--blue)}
+.groups .muted{color:var(--muted)}
+p code,li code,.body code{overflow-wrap:anywhere}
+</style>
+
+<div class="top">
+  <div class="crumb">Tile IR 课程 · <b>Tile IR 字节码</b></div>
+  <div class="treebtns"><button class="chip" id="openAll">全部展开</button><button class="chip" id="closeAll">全部收起</button></div>
+</div>
+
+<main>
+<div class="col">
+  <p class="kicker">CUDA Tile IR · Binary Format</p>
+  <h1>Tile IR 字节码：整数、段与对齐</h1>
+  <p class="lede">一个 Tile IR 模块落盘时是一串字节：12 字节的头，若干个带长度的段，最后一个 <code>00</code>。这一课只讲一件事：这串字节怎样逐字节写出来，也就是整数用 varint / ZigZag 编码，段用“id、长度、对齐、填充、载荷”封装，表用 offset 数组切分。</p>
+  <p class="prereq"><!--PREREQ--><!--/PREREQ--></p>
+
+  <h2>问题：文本 IR 里的数字怎样落成字节</h2>
+  <p>文本形式的 Tile IR 里，一条创建张量视图的语句是这样的（规范 Syntax 与 Operations 章的写法）：</p>
+<pre class="code">%a1 = make_tensor_view %base, shape = [32, 32], strides = [32, 1] : tensor_view&lt;32x32xf32, strides=[32,1]&gt;</pre>
+  <p>编译器、驱动之间传递的不是这行文字，而是 Binary Format 一章定义的<b>字节码</b>。规范开篇说：字符串、类型、常量、SSA 值（每个运算结果的编号）、调试信息的引用一律是整数下标，指向相应的表或作用域。于是这行语句里出现的东西，最后几乎都变成整数：</p>
+  <ul class="plain">
+    <li>类型 <code>tensor_view&lt;…&gt;</code> 在<b class="k-teal">类型表</b>里占一项，语句只记它的下标；</li>
+    <li>类型表项里记着一个类型 tag（TensorView 是 14）、元素类型 <code>f32</code> 的表下标、shape 和 strides 两个整数数组等；</li>
+    <li>数组的长度、各种计数和下标大多很小，但个别字段可能很大；也有字段需要存负数。</li>
+  </ul>
+  <p>所以字节码要解决三件事：小整数要短、负数要能写、一个文件要能分成可定位的几块。分别对应本课的三个部件：<b>varint</b>、<b>ZigZag</b>、<b>段封装</b>。</p>
+  <details class="more"><summary>规范自己说明的边界</summary><div class="body">
+    <p>Binary Format 一章开头有一段警告：本章给出公共的字节码外壳（envelope）、各段的一般布局和公开的类型 tag 表，但还不是一份可以独立实现的完整规范。完整的 opcode 与逐操作载荷表、常量池条目的确切编码、若干属性载荷和枚举值都没有写进这一章；这些以公开源码仓库里的 opcode 注册表和读写器实现为准。其中“操作编码”一节明确标为 informative（说明性）。</p>
+    <p>本课只用这一章里写明的部分：基本编码、文件头、段外壳、表段布局。凡是页面没写死的地方，本课都会标出来。</p>
+  </div></details>
+
+  <h2>无符号 varint：每字节 7 位，低位在前</h2>
+  <p>规范规定：除非字段明确写成定宽，否则一律是<b>无符号 varint</b>，即 64 位值的规范（canonical）无符号 LEB128 编码。把值 v 按 7 位一组切开，最低的一组先写；每个字节的低 7 位是一组 <span class="tex">\color{#000001}{g_i}</span>，最高位（bit 7）表示“后面还有字节”：</p>
+  <div class="tex display">v = \sum_{i=0}^{n-1} \color{#000001}{g_i}\cdot 2^{7i},\quad 0\le \color{#000001}{g_i} &lt; 128,\qquad \text{byte}_i = \color{#000001}{g_i} + \color{#000004}{128\cdot[\,i&lt;n-1\,]}</div>
+  <p>“规范”指取最短的表示，因此字节数由 v 的有效位数决定（bitlen(0) 记为 0）：</p>
+  <div class="tex display">n(v) = \max\!\left(1,\ \left\lceil \operatorname{bitlen}(v)/7 \right\rceil\right)</div>
+  <p>规范给的例子是 0 写成单个 <code>00</code>。伪代码就是一个 do-while：取低 7 位，右移 7 位，若还有剩余就把这个字节的最高位置 1。</p>
+<pre class="code">encode_uvarint(value):
+  do:
+    byte = value &amp; 0x7f
+    value = value &gt;&gt; 7
+    if value != 0:
+      byte = byte | 0x80
+    emit(byte)
+  while value != 0</pre>
+  <details class="more"><summary>LEB128 从哪里来，“规范形式”为什么重要</summary><div class="body">
+    <p>以下是通用背景，不是 Tile IR 页面的内容：LEB128（Little-Endian Base 128）最早出现在 DWARF 调试信息格式里，后来被 WebAssembly、Android DEX 等二进制格式沿用。它的好处是小数字占 1 个字节，而且不需要预先知道值有多大。</p>
+    <p>同一个值其实有多种 LEB128 写法：例如 <code>80 00</code> 按上面的求和公式也等于 0，只是多了一个高位全 0 的组。规范要求最短形式，于是每个值的编码唯一。由此可以推断（页面没有这样说）：varint 本身不会让两个写出器对同一数值写出不同的字节。</p>
+    <p>页面只说规范编码是最短形式，没有说读取器是否必须拒绝非最短形式。本课的解码器（实验台的检验器）选择严格做法：拒绝 <code>80 00</code> 这种写法，这是<b>本课的选择</b>，不是页面的规定。</p>
+  </div></details>
+
+  <h2>有符号 varint：先 ZigZag，再 varint</h2>
+  <p><code>signed_varint</code> 先把 64 位有符号整数用 <b>ZigZag</b> 映射成无符号数，再按上面的规则编码：</p>
+  <div class="tex display">\operatorname{zigzag}(n) = \begin{cases} 2n &amp; n \ge 0\\ -2n-1 &amp; n &lt; 0\end{cases}</div>
+  <p>规范的例子：0、−1、1、−2 依次映射为 0、1、2、3。正负数交替排在一条数轴上，绝对值小的数映射到小的无符号数。</p>
+  <p>不这样做会怎样：−1 的 64 位二补码是 64 个 1，若直接当作无符号数，它是最大的 64 位值，按 n(v) 要用很多个字节。ZigZag 让“绝对值小”而不是“无符号值小”决定长度。</p>
+  <p>页面定义了 signed_varint，但没有列出哪些字段使用它。tensor view 的 shape / strides 里表示“动态”的 −1 并不走 ZigZag：它存在定宽的 <code>int64</code> 数组里。</p>
+  <details class="more"><summary>位运算写法与来历</summary><div class="body">
+    <p>在 64 位二补码里，ZigZag 也常写成 <code>(n &lt;&lt; 1) ^ (n &gt;&gt; 63)</code>（算术右移）。推导：n ≥ 0 时 <code>n &gt;&gt; 63 = 0</code>，结果是 2n；n &lt; 0 时 <code>n &gt;&gt; 63</code> 是全 1，异或全 1 等于按位取反，而</p>
+    <div class="tex display">\lnot(2n) = -2n-1 \pmod{2^{64}}</div>
+    <p>两种写法因此一致。Tile IR 页面只给出上面的分段定义，位运算写法是本课的推导。作为通用背景（不是 Tile IR 页面的内容）：这个技巧随 Google 的 Protocol Buffers（<code>sint32</code> / <code>sint64</code>）流行开来。</p>
+  </div></details>
+
+  <h2>定宽整数</h2>
+  <p>字段类型里写明宽度的（如 <code>uint8</code>、<code>uint16</code>、<code>uint32</code>、<code>int64</code>）是定宽整数，宽于一个字节时一律<b>小端</b>：最低字节在前。例如 <code>uint32</code> 的 260 = 256 + 4 写成 <code>04 01 00 00</code>。表的 offset 数组、文件头的 tag 都是定宽的。</p>
+  <details class="more"><summary>le_array：计数仍是 varint</summary><div class="body">
+    <p>定宽元素的数组用 <code>le_array&lt;T&gt;</code> 表示：先一个 varint 计数，再 count 个定宽小端元素。所以字段名即使只叫 shape 或 strides，前面也有一个计数。</p>
+<pre class="code">le_array&lt;T&gt; {
+  count: varint
+  elements: T[count]       // fixed-width, little-endian
+}</pre>
+    <p>有符号元素用二补码定宽表示。在 <code>int64</code> 的 tensor view shape / strides 数组里，动态值 <code>?</code> 就是 −1，即 <code>ff ff ff ff ff ff ff ff</code>。shape 与 strides 的含义见“Tensor View 与 Partition View”。</p>
+  </div></details>
+
+  <h2>文件：头、段、结束标记</h2>
+  <p>文件由三部分组成：固定的头、一串段、结束标记。头恰好 12 字节：</p>
+<pre class="code">header {
+  magic:   byte[8] = 7f 54 69 6c 65 49 52 00  // "\x7fTileIR\x00"
+  major:   uint8
+  minor:   uint8
+  tag:     uint16                         // little-endian
+}</pre>
+  <p>页面写明：表示方式随版本变化的字段，按这个头里的版本解释；版本本身不是 varint。tag 是同一 major.minor 之内的字节码修订序号，未打 tag 的公开版本记 0。版本 13.4、未打 tag 时，后 4 字节是 <code>0d 04 00 00</code>。</p>
+  <details class="more"><summary>版本号 X.Y.tag 的含义</summary><div class="body">
+    <p>Stability 一章（11.1）规定：Tile IR 版本 X.Y 标识一个抽象 IR 语义与字节码兼容级别，不对文本 MLIR 语法做版本承诺。文件头把它记为 major.minor.tag，major、minor 对应 X、Y；tag 给同一 IR 版本内的字节码修订排序，未打 tag 的公开版本用 0。</p>
+    <p>每个操作、类型、属性都标有它最早合法的版本；一个程序的最低版本是它用到的所有构造的版本的最大值：</p>
+    <div class="tex display">\operatorname{ver}_{\min}(\text{程序}) = \max_{c\,\in\,\text{程序用到的构造}} \operatorname{ver}(c)</div>
+    <p>生产者不能写出比目标字节码版本更新的构造。字节码本身也随版本变化：例如类型表里 Pointer 和 TensorView 的载荷在 13.4 起多了一个 <code>optional_flags</code> varint，Producer 段从 13.3 起才有。读取器拒绝超出自己支持范围的版本。</p>
+  </div></details>
+
+  <p>每个普通段（ID 1 到 7）都套着同一个外壳：</p>
+<pre class="code">section {
+  id_and_alignment: byte   // bits 0..6: section ID; bit 7: has alignment
+  payload_length: varint   // excludes alignment and padding
+  alignment: varint?       // present when bit 7 is set
+  padding: byte[]          // 0xcb until the payload address is aligned
+  payload: byte[payload_length]
+}</pre>
+  <p>第一个字节把段 ID 和“是否带对齐”压在一起：</p>
+  <div class="tex display">\text{id\_and\_alignment} = \text{id} + 128\cdot[\text{带对齐}]</div>
+  <p><b>payload_length</b> 只数载荷，不数对齐字段，也不数外壳里的 cb 填充（页面原注释 “excludes alignment and padding”，注释写在外壳结构里，指的是外壳的 alignment 与 padding 两个字段）。载荷 <code>byte[payload_length]</code> 的内部布局由各段自己定义，比如下面表段里的那段 padding 属于载荷，计入 payload_length。带对齐时，alignment 是非零的 2 的幂 a；填充字节是 <code class="k-brown">0xcb</code>，个数由<b>对齐字段之后的绝对文件偏移</b> p 决定：</p>
+  <div class="tex display">\color{#000002}{\text{pad}} = (-p) \bmod a,\qquad \text{载荷起点} = p + \color{#000002}{\text{pad}} \equiv 0 \pmod a</div>
+  <p>结束标记是单个字节 <code>00</code>：没有长度、没有对齐、没有载荷，必须是文件的最后一个字节。缺少它、它带了对齐位、或它后面还有数据，文件都非法。</p>
+  <details class="more"><summary>段 ID、写出顺序与非法情形</summary><div class="body">
+    <div class="tbl"><table>
+      <thead><tr><th>ID</th><th>名称</th><th>页面说明</th></tr></thead>
+      <tbody>
+        <tr><td>0x01</td><td>String</td><td>驻留的 UTF-8 字节串；当前读取器要求必须有</td></tr>
+        <tr><td>0x02</td><td>Function</td><td>函数元数据与按长度界定的函数体；当前读取器要求必须有</td></tr>
+        <tr><td>0x03</td><td>Debug</td><td>可选：位置序列与调试属性</td></tr>
+        <tr><td>0x04</td><td>Constant</td><td>可选：外置常量数据</td></tr>
+        <tr><td>0x05</td><td>Type</td><td>驻留的类型定义；当前写出器总会写这一段</td></tr>
+        <tr><td>0x06</td><td>Global</td><td>可选：模块级全局变量</td></tr>
+        <tr><td>0x07</td><td>Producer</td><td>可选：生产者字符串的引用，13.3 起</td></tr>
+      </tbody>
+    </table></div>
+    <p>ID 0 留给结束标记。一个合规文件里每个 ID 至多出现一次。虽然每个段的载荷都有长度、读取器技术上能整段略过它，当前格式仍把<b>未知 ID 和重复 ID 判为非法</b>。</p>
+    <p>当前写出器按 Global、Function、Constant、Debug、Type、Producer、String 的顺序写段，省略为空的可选段，最后写结束标记。读取器先收集所有段，再按依赖顺序处理，所以普通段不必按写出顺序出现。</p>
+  </div></details>
+
+  <h2>表段：offset 数组切分一个数据块</h2>
+  <p>String、Type、Constant 三个段的载荷是“计数 + 填充 + offset 数组 + 一整块数据”。String 段：</p>
+<pre class="code">string_section {
+  count: varint
+  padding: byte[]          // align offsets to 4 bytes
+  offsets: uint32[count]
+  data: byte[]             // concatenated UTF-8 byte strings
+}</pre>
+  <p>offset 相对数据块开头，不相对段开头。第 i 项占数据块的一个半开区间，最后一项一直到数据块末尾。字符串<b>没有终止符</b>，长度完全由区间决定：</p>
+  <div class="tex display">\text{entry}_i = \color{#000001}{\text{data}}\big[\,\color{#000003}{\text{off}_i},\ \color{#000003}{\text{off}_{i+1}}\big),\qquad \color{#000003}{\text{off}_{\text{count}}} := |\color{#000001}{\text{data}}|</div>
+  <p>Type 段的布局相同（offset 也是 <code>uint32</code>、对齐到 4），Constant 段的 offset 是 <code>uint64</code>、对齐到 8。</p>
+  <p>表内这段 padding 有两件事页面没写：它“对齐到 4”是相对文件开头还是相对载荷开头，以及填充字节取什么值（<code>0xcb</code> 只在段外壳里规定过）。本课的处理是：只构造段对齐 a 是 4 的倍数的 String 段，这时载荷起点本身是 4 的倍数，两种读法给出同样的字节数；填充值则画成 <b>?</b>，不写成具体数字。</p>
+  <details class="more"><summary>类型表：引用是表下标，不是 tag</summary><div class="body">
+    <p>类型表每一项以一个 varint 的 type tag 开头，后面的内容由 tag 和版本决定。公开 tag 表里，标量类型是 i1 0、i8 1、i16 2、i32 3、i64 4、f16 5、bf16 6、f32 7、tf32 8、f64 9，复合类型有 Pointer 12、Tile 13、TensorView 14 等。</p>
+    <p>复合类型的载荷里，<code>element_type</code> 是一个 varint，按本章开头“类型的引用是表下标”的总述，它指向类型表里的另一项，而不是直接写 tag。设类型表第 0 项是 <code>f32</code>，第 1 项是 <code>tile&lt;4x8xf32&gt;</code>（本课构造的例子）：</p>
+<pre class="code">tile_payload { element_type: varint;  shape: le_array&lt;int64&gt; }
+
+项 0  f32            : 07
+项 1  tile&lt;4x8xf32&gt;  : 0d  00  02  04 00 00 00 00 00 00 00  08 00 00 00 00 00 00 00
+                       tag 下标 计数 shape[0] = 4 (int64)      shape[1] = 8 (int64)</pre>
+    <p>第 1 项的第二个字节是 <code class="k-teal">00</code>（第 0 项），不是 f32 的 tag <code>07</code>。类型因此可以层层嵌套而不重复存储：所有用到 f32 的复合类型都指向同一项。</p>
+    <details class="more"><summary>类型载荷也随版本变化</summary><div class="body">
+      <p>13.4 起，Pointer 和 TensorView 的载荷以一个 <code>optional_flags</code> varint 开头，bit 0 置位时在必需字段之后写一个指针通信属性；更早的版本两者都没有。PartitionView 的可选 padding 值在 13.3 前用一个存在性字节表示，13.3 起改由 <code>optional_flags</code> 的 bit 0 控制。同一种类型在不同版本的文件里字节不同，所以读取器必须先读出头里的版本（这层因果是本课的推断）。</p>
+    </div></details>
+  </div></details>
+
+  <h2>实验台</h2>
+  <p>默认例子是一个<b>片段</b>，不是完整的合法文件：版本 13.4.0 的 12 字节头，一个 String 段（对齐 a = 8，两个字符串 <code>vadd</code> 与 <code>demo-writer</code>），然后是结束标记。它缺 Function 段（存函数元数据和函数体的段），而页面写明当前读取器要求这一段；一个只含零个函数的 Function 段是否合法，页面没有说，所以本课不去补它。字符串和对齐值都是本课构造的例子。</p>
+  <p>问题依次是：String 段的第一个字节、payload_length、外壳填充的个数、表内填充的个数、offsets[1] 的 4 个字节。</p>
+  <p>实验台是简化模型：它按文件中的字节顺序逐字段写出。真实写出器必须先把载荷编好，才知道 payload_length 写多少。表内填充的值画成 ?，偏移一律是十进制的绝对文件偏移。写完后，一个独立的解码器把字节读回字段，与输入对照。</p>
+</div>
+
+<section class="stage" id="lab" aria-label="Tile IR 字节码实验台">
+  <div class="stage-head">
+    <div role="group" aria-label="预设" id="presets"></div>
+    <form id="custom"><input id="customInput" aria-label="自定义：u: 无符号值 / s: 有符号值 / str a=对齐 p=Producer: 字符串|字符串" spellcheck="false"><button class="chip" type="submit">载入</button></form>
+  </div>
+  <p class="err" id="err" hidden></p>
+  <div class="lab">
+    <div class="leftcol">
+      <div class="pane"><h3 id="stripTitle">字节条 · 行首 = 绝对偏移 · 黄框 当前字段 · 黄竖线 段对齐边界 · 棕斜线 cb 填充 · 灰斜线 ? 值未规定</h3><div class="scroll"><div class="strip" id="strip"></div></div></div>
+      <div class="pane"><h3>待编码的字段 · ? = 还没算出的派生值 · 黄底 = 下一步</h3><div class="fields" id="fields"></div></div>
+    </div>
+    <div class="pane side" id="side"></div>
+  </div>
+  <div class="controls">
+    <button class="btn" id="bReset" title="重置">⟲</button>
+    <button class="btn" id="bBack" title="上一步 (←)">← 上一步</button>
+    <button class="btn primary" id="bNext" title="下一步 (→)">下一步 →</button>
+    <button class="btn" id="bEnd">到结尾</button>
+    <label class="toggle"><input type="checkbox" id="predict" checked> 先预测</label>
+    <span class="status" id="status" aria-live="polite"></span>
+    <span class="score" id="score"></span>
+  </div>
+</section>
+
+<div class="col">
+  <h2>实验一：300 与 2<sup>64</sup>−1 各占几个字节</h2>
+  <p>不写文件，只写两个无符号 varint 字段：300，以及 64 位能表示的最大值 2<sup>64</sup>−1。它们各占几个字节，首尾两个字节分别是什么？</p>
+  <div class="loadrow"><button class="chip" data-load="1">在实验台载入实验一</button></div>
+  <p>300 有 9 个有效位，<span class="tex">\lceil 9/7\rceil = 2</span>。按组切开：</p>
+  <div class="tex display">300 = \color{#000001}{44} + \color{#000001}{2}\cdot 128 \;\Rightarrow\; \texttt{2c}\,|\,\color{#000004}{\texttt{80}} = \texttt{ac},\quad \texttt{02}</div>
+  <p>低位组在前，所以是 <code>ac 02</code>，而不是按大端读出来的 <code>01 2c</code>。2<sup>64</sup>−1 有 64 个有效位，<span class="tex">\lceil 64/7\rceil = 10</span>：前 9 组都是 7 个 1，写成 <code>ff</code>；第 10 组只剩 64 − 63 = 1 位，写成 <code>01</code>。这正是页面给的例子，也解释了页面的另两句话：编码长 1 到 10 字节；10 字节时第 10 个字节的载荷至多为 1。</p>
+
+  <h2>实验二：ZigZag 下的 −1、1、−64、64</h2>
+  <p>四个 <code>signed_varint</code>：−1、1 是页面给过的例子，−64 和 64 是新的。−64 和 64 经 ZigZag 映射成什么？它们绝对值相同，编码长度也相同吗？</p>
+  <div class="loadrow"><button class="chip" data-load="2">在实验台载入实验二</button></div>
+  <p>−1、1 映射为 1、2，各占一个字节 <code>01</code>、<code>02</code>。−64 映射为 <span class="tex">-2\cdot(-64)-1 = 127</span>，仍是 1 个字节 <code>7f</code>；64 映射为 <span class="tex">2\cdot 64 = 128</span>，已经有 8 个有效位，要 2 个字节 <code>80 01</code>。</p>
+  <p>边界在无符号的 127 与 128 之间：127 → <code>7f</code>，128 → <code>80 01</code>。换回有符号，1 字节的 signed_varint 恰好覆盖</p>
+  <div class="tex display">\operatorname{zigzag}(n) \le 127 \iff -64 \le n \le 63</div>
+  <p>不对称的原因是 ZigZag 把负数放在奇数位：−64 落到 127，64 落到 128。</p>
+
+  <h2>实验三：同一个段，换一个起点</h2>
+  <p>在 String 段前面加一个 Producer 段（13.3 起才有的可选段，载荷只是一个字符串表下标，这里指向第 1 个字符串 <code>demo-writer</code>）。本课构造的这个 Producer 段不带对齐。String 段的内容、对齐都和默认例子一样，顺序也符合写出器的“Producer 在 String 之前”。String 段的外壳填充这次是几个字节？</p>
+  <div class="loadrow"><button class="chip" data-load="3">在实验台载入实验三</button></div>
+  <p>Producer 段占 3 个字节（<code>07 01 01</code>），String 段从偏移 15 开始，对齐字段之后的绝对偏移是 18，于是 <span class="tex">(-18) \bmod 8 = 6</span>：6 个 <code>cb</code>，载荷从 24 开始。默认例子里同一个段只填 1 个，因为那里 p = 15。</p>
+  <p>段的内容完全没变，填充却从 1 变成 6：padding 由<b>绝对文件偏移</b>决定，和段在文件里的位置有关。这也给出了 payload_length 不含填充的一个合理解释（本课的推断，页面没有说明理由）：否则段一挪位置，长度字段就得跟着改。两次的 payload_length 都是 27。</p>
+
+  <h2>实验四：空串、多字节字符与 offset</h2>
+  <p>字符串表换成三项：空串、<code>tile</code>、汉字 <code>块</code>，段对齐 a = 4。问题是 offsets[1]、offsets[2] 和 payload_length。</p>
+  <div class="loadrow"><button class="chip" data-load="4">在实验台载入实验四</button></div>
+  <p>空串的起点和下一项相同：offsets 是 0、0、4。<code>tile</code> 占数据块的 [0, 4)，<code>块</code> 的 UTF-8 是 3 个字节 <code>e5 9d 97</code>，占 [4, 7)，它是最后一项，终点就是数据块的末尾。没有终止符，也不需要：</p>
+  <div class="tex display">|\text{entry}_i| = \color{#000003}{\text{off}_{i+1}} - \color{#000003}{\text{off}_i},\qquad |\text{entry}_0| = 0 - 0 = 0</div>
+  <p>payload_length = 1（count）+ 3（表内填充）+ 12（三个 offset）+ 7（数据）= 23。数长度时数的是字节，不是字符：<code>块</code> 是 1 个字符、3 个字节。</p>
+
+  <h2>小结</h2>
+  <p class="takeaway">Tile IR 字节码里，没写宽度的整数都是 LEB128 varint（有符号的先 ZigZag）；文件是 12 字节头、若干“id、长度、对齐、cb 填充、载荷”的段和一个 00；表段用相对数据块的 offset 切出各项。</p>
+  <div class="tex display">n(v) = \max(1, \lceil \operatorname{bitlen}(v)/7\rceil),\qquad \color{#000002}{\text{pad}} = (-p)\bmod a,\qquad \text{entry}_i = \color{#000001}{\text{data}}[\color{#000003}{\text{off}_i}, \color{#000003}{\text{off}_{i+1}})</div>
+  <p>四个实验分别对应：varint 的长度与字节顺序（实验一）、ZigZag 的不对称边界（实验二）、填充随绝对偏移变化而长度不变（实验三）、无终止符的 offset 切分（实验四）。</p>
+
+  <h2>接下来</h2>
+  <p>本课只写了外壳和 String 表。一个真正能被读取器接受的文件至少还需要 Function 段：页面写明当前读取器要求 String 和 Function 两段（Type 段则是当前写出器总会写出的）。而函数体里的操作记录怎样编码，页面只给了说明性的描述。</p>
+  <details class="more"><summary>操作编码：页面没有给出 opcode 表</summary><div class="body">
+    <p>函数段的每一项是：名字（字符串表下标）、签名（类型表下标）、一个 flags 字节（bit 0 私有、bit 1 kernel 入口、bit 2 带优化提示）、位置序列下标、可选的优化提示、body_length 和函数体。函数体是一串操作记录。</p>
+    <p>每条操作记录以一个 varint 的 opcode 开头，紧跟该 opcode 专属的载荷；<b>没有逐操作的长度</b>，也没有内联的位置下标。结果的类型以类型表下标写出，结果的 SSA 编号不写，由读取器按解码顺序依次分配。完整的 opcode 和载荷表页面明确没有给出（连示例 opcode 都刻意省略），本课也不编造。</p>
+    <p>与段对比：段有长度，理论上可以整段略过，规范仍判未知 ID 非法；操作记录没有长度，读取器遇到未知或与版本不符的 opcode 根本无法略过，只能拒绝。</p>
+  </div></details>
+  <p>字节码里那些 shape、strides 数组描述的地址计算，见“Tensor View 与 Partition View”；这些整数所编码的 IR 在执行时是什么意思，见“Tile IR 抽象机”。</p>
+
+  <!-- generated by courses/build_nav.py from the course manifest; do not hand-edit -->
+  <nav class="dag" aria-label="课程图"><!--DAGNAV--><div class="row"><span class="lbl">前置</span><span class="none">无，可以直接开始</span></div><div class="row"><span class="lbl">后续</span><span class="none">暂无</span></div><div class="row"><span class="lbl">课程图</span><a href="https://claude.ai/artifact/P6bRuZv252BbRi3M7QFpPj">Tile IR 课程</a></div><!--/DAGNAV--></nav>
+</div>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
+<script id="logic">
+// ---- pure logic: no DOM. Tile IR bytecode writer (varint, zigzag, header, section envelope, string table) + an independent decoder. ----
+const U64MAX=(1n<<64n)-1n, I64MIN=-(1n<<63n), I64MAX=(1n<<63n)-1n;
+const MAGIC=[0x7f,0x54,0x69,0x6c,0x65,0x49,0x52,0x00];
+const VERSION={major:13,minor:4,tag:0};
+const ASKS=['id7','id1','len','pad','tpad','off','v'];
+const hx=b=>b===null?'?':b.toString(16).padStart(2,'0');
+const hxs=a=>a.map(hx).join(' ');
+function uvarint(v){
+  if(typeof v!=='bigint') v=BigInt(v);
+  if(v<0n||v>U64MAX) throw new Error('uvarint 超出 64 位范围');
+  const out=[];
+  do{ let b=Number(v&0x7fn); v>>=7n; if(v!==0n) b|=0x80; out.push(b); }while(v!==0n);
+  return out;
+}
+const zigzag=n=>n>=0n?2n*n:-2n*n-1n;
+const bitlen=v=>v===0n?0:v.toString(2).length;
+const vlen=v=>Math.max(1,Math.ceil(bitlen(v)/7));
+const padTo=(p,a)=>(a-(p%a))%a;
+const u32le=x=>[x&255,(x>>>8)&255,(x>>>16)&255,(x>>>24)&255];
+const utf8=s=>Array.from(new TextEncoder().encode(s));
+function groups7(v){ return uvarint(v).map(b=>({bits:(b&0x7f).toString(2).padStart(7,'0'),more:b>=0x80,byte:b})); }
+
+function parseBig(tok){
+  const t=tok.trim().replace(/[−–]/g,'-').replace(/\s+/g,'');
+  let m=/^(-)?2\^(\d+)(?:([+-])(\d+))?$/.exec(t);
+  if(m){ if(+m[2]>200) throw new Error(`2^${m[2]} 太大了`); let v=1n<<BigInt(m[2]); if(m[3]) v=m[3]==='+'?v+BigInt(m[4]):v-BigInt(m[4]); return m[1]?-v:v; }
+  if(/^[+-]?\d+$/.test(t)) return BigInt(t);
+  if(/^-?0x[0-9a-f]+$/i.test(t)) return t[0]==='-'?-BigInt(t.slice(1)):BigInt(t);
+  throw new Error(`看不懂的数“${tok.trim()}”：可写十进制、0x 十六进制，或 2^64-1、-2^63 这样的形式`);
+}
+function parseInput(src){
+  const s=String(src).replace(/：/g,':').replace(/，/g,',').replace(/｜/g,'|').trim();
+  let m=/^([us])\s*:\s*(.*)$/i.exec(s);
+  if(m){
+    const signed=m[1].toLowerCase()==='s';
+    const toks=m[2].split(',').map(x=>x.trim()).filter(Boolean);
+    if(!toks.length) throw new Error('冒号后面至少写一个数，例如 u: 300, 2^64-1');
+    if(toks.length>6) throw new Error(`写了 ${toks.length} 个数，实验台最多 6 个`);
+    const vals=toks.map(parseBig);
+    for(const v of vals){
+      if(!signed&&(v<0n||v>U64MAX)) throw new Error(`${v} 超出无符号 varint 的范围 0 … 2^64−1；负数请用 s:`);
+      if(signed&&(v<I64MIN||v>I64MAX)) throw new Error(`${v} 超出 signed_varint 的范围 −2^63 … 2^63−1`);
+    }
+    return {mode:signed?'s':'u',vals,ask:new Set(ASKS)};
+  }
+  m=/^str\b([^:]*):(.*)$/i.exec(s);
+  if(m){
+    let opts=m[1], a=null, p=null;
+    opts=opts.replace(/\ba\s*=\s*(\d+)/i,(_,x)=>{a=+x;return ' ';}).replace(/\bp\s*=\s*(\d+)/i,(_,x)=>{p=+x;return ' ';});
+    if(opts.trim()) throw new Error(`看不懂的选项“${opts.trim()}”：可选 a=段对齐、p=Producer 引用的字符串下标`);
+    if(a===null) throw new Error('String 段要写对齐，例如 str a=8: vadd | demo-writer');
+    if(a<4||a>64||(a&(a-1))) throw new Error(`对齐 a=${a} 不行：本课只接受 4、8、16、32、64。页面没说表内 padding 相对什么对齐，a 是 4 的倍数时“相对文件”和“相对载荷”两种读法给出同样的字节`);
+    const strs=m[2].split('|').map(x=>x.trim());
+    if(strs.length>12) throw new Error(`写了 ${strs.length} 个字符串，实验台最多 12 个`);
+    const D=strs.reduce((t,x)=>t+utf8(x).length,0);
+    if(D>400) throw new Error(`字符串共 ${D} 字节，实验台最多画 400 字节`);
+    if(p!==null&&p>=strs.length) throw new Error(`p=${p} 越界：只有 ${strs.length} 个字符串，下标从 0 开始`);
+    return {mode:'file',align:a,strs,producer:p,ask:new Set(ASKS)};
+  }
+  throw new Error('格式：u: 300, 2^64-1（无符号 varint）· s: -1, 64（signed_varint）· str a=8 p=1: vadd | demo-writer（头 + 可选 Producer 段 + String 段）');
+}
+
+// choice sets: correct answer + up to 3 distinct wrong answers that encode typical mistakes, sorted by value (never by correctness)
+function mkOpts(correct,wrongs,fill,fmt,key){
+  const ids=[correct];
+  for(const w of wrongs) if(w!==null&&w!==undefined&&!ids.some(x=>key(x)===key(w))&&ids.length<4) ids.push(w);
+  for(let d=1;ids.length<4&&d<64;d++){ const c=fill(d); if(c!==null&&!ids.some(x=>key(x)===key(c))) ids.push(c); }
+  const sorted=ids.slice().sort((x,y)=>{const a=key(x),b=key(y); return a<b?-1:a>b?1:0;});
+  return {ans:key(correct),opts:sorted.map(x=>({id:key(x),label:fmt(x)}))};
+}
+const numKey=x=>String(x).padStart(24,'0');
+function byteAsk(q,correct,wrongs){ return {q,...mkOpts(correct,wrongs,d=>(correct+0x11*d)&0xff,x=>hx(x),x=>hx(x))}; }
+function numAsk(q,correct,wrongs,lo,hi,fmt){ return {q,...mkOpts(correct,wrongs.filter(w=>w!==null&&w>=lo&&w<=hi),d=>{const c=d%2?correct+((d+1)>>1):correct-((d+1)>>1); return c>=lo&&c<=hi?c:null;},fmt,x=>numKey(x))}; }
+function seqAsk(q,correct,wrongs,fill){ return {q,...mkOpts(correct,wrongs,fill,x=>hxs(x),x=>hxs(x))}; }
+function bigAsk(q,correct,wrongs){ return {q,...mkOpts(correct,wrongs.filter(w=>w!==null&&w>=0n&&w<=U64MAX),d=>{const c=correct+BigInt(d%2?(d+1)>>1:-((d+1)>>1)); return c>=0n&&c<=U64MAX?c:null;},x=>x.toString(),x=>x.toString().padStart(24,'0'))}; }
+
+function build(cfg){
+  const F=[], S=[]; let pos=0;
+  const fld=o=>(F.push(o),F.length-1);
+  const emit=(f,bytes,o)=>{ S.push({f,at:pos,bytes,ask:null,note:'',...o}); pos+=bytes.length; };
+  const A=k=>cfg.ask.has(k);
+  if(cfg.mode!=='file'){
+    cfg.vals.forEach((v,i)=>{
+      const signed=cfg.mode==='s', z=signed?zigzag(v):v, enc=uvarint(z), n=enc.length, bl=bitlen(z), AV=A('v')||A('v'+i);
+      const f=fld({grp:'val',name:`${signed?'s':'u'}[${i}]`,show:v.toString()+(signed?'（signed_varint）':'（varint）')});
+      if(signed){
+        const neg=v<0n, a=neg?-v:v;
+        emit(f,[],{phase:'zz',vg:{v:z,idx:-2},
+          ask:AV?bigAsk(`zigzag(${v}) = ?`,z,neg?[a,2n*a,2n*a+1n]:[2n*a+1n,a,2n*a-1n]):null,
+          note:neg?`n = ${v} < 0：zigzag = −2n − 1 = ${2n*a} − 1 = ${z}`:`n = ${v} ≥ 0：zigzag = 2n = ${z}`});
+      }
+      emit(f,[],{phase:'count',vg:{v:z,idx:-1},
+        ask:AV?numAsk(`${z} 的 varint 占几个字节？`,n,[8,Math.max(1,Math.ceil(bl/8)),n+1,n-1],1,10,x=>`${x} 字节`):null,
+        note:`${z} 有 ${bl} 个有效位，n = max(1, ⌈${bl}/7⌉) = ${n}`});
+      enc.forEach((b,j)=>{
+        const ask=AV&&n>=2&&(j===0||j===n-1);
+        const g=b&0x7f;
+        const wr=j===0?[b^0x80,Number(z&0xffn),enc[n-1]|0x80]:[b|0x80,enc[0]&0x7f,Number((z>>8n)&0xffn)];
+        emit(f,[b],{phase:'byte',vg:{v:z,idx:j},
+          ask:ask?byteAsk(`第 ${j} 个字节（共 ${n} 个）是？`,b,wr):null,
+          note:`第 ${j} 组 7 位 = ${g.toString(2).padStart(7,'0')} = 0x${hx(g)}；${b>=0x80?'后面还有组，置 bit 7：0x'+hx(g)+' | 0x80 = '+hx(b):'这是最后一组，bit 7 = 0：'+hx(b)}`});
+      });
+    });
+  } else {
+    // header
+    emit(fld({grp:'hdr',name:'magic',show:'"\\x7fTileIR\\x00"'}),MAGIC,{note:'8 字节 magic：7f，ASCII “TileIR”，再一个 00'});
+    emit(fld({grp:'hdr',name:'major',show:String(VERSION.major)}),[VERSION.major],{note:`major = ${VERSION.major}，uint8 → ${hx(VERSION.major)}`});
+    emit(fld({grp:'hdr',name:'minor',show:String(VERSION.minor)}),[VERSION.minor],{note:`minor = ${VERSION.minor}，uint8 → ${hx(VERSION.minor)}`});
+    emit(fld({grp:'hdr',name:'tag',show:String(VERSION.tag)}),[VERSION.tag&255,VERSION.tag>>8],{note:'tag = 0（未打 tag 的公开版本），uint16 小端 → 00 00'});
+    // optional Producer section (no alignment); writer order puts it before String
+    if(cfg.producer!==null){
+      const sec=pos, pl=uvarint(BigInt(cfg.producer));
+      emit(fld({grp:'env',name:'Producer · id_and_alignment',show:'id 7，不带对齐'}),[0x07],{sec:'Producer',
+        ask:A('id7')?byteAsk('Producer 段的第一个字节是？',0x07,[0x87,0x0f,0x70]):null,
+        note:'bit 0..6 = 7（Producer），bit 7 = 0（没有对齐字段）→ 07'});
+      emit(fld({grp:'env',name:'Producer · payload_length',show:String(pl.length),derived:true}),uvarint(BigInt(pl.length)),{sec:'Producer',
+        note:`载荷只有一个 varint（字符串下标 ${cfg.producer}），${pl.length} 字节 → ${hxs(uvarint(BigInt(pl.length)))}`});
+      emit(fld({grp:'idx',name:'Producer · producer',show:`字符串 #${cfg.producer}`}),pl,{sec:'Producer',
+        note:`producer = 字符串表下标 ${cfg.producer}，varint → ${hxs(pl)}。不带对齐，所以没有填充`});
+      void sec;
+    }
+    // String section with alignment a
+    const a=cfg.align, n=cfg.strs.length, data=cfg.strs.map(utf8), D=data.reduce((t,x)=>t+x.length,0);
+    const cnt=uvarint(BigInt(n)), cl=cnt.length, tp=padTo(cl,4), L=cl+tp+4*n+D;
+    const lenB=uvarint(BigInt(L)), alB=uvarint(BigInt(a));
+    const sec=pos, p0=sec+1+lenB.length+alB.length, ep=padTo(p0,a), P=p0+ep, dataStart=P+cl+tp+4*n;
+    const chars=cfg.strs.reduce((t,x)=>t+[...x].length,0);
+    emit(fld({grp:'env',name:'String · id_and_alignment',show:'id 1，带对齐'}),[0x81],{sec:'String',
+      ask:A('id1')?byteAsk('String 段的第一个字节是？',0x81,[0x01,0x03,0x10]):null,
+      note:'bit 0..6 = 1（String），bit 7 = 1（后面有对齐字段）：0x80 | 0x01 = 81'});
+    const lw=[ep>0?L+ep:L+1, tp>0?L-tp:null, D>chars?L-(D-chars):null, L+n, L+(p0-sec)+ep];
+    emit(fld({grp:'env',name:'String · payload_length',show:String(L),derived:true}),lenB,{sec:'String',
+      ask:A('len')?numAsk('payload_length 写什么？',L,lw,0,1e9,x=>`${hxs(uvarint(BigInt(x)))}（${x}）`):null,
+      note:`载荷 = count ${cl} + 表内填充 ${tp} + offsets 4×${n} + data ${D} = ${L} 字节，不含对齐字段和外壳填充 → ${hxs(lenB)}`});
+    emit(fld({grp:'env',name:'String · alignment',show:String(a)}),alB,{sec:'String',note:`alignment = ${a}（2 的幂），varint → ${hxs(alB)}`});
+    emit(fld({grp:'pad',name:'外壳填充 cb',show:`${ep} 个`,derived:true}),Array(ep).fill(0xcb),{sec:'String',align:{a,from:P},
+      ask:A('pad')?numAsk(`对齐到 ${a}：要写几个 cb？`,ep,[padTo(p0-alB.length,a),padTo(p0-sec,a),0],0,a-1,x=>`${x} 个 cb`):null,
+      note:`对齐字段之后的绝对偏移 p = ${p0}；(−${p0}) mod ${a} = ${ep}，写 ${ep} 个 cb，载荷从 ${P} 开始`});
+    emit(fld({grp:'idx',name:'count',show:String(n)}),cnt,{sec:'String',note:`count = ${n}，varint → ${hxs(cnt)}`});
+    emit(fld({grp:'unk',name:'表内填充',show:`${tp} 字节，值未规定`,derived:true}),Array(tp).fill(null),{sec:'String',
+      ask:A('tpad')?numAsk('offsets 前要补几个字节？',tp,[0,1,2,3],0,3,x=>`${x} 字节`):null,
+      note:`count 之后在偏移 ${P+cl}（载荷内 +${cl}），offsets 要从 4 的倍数开始：补 ${tp} 字节。载荷起点 ${P} 本身是 4 的倍数，两种对齐读法一致；页面没规定填充值，画成 ?`});
+    let off=0; const offs=data.map(d=>{const o=off; off+=d.length; return o;});
+    offs.forEach((o,i)=>{
+      const next=i+1<n?offs[i+1]:D, b=u32le(o);
+      const ask=A('off')&&i>=1&&(i===1||i===n-1);
+      emit(fld({grp:'idx',name:`offsets[${i}]`,show:String(o),derived:true}),b,{sec:'String',
+        ask:ask?seqAsk(`offsets[${i}] 的 4 个字节是？`,b,[b.slice().reverse(),u32le(next),u32le(dataStart+o)],d=>u32le(o+d)):null,
+        note:`offsets[${i}] = ${o}：第 ${i} 项在 data 里的起点（相对 data 开头，不是文件偏移 ${dataStart+o}）；uint32 小端 → ${hxs(b)}`});
+    });
+    data.forEach((d,i)=>{
+      emit(fld({grp:'data',name:`data[${i}]`,show:JSON.stringify(cfg.strs[i])}),d,{sec:'String',
+        note:d.length===0?`空串：0 字节，offsets[${i}] 与下一项的起点相同`:`“${cfg.strs[i]}” 的 UTF-8：${d.length} 字节，占 data[${offs[i]}, ${offs[i]+d.length})，没有终止符`});
+    });
+    emit(fld({grp:'end',name:'结束标记',show:'00'}),[0x00],{note:'单字节 00：没有长度、对齐和载荷，必须是文件的最后一个字节'});
+  }
+  return {cfg,F,S,bytes:S.flatMap(s=>s.bytes),total:pos};
+}
+
+// ---- independent decoder (oracle): arithmetic by powers of 128, strict canonical varints, unknown bytes refused where a value is needed ----
+function reader(B,start){
+  const r={p:start};
+  r.byte=()=>{ if(r.p>=B.length) throw new Error(`偏移 ${r.p} 处文件已结束`); const b=B[r.p++]; if(b===null) throw new Error(`偏移 ${r.p-1} 的值未规定，不能当数据读`); return b; };
+  r.varint=()=>{ let v=0n, w=1n;
+    for(let i=0;i<10;i++){ const b=r.byte(); v+=BigInt(b%128)*w;
+      if(b<128){ if(i>0&&b===0) throw new Error('非规范 varint（多余的高位 0 组）'); if(v>U64MAX) throw new Error('varint 超出 64 位'); return v; }
+      w*=128n; }
+    throw new Error('varint 超过 10 字节'); };
+  return r;
+}
+function decodeStream(B,signed){
+  const r=reader(B,0), out=[];
+  while(r.p<B.length){ const z=r.varint(); out.push(signed?(z%2n===0n?z/2n:-(z+1n)/2n):z); }
+  return out;
+}
+function decodeFile(B){
+  const r=reader(B,0);
+  for(let i=0;i<8;i++) if(r.byte()!==MAGIC[i]) throw new Error('magic 不对');
+  const major=r.byte(), minor=r.byte(), tag=r.byte()+256*r.byte();
+  const secs=new Map(), order=[];
+  for(;;){
+    if(r.p>=B.length) throw new Error('缺少结束标记 00');
+    const b=r.byte();
+    if(b===0){ if(r.p!==B.length) throw new Error('结束标记之后还有数据'); break; }
+    if(b===0x80) throw new Error('结束标记不能带对齐位');
+    const id=b%128, has=b>=128;
+    if(id<1||id>7) throw new Error(`未知段 ID ${id}`);
+    if(secs.has(id)) throw new Error(`重复的段 ID ${id}`);
+    const len=Number(r.varint()); let al=1;
+    if(has){ al=Number(r.varint()); if(al<1||(al&(al-1))) throw new Error('alignment 不是非零的 2 的幂'); }
+    while(r.p%al!==0){ if(B[r.p]!==0xcb) throw new Error(`偏移 ${r.p} 的外壳填充不是 cb`); r.p++; }
+    const start=r.p; r.p+=len; if(r.p>B.length) throw new Error('载荷越过文件末尾');
+    secs.set(id,{al,start,len}); order.push(id);
+  }
+  const out={major,minor,tag,order,align:{},strings:null,producer:null};
+  for(const [id,s] of secs) out.align[id]=s.al;
+  if(secs.has(1)){
+    const s=secs.get(1), end=s.start+s.len, q=reader(B,s.start);
+    if(s.start%4!==0) throw new Error('载荷起点不是 4 的倍数：表内填充的参照点有歧义');
+    const n=Number(q.varint());
+    while(q.p%4!==0) q.p++;                       // table padding: value unspecified, skipped
+    const offs=[]; for(let i=0;i<n;i++){ const c=[q.byte(),q.byte(),q.byte(),q.byte()]; offs.push(c[0]+c[1]*256+c[2]*65536+c[3]*16777216); }
+    const ds=q.p, D=end-ds; if(D<0) throw new Error('offset 表越过载荷末尾');
+    const dec=new TextDecoder('utf-8',{fatal:true});
+    out.strings=offs.map((o,i)=>{ const e=i+1<n?offs[i+1]:D; if(!(0<=o&&o<=e&&e<=D)) throw new Error(`第 ${i} 项的区间 [${o}, ${e}) 不合法`);
+      const sl=B.slice(ds+o,ds+e); if(sl.some(x=>x===null)) throw new Error('字符串里有未规定的字节'); return dec.decode(Uint8Array.from(sl)); });
+  }
+  if(secs.has(7)){ const s=secs.get(7), q=reader(B,s.start); out.producer=Number(q.varint()); if(q.p!==s.start+s.len) throw new Error('Producer 载荷长度不符'); }
+  return out;
+}
+function checkRoundTrip(T){
+  const c=T.cfg;
+  if(c.mode!=='file'){ const got=decodeStream(T.bytes,c.mode==='s'); return got.length===c.vals.length&&got.every((v,i)=>v===c.vals[i]); }
+  const d=decodeFile(T.bytes);
+  return d.major===VERSION.major&&d.minor===VERSION.minor&&d.tag===VERSION.tag&&d.align[1]===c.align
+    &&JSON.stringify(d.strings)===JSON.stringify(c.strs)&&d.producer===c.producer
+    &&JSON.stringify(d.order)===JSON.stringify(c.producer===null?[1]:[7,1]);
+}
+
+const PRESETS=[
+  {name:'默认：String 段片段',src:'str a=8: vadd | demo-writer',ask:['id1','len','pad','tpad','off']},
+  {name:'实验一：varint',src:'u: 300, 2^64-1',ask:['v']},
+  {name:'实验二：ZigZag',src:'s: -1, 1, -64, 64',ask:['v2','v3']},
+  {name:'实验三：前面加 Producer 段',src:'str a=8 p=1: vadd | demo-writer',ask:['id7','pad']},
+  {name:'实验四：空串与汉字',src:'str a=4: | tile | 块',ask:['len','off']},
+];
+function loadPreset(i){ const c=parseInput(PRESETS[i].src); c.ask=new Set(PRESETS[i].ask); return c; }
+
+// ---- self-test (node): known vectors from the spec page, derived vectors, every preset round-trips, random inputs ----
+if(typeof window==='undefined'){
+  const assert=(c,m)=>{ if(!c) throw new Error('FAIL: '+m); };
+  const js=x=>JSON.stringify(x,(_,v)=>typeof v==='bigint'?v.toString()+'n':v);
+  const eq=(a,b,m)=>assert(js(a)===js(b),m+' got '+js(a)+' want '+js(b));
+  // spec vectors
+  eq(uvarint(0n),[0],'0 -> 00');
+  eq(hxs(uvarint(U64MAX)),'ff ff ff ff ff ff ff ff ff 01','2^64-1');
+  eq([0n,-1n,1n,-2n].map(zigzag).map(String),['0','1','2','3'],'zigzag spec');
+  // derived vectors
+  eq(hxs(uvarint(127n)),'7f','127'); eq(hxs(uvarint(128n)),'80 01','128'); eq(hxs(uvarint(300n)),'ac 02','300');
+  eq(String(zigzag(-64n)),'127','zz -64'); eq(String(zigzag(64n)),'128','zz 64');
+  eq(hxs(uvarint(zigzag(-64n))),'7f','enc zz -64'); eq(hxs(uvarint(zigzag(64n))),'80 01','enc zz 64');
+  eq(hxs(uvarint(zigzag(-1n))),'01','enc -1'); eq(hxs(uvarint(zigzag(1n))),'02','enc 1');
+  eq(bitlen(300n),9,'bitlen 300'); eq(vlen(U64MAX),10,'len max');
+  for(let n=-64n;n<=63n;n++) assert(uvarint(zigzag(n)).length===1,'1-byte signed range '+n);
+  assert(uvarint(zigzag(-65n)).length===2&&uvarint(zigzag(64n)).length===2,'signed range edges');
+  // strict decoder rejects non-canonical / overlong
+  const throws=f=>{ try{ f(); return false; }catch(e){ return true; } };
+  assert(throws(()=>decodeStream([0x80,0x00],false)),'reject 80 00');
+  assert(throws(()=>decodeStream([0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0x02],false)),'reject >2^64-1');
+  assert(throws(()=>decodeStream(Array(10).fill(0x80).concat([1]),false)),'reject 11 bytes');
+  // padding brute force
+  for(let a=1;a<=64;a*=2) for(let p=0;p<200;p++){ let k=0; while((p+k)%a) k++; assert(padTo(p,a)===k,`pad ${p} ${a}`); }
+  // alternate encoder (division) and length formula on edges + random
+  const enc2=v=>{ const o=[]; for(;;){ const g=Number(v%128n); v=v/128n; if(v===0n){o.push(g);return o;} o.push(g+128); } };
+  let rs=12345; const rnd=()=>{ rs=(Math.imul(rs,1103515245)+12345)>>>0; return rs; };
+  const rbig=()=>{ let v=0n; for(let i=0;i<4;i++) v=(v<<16n)|BigInt(rnd()&0xffff); return v>>BigInt(rnd()%64); };
+  const vals=[0n,1n,U64MAX]; for(let k=1;k<=9;k++){ vals.push((1n<<BigInt(7*k))-1n, 1n<<BigInt(7*k)); } for(let i=0;i<3000;i++) vals.push(rbig());
+  for(const v of vals){ const e=uvarint(v); eq(e,enc2(v),'alt enc '+v); assert(e.length===vlen(v),'vlen '+v); eq(decodeStream(e,false),[v],'dec '+v); }
+  for(let i=0;i<3000;i++){ let n=rbig()&U64MAX; if(n>I64MAX) n-=1n<<64n; eq(decodeStream(uvarint(zigzag(n)),true).map(String),[String(n)],'signed rt '+n); }
+  [I64MIN,I64MAX].forEach(n=>eq(decodeStream(uvarint(zigzag(n)),true).map(String),[String(n)],'signed edge'));
+  // default file: hand-written expected bytes
+  const T0=build(loadPreset(0));
+  const exp='7f 54 69 6c 65 49 52 00 0d 04 00 00 '+'81 1b 08 cb '+'02 ? ? ? '+'00 00 00 00 04 00 00 00 '+'76 61 64 64 '+'64 65 6d 6f 2d 77 72 69 74 65 72 '+'00';
+  eq(hxs(T0.bytes),exp,'default bytes');
+  // every preset round-trips; asked answers are among choices; step offsets consistent
+  const presetT=PRESETS.map((_,i)=>build(loadPreset(i)));
+  presetT.forEach((T,i)=>{ assert(checkRoundTrip(T),'roundtrip preset '+i);
+    let at=0; T.S.forEach(s=>{ assert(s.at===at,'step at'); at+=s.bytes.length;
+      if(s.ask){ assert(s.ask.opts.some(o=>o.id===s.ask.ans),'ans in opts'); assert(new Set(s.ask.opts.map(o=>o.id)).size===s.ask.opts.length,'unique opts'); assert(s.ask.opts.length>=3&&s.ask.opts.length<=4,'opts count '+i); } }); });
+  // numbers quoted in the prose
+  const Q={};
+  const stepOf=(T,name)=>T.S.find(s=>T.F[s.f].name===name);
+  Q.def_pad=stepOf(T0,'外壳填充 cb').bytes.length; Q.def_len=T0.F[stepOf(T0,'String · payload_length').f].show; Q.def_tpad=stepOf(T0,'表内填充').bytes.length;
+  Q.def_off1=hxs(stepOf(T0,'offsets[1]').bytes); Q.def_total=T0.total; Q.def_p0=stepOf(T0,'外壳填充 cb').at;
+  eq([Q.def_pad,Q.def_len,Q.def_tpad,Q.def_off1,Q.def_total,Q.def_p0],[1,'27',3,'04 00 00 00',44,15],'default prose numbers');
+  const T3=presetT[3];
+  eq(hxs(T3.bytes.slice(12,15)),'07 01 01','producer bytes');
+  const s3=stepOf(T3,'外壳填充 cb'), sid=stepOf(T3,'String · id_and_alignment');
+  eq([sid.at,s3.at,s3.bytes.length,s3.at+s3.bytes.length,T3.F[stepOf(T3,'String · payload_length').f].show],[15,18,6,24,'27'],'exp3 prose numbers');
+  const T4=presetT[4];
+  eq([0,1,2].map(i=>T4.F[stepOf(T4,`offsets[${i}]`).f].show),['0','0','4'],'exp4 offsets');
+  eq(T4.F[stepOf(T4,'String · payload_length').f].show,'23','exp4 len'); eq(hxs(utf8('块')),'e5 9d 97','块 utf8');
+  eq(hxs(stepOf(T4,'offsets[2]').bytes),'04 00 00 00','exp4 off2');
+  const T1=presetT[1]; eq(hxs(T1.bytes),'ac 02 ff ff ff ff ff ff ff ff ff 01','exp1 bytes');
+  const T2=presetT[2]; eq(hxs(T2.bytes),'01 02 7f 80 01','exp2 bytes');
+  eq(T2.S.filter(s=>s.phase==='zz').map(s=>String(s.vg.v)),['1','2','127','128'],'exp2 zz values');
+  eq(T2.S.filter(s=>s.ask).map(s=>s.ask.ans.replace(/^0+(?=\d)/,'')),['127','1','128','2','80','1'],'exp2 asked: zz(-64), n, zz(64), n, bytes 80 01');
+  eq(T1.S.filter(s=>s.phase==='count').map(s=>T1.S.indexOf(s)>=0&&s.ask.ans.replace(/^0+(?=\d)/,'')),['2','10'],'exp1 counts');
+  // the grouping 300 = 44 + 2*128 and 64-63 = 1 used in the prose
+  assert(300===44+2*128&&0x2c===44&&(0x2c|0x80)===0xac,'300 grouping');
+  eq(hxs(u32le(260)),'04 01 00 00','u32 260');
+  const i64le=x=>{const o=[]; let v=BigInt.asUintN(64,BigInt(x)); for(let i=0;i<8;i++){o.push(Number(v&255n)); v>>=8n;} return o;};
+  eq(hxs([0x0d,...uvarint(0n),...uvarint(2n),...i64le(4),...i64le(8)]),'0d 00 02 04 00 00 00 00 00 00 00 08 00 00 00 00 00 00 00','tile<4x8xf32> listing');
+  eq(hxs(i64le(-1)),'ff ff ff ff ff ff ff ff','dynamic ? = -1'); eq(hxs(MAGIC.slice(1,7)),hxs(utf8('TileIR')),'magic ascii');
+  // random file configs (custom input path) round-trip through the independent decoder
+  const pool=['','a','vadd','tile','块','张量','x_y','demo-writer','αβγ','🙂','kernel_entry'];
+  for(let t=0;t<600;t++){
+    const n=1+rnd()%8, strs=Array.from({length:n},()=>pool[rnd()%pool.length]);
+    if(rnd()%5===0) strs.push('long-'+'z'.repeat(100+rnd()%60));
+    const a=[4,8,16,32,64][rnd()%5], p=rnd()%2?rnd()%strs.length:null;
+    const src=`str a=${a}${p===null?'':' p='+p}: `+strs.join(' | ');
+    const c=parseInput(src); const T=build(c);
+    eq(c.strs,strs,'parse strs '+src);
+    assert(checkRoundTrip(T),'roundtrip random '+src);
+    T.S.forEach(s=>{ if(s.ask) assert(s.ask.opts.some(o=>o.id===s.ask.ans)&&new Set(s.ask.opts.map(o=>o.id)).size===s.ask.opts.length,'random opts '+src); });
+  }
+  for(let t=0;t<300;t++){ const k=1+rnd()%6, vs=Array.from({length:k},()=>rbig()); const T=build(parseInput('u: '+vs.join(', '))); assert(checkRoundTrip(T),'rt u');
+    T.S.forEach(s=>{ if(s.ask) assert(s.ask.opts.some(o=>o.id===s.ask.ans)&&new Set(s.ask.opts.map(o=>o.id)).size===s.ask.opts.length,'u opts '+vs); });
+    const ss=vs.map(v=>{let n=v; if(n>I64MAX) n-=1n<<64n; return rnd()%2?-n/3n:n/5n;}); const T2r=build(parseInput('s: '+ss.join(', '))); assert(checkRoundTrip(T2r),'rt s');
+    T2r.S.forEach(s=>{ if(s.ask) assert(s.ask.opts.some(o=>o.id===s.ask.ans)&&new Set(s.ask.opts.map(o=>o.id)).size===s.ask.opts.length,'s opts '+ss); }); }
+  // parser errors are reported, not thrown as crashes
+  ['str a=2: x','str: x','u: -1','s: 2^63','str a=8 p=3: a|b','hello','u: 2^64'].forEach(src=>assert(throws(()=>parseInput(src)),'parser rejects '+src));
+  console.log('SELFTEST PASS: spec vectors, derived vectors, 5 presets, 600 random files, 6000+ random varints; prose numbers', JSON.stringify(Q));
+}
+</script>
+<script>
+const $=s=>document.querySelector(s);
+const TEXCOL={'#000001':'var(--blue)','#000002':'var(--yellow)','#000003':'var(--teal)','#000004':'var(--red)'};
+function renderTex(){
+  document.querySelectorAll('.tex').forEach(el=>{
+    const tex=el.dataset.src||el.textContent; el.dataset.src=tex;
+    if(window.katex){ try{ katex.render(tex,el,{output:'mathml',colorIsTextColor:true,displayMode:el.classList.contains('display'),throwOnError:false});
+      el.querySelectorAll('[mathcolor]').forEach(n=>{const c=TEXCOL[n.getAttribute('mathcolor').toLowerCase()]; if(c){n.removeAttribute('mathcolor'); n.style.color=c;}}); return; }catch(e){} }
+    el.textContent=tex;
+  });
+}
+$('#openAll').addEventListener('click',()=>document.querySelectorAll('details.more').forEach(d=>d.open=true));
+$('#closeAll').addEventListener('click',()=>document.querySelectorAll('details.more').forEach(d=>d.open=false));
+
+const esc=s=>String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+let T,k=0,score={ok:0,n:0},flash=null,cur=-1;
+const presetBox=$('#presets');
+PRESETS.forEach((p,j)=>{const b=document.createElement('button');b.className='chip';b.textContent=p.name;b.dataset.p=j;b.addEventListener('click',()=>loadIdx(j));presetBox.append(b)});
+document.querySelectorAll('[data-load]').forEach(b=>b.addEventListener('click',()=>{loadIdx(+b.dataset.load);$('#lab').scrollIntoView({behavior:'smooth',block:'start'})}));
+$('#custom').addEventListener('submit',e=>{e.preventDefault();
+  let c; try{ c=parseInput($('#customInput').value); }catch(err){ const el=$('#err'); el.textContent=err.message; el.hidden=false; return; }
+  start(c,-1,$('#customInput').value); });
+function loadIdx(j){ start(loadPreset(j),j,PRESETS[j].src); }
+function start(c,j,src){
+  $('#err').hidden=true; $('#customInput').value=src; T=build(c); cur=j; k=0; score={ok:0,n:0}; flash=null;
+  presetBox.querySelectorAll('.chip').forEach(b=>b.setAttribute('aria-pressed',String(+b.dataset.p===j)));
+  render();
+}
+const last=()=>T.S.length;
+const predicting=()=>$('#predict').checked&&k<last()&&!!T.S[k].ask;
+const GRP={hdr:'hdr',env:'env',idx:'idx',data:'data',val:'val',pad:'pad',unk:'unk',end:'end'};
+
+function render(){
+  const pred=predicting(), S=T.S, F=T.F;
+  $('#lab').classList.toggle('predicting',pred);
+  const written=S.slice(0,k), nb=written.reduce((t,s)=>t+s.bytes.length,0);
+  // the step whose bytes are highlighted: the one just written
+  const hi=k>0?S[k-1]:null;
+  // alignment boundary marker: payload start of the String section once known
+  const alStep=S.slice(0,k).find(s=>s.align); const alAt=alStep?alStep.align.from:-1;
+  // strip
+  const cells=[]; let at=0;
+  for(let i=0;i<k;i++){ const s=S[i], g=GRP[F[s.f].grp]; s.bytes.forEach(b=>{ cells.push({at,b,g,cur:s===hi}); at++; }); }
+  const W=$('#strip').parentElement.clientWidth, C=W&&W<600?8:16; $('#strip').style.setProperty('--cols',C);
+  const rows=Math.max(1,Math.ceil(Math.max(at,1)/C)), isFile=T.cfg.mode==='file';
+  let h='';
+  for(let r=0;r<rows;r++){
+    h+=`<div class="off">${r*C}</div>`;
+    for(let c=0;c<C;c++){ const i=r*C+c, x=cells[i], q4=c%4===0&&c>0?' q4':'';
+      if(!x){ h+=`<div class="b empty${q4}"></div>`; continue; }
+      h+=`<div class="b ${x.g}${q4}${x.cur?' cur':''}${isFile&&x.at===alAt?' al':''}" title="偏移 ${x.at}">${hx(x.b)}</div>`; }
+  }
+  $('#strip').innerHTML=h;
+  $('#stripTitle').textContent=isFile?'字节条 · 行首 = 绝对偏移（十进制）· 黄框 刚写出的字段 · 黄竖线 载荷对齐起点 · 棕斜线 cb 填充 · 灰斜线 ? 值未规定':'字节条 · 字段流（不是文件）· 行首 = 偏移 · 黄框 刚写出的字节';
+  // fields
+  const firstStep=new Map(), lastStep=new Map(); S.forEach((s,i)=>{ if(!firstStep.has(s.f)) firstStep.set(s.f,i); lastStep.set(s.f,i); });
+  const nextF=k<last()?S[k].f:-1;
+  let fh='<table>';
+  F.forEach((f,fi)=>{
+    const done=lastStep.get(fi)<k, started=firstStep.get(fi)<k;
+    const bytes=S.filter((s,i)=>s.f===fi&&i<k).flatMap(s=>s.bytes);
+    const a0=S[firstStep.get(fi)].at, a1=a0+bytes.length;
+    const rng=bytes.length?(a1-a0>1?`${a0}–${a1-1}`:`${a0}`):(done?`${a0}（0 字节）`:'');
+    const val=f.derived&&!done?'?':esc(f.show);
+    fh+=`<tr class="grp-${f.grp}${fi===nextF?' now':''}${!started&&fi!==nextF?' todo':''}"><td class="at">${rng}</td><td class="nm">${esc(f.name)}</td><td>${val}</td><td class="bx">${bytes.length?hxs(bytes):(done?'（无字节）':'')}</td></tr>`;
+  });
+  $('#fields').innerHTML=fh+'</table>';
+  const nowRow=$('#fields tr.now'); if(nowRow){ const box=$('#fields'); const top=nowRow.offsetTop; if(top<box.scrollTop||top>box.scrollTop+box.clientHeight-30) box.scrollTop=Math.max(0,top-60); }
+  // side pane
+  let sd='';
+  const showStep=pred?S[k]:hi;
+  if(k<last()) sd+=`<div class="sec"><h3>下一个字段</h3><div><b>${esc(F[S[k].f].name)}</b>${F[S[k].f].derived?'':' = <code>'+esc(F[S[k].f].show)+'</code>'}</div></div>`;
+  if(pred){
+    const a=S[k].ask;
+    sd+=`<div class="sec"><div class="q">${esc(a.q)}</div><div class="choices" style="margin-top:6px">${a.opts.map(o=>`<button type="button" class="choice" data-c="${esc(o.id)}">${esc(o.label)}</button>`).join('')}</div></div>`;
+  } else if(flash){
+    const a=S[k-1].ask;
+    sd+=`<div class="sec"><div class="q">${esc(a.q)}</div><div class="choices" style="margin-top:6px">${a.opts.map(o=>{ let c='choice'; if(o.id===flash.guess) c+=flash.ok?' good':' bad'; if(!flash.ok&&o.id===a.ans) c+=' good'; return `<button type="button" class="${c}" tabindex="-1">${esc(o.label)}</button>`; }).join('')}</div></div>`;
+  }
+  if(hi&&!pred) sd+=`<div class="sec"><h3>刚写出的 · ${esc(F[hi.f].name)}</h3><div class="note">${esc(hi.note)}${hi.bytes.length?` → <code>${hxs(hi.bytes)}</code>`:''}</div></div>`;
+  if(showStep&&showStep.vg) sd+=groupsHtml(showStep,pred);
+  if(k===last()) sd+=finalHtml();
+  $('#side').innerHTML=sd;
+  // controls
+  $('#bBack').disabled=k===0; $('#bNext').disabled=k>=last(); $('#bEnd').disabled=k>=last();
+  $('#bNext').textContent=pred?'不答，直接揭晓 →':'下一步 →';
+  const st=$('#status'), where=`第 ${k}/${last()} 步 · 已写 ${nb} 字节`;
+  if(flash) st.innerHTML=(flash.ok?`<span class="good">✓ 对了</span>`:`<span class="bad">✗ 不对</span>`)+` · ${where}`;
+  else st.textContent=where;
+  $('#score').textContent=score.n?`预测 ${score.ok}/${score.n}`:'';
+}
+function groupsHtml(s,pred){
+  const v=s.vg.v, idx=s.vg.idx, gs=groups7(v);
+  if(idx===-2&&pred) return '';                              // zigzag pending: v would be the answer
+  let h=`<div class="sec"><h3>7 位分组 · 蓝 = 组 g<sub>i</sub> · 红 = bit 7</h3><div class="groups"><div class="muted">v = ${v} = 0b${v.toString(2)}</div>`;
+  if(idx===-2) return h+'</div></div>';                    // zigzag step revealed: value only
+  if(idx===-1&&pred) return h+'</div></div>';               // predicting the byte count: no grouping yet
+  gs.forEach((g,i)=>{
+    const shown=idx===-1?false:(pred?i<idx:i<=idx);
+    h+=`<div class="g${i===idx?' cur':''}"><span class="muted">g${i}</span><span class="bits">${g.bits}</span><span class="muted">→</span>${shown?`<span><span class="cb">${g.more?1:0}</span><span class="bits">${g.bits}</span> = <b>${hx(g.byte)}</b></span>`:'<span class="muted">?</span>'}</div>`;
+  });
+  return h+'</div></div>';
+}
+function finalHtml(){
+  let msg;
+  try{
+    const ok=checkRoundTrip(T);
+    if(T.cfg.mode==='file'){ const d=decodeFile(T.bytes); const nm={1:'String',7:'Producer'};
+      msg=`版本 ${d.major}.${d.minor}.${d.tag}；段 ${d.order.map(i=>nm[i]+(d.align[i]>1?'（对齐 '+d.align[i]+'）':'')).join('、')}；字符串 ${esc(JSON.stringify(d.strings))}${d.producer!==null?'；producer = 字符串 #'+d.producer:''}`;
+      msg+=ok?' <span class="good">与输入一致 ✓</span>':' <span class="bad">与输入不一致</span>';
+      msg+='<br><span class="muted" style="color:var(--muted)">片段：当前读取器还要求 Function 段，这串字节不是完整文件。</span>';
+    } else { const d=decodeStream(T.bytes,T.cfg.mode==='s'); msg=`读回 ${d.join(', ')} ${ok?'<span class="good">与输入一致 ✓</span>':'<span class="bad">不一致</span>'}`; }
+  }catch(e){ msg=`<span class="bad">解码失败：${esc(e.message)}</span>`; }
+  return `<div class="sec"><h3>独立解码器读回</h3><div class="note">共 ${T.total} 字节。${msg}</div></div>`;
+}
+$('#side').addEventListener('click',e=>{ const b=e.target.closest('.choice[data-c]'); if(!b||!predicting()) return;
+  const a=T.S[k].ask, ok=b.dataset.c===a.ans; score.n++; if(ok) score.ok++; flash={guess:b.dataset.c,ok}; k++; render(); });
+function step(d){ flash=null; k=Math.max(0,Math.min(last(),k+d)); render(); }
+$('#bNext').addEventListener('click',()=>step(1));
+$('#bBack').addEventListener('click',()=>step(-1));
+$('#bReset').addEventListener('click',()=>{k=0;flash=null;score={ok:0,n:0};render()});
+$('#bEnd').addEventListener('click',()=>{flash=null;k=last();render()});
+$('#predict').addEventListener('change',()=>{flash=null;render()});
+window.addEventListener('resize',()=>{ if(T) render(); });
+document.addEventListener('keydown',e=>{ if(e.target.closest('input,textarea'))return; if(e.key==='ArrowRight')step(1); if(e.key==='ArrowLeft')step(-1); });
+renderTex();
+loadIdx(0);
+</script>

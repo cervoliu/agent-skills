@@ -1,0 +1,43 @@
+<meta charset="utf-8">
+<title>Tile IR 课程</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;700&family=Noto+Serif+SC:wght@600;900&display=swap">
+<style>
+:root{
+  --bg:#f3f5f6; --panel:#ffffff; --ink:#1a1e23; --muted:#5a6570; --line:#d3dae0; --blue:#1b7aa0; --yellow:#a07400; --edge:#9aa7b2;
+  --f-body:"Noto Sans SC", -apple-system, "PingFang SC", system-ui, sans-serif; --f-head:"Noto Serif SC","Songti SC",serif;
+}
+@media (prefers-color-scheme: dark){ :root:not([data-theme="light"]){ --bg:#101317; --panel:#171b21; --ink:#e7e5e0; --muted:#97a1ab; --line:#29303a; --blue:#58c4dd; --yellow:#f0d25a; --edge:#4a5561; color-scheme:dark } }
+:root[data-theme="dark"]{ --bg:#101317; --panel:#171b21; --ink:#e7e5e0; --muted:#97a1ab; --line:#29303a; --blue:#58c4dd; --yellow:#f0d25a; --edge:#4a5561; color-scheme:dark }
+body{background:var(--bg);color:var(--ink);font-family:var(--f-body);font-size:16px;line-height:1.7;
+  padding-left:max(16px, env(safe-area-inset-left, 0px));padding-right:max(16px, env(safe-area-inset-right, 0px))}
+main{max-width:1080px;margin:0 auto;padding-block:32px 80px}
+h1{font-family:var(--f-head);font-weight:900;font-size:clamp(30px,5vw,44px);margin:0 0 8px;text-wrap:balance}
+h2{font-family:var(--f-head);font-weight:600;font-size:22px;margin:40px 0 8px}
+.lede{color:var(--muted);font-size:17px;max-width:720px}
+.figure{overflow-x:auto;border:1px solid var(--line);border-radius:14px;background:var(--panel);padding:12px;margin:20px 0}
+svg{display:block}
+.edge{fill:none;stroke:var(--edge);stroke-width:1.6}
+.arrow{fill:var(--edge)}
+.node rect{fill:var(--panel);stroke:var(--line);stroke-width:1.2}
+.node.done rect{stroke:var(--blue);stroke-width:1.8}
+.node text{fill:var(--ink);font-family:var(--f-body);font-size:13px}
+.node .sub{fill:var(--muted);font-size:10.5px}
+a.node:hover rect,a.node:focus rect{fill:color-mix(in oklab, var(--blue) 12%, var(--panel))}
+a.node:focus-visible{outline:none} a.node:focus-visible rect{stroke:var(--yellow);stroke-width:2.5}
+.list{display:grid;gap:14px;max-width:760px}
+.item{border-top:1px solid var(--line);padding-top:10px}
+.item h3{margin:0;font-size:16px}
+.item a{color:var(--blue)}
+.item p{margin:4px 0;color:var(--muted);font-size:14px}
+.item .pre{font-size:13px}
+</style>
+<main>
+  <h1>Tile IR 课程</h1>
+  <p class="lede">8 节课，5 条前置依赖，3 个起点。箭头 A → B 表示 B 用到了 A 讲过的内容；每节课只讲一个机制。</p>
+  <div class="figure"><svg viewBox="0 0 604 462" width="604" height="462" role="img" aria-label="Tile IR 课程 的前置依赖图"><defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="arrow" d="M0,0 L10,5 L0,10 z"/></marker></defs><path class="edge" marker-end="url(#ah)" d="M104.0,74.0 C104.0,106.0 302.0,106.0 302.0,138.0"/><path class="edge" marker-end="url(#ah)" d="M302.0,198.0 C302.0,230.0 104.0,230.0 104.0,262.0"/><path class="edge" marker-end="url(#ah)" d="M302.0,198.0 C302.0,230.0 302.0,230.0 302.0,262.0"/><path class="edge" marker-end="url(#ah)" d="M104.0,322.0 C104.0,354.0 302.0,354.0 302.0,386.0"/><path class="edge" marker-end="url(#ah)" d="M302.0,198.0 C302.0,230.0 500.0,230.0 500.0,262.0"/><a class="node done" href="https://claude.ai/artifact/6aXsi46PfgX8oZLTWQ7BxB"><title>iota、reshape、broadcast、offset 怎样拼出一整块地址</title><rect x="16.0" y="16.0" width="176" height="58" rx="10"/><text x="104.0" y="41.0" text-anchor="middle"><tspan x="104.0" dy="0">指针 tile</tspan><tspan x="104.0" dy="16">与地址算术</tspan></text></a><a class="node done" href="https://claude.ai/artifact/7ZCp6ktCCd11G48Z9WtEaG"><title>张量视图的地址公式、tile 下标空间与边界 tile 的 padding/mask</title><rect x="214.0" y="140.0" width="176" height="58" rx="10"/><text x="302.0" y="165.0" text-anchor="middle"><tspan x="302.0" dy="0">Tensor View</tspan><tspan x="302.0" dy="16">与 Partition View</tspan></text></a><a class="node done" href="https://claude.ai/artifact/VdKUdDv85v9CXM2TRU8VaE"><title>Semantics 一章：一个 tile kernel 在抽象机上怎样执行</title><rect x="16.0" y="264.0" width="176" height="58" rx="10"/><text x="104.0" y="297.0" text-anchor="middle"><tspan x="104.0" dy="0">Tile IR 抽象机</tspan></text></a><a class="node done" href="https://claude.ai/artifact/VKt3CeK4AC991p4woCygq7"><title>for 循环的 iter_values 怎样把累加器带过每一次 K 迭代</title><rect x="214.0" y="264.0" width="176" height="58" rx="10"/><text x="302.0" y="289.0" text-anchor="middle"><tspan x="302.0" dy="0">循环携带值</tspan><tspan x="302.0" dy="16">与分块 GEMM</tspan></text></a><a class="node done" href="https://claude.ai/artifact/PXEZFScG7KTGpjqi91mXNw"><title>组合区域、identity 与实现定义的求值顺序</title><rect x="214.0" y="16.0" width="176" height="58" rx="10"/><text x="302.0" y="41.0" text-anchor="middle"><tspan x="302.0" dy="0">Reduce</tspan><tspan x="302.0" dy="16">与 Scan</tspan></text></a><a class="node done" href="https://claude.ai/artifact/7yqxDcDR95QvY1oKMcoZyF"><title>Memory Model 一章：token、release/acquire 与数据竞争</title><rect x="214.0" y="388.0" width="176" height="58" rx="10"/><text x="302.0" y="413.0" text-anchor="middle"><tspan x="302.0" dy="0">Happens-Before</tspan><tspan x="302.0" dy="16">与跨块同步</tspan></text></a><a class="node done" href="https://claude.ai/artifact/Ju6xfyjfZ1HBvJ9R8W5DJd"><title>f4E2M1FN 两个一字节：nibble 顺序、偶数约束与未定义行为</title><rect x="412.0" y="264.0" width="176" height="58" rx="10"/><text x="500.0" y="297.0" text-anchor="middle"><tspan x="500.0" dy="0">亚字节类型的打包</tspan></text></a><a class="node done" href="https://claude.ai/artifact/Wuzv2wUcR82RXGDgmDW7nR"><title>LEB128、ZigZag 与段封装：一段 Tile IR 字节码怎样逐字节写出</title><rect x="412.0" y="16.0" width="176" height="58" rx="10"/><text x="500.0" y="49.0" text-anchor="middle"><tspan x="500.0" dy="0">Tile IR 字节码</tspan></text></a></svg></div>
+  <h2>全部课程</h2>
+  <div class="list"><div class="item"><h3><a href="https://claude.ai/artifact/6aXsi46PfgX8oZLTWQ7BxB">指针 tile 与地址算术</a></h3><p>iota、reshape、broadcast、offset 怎样拼出一整块地址</p><p class="pre">前置：无</p></div><div class="item"><h3><a href="https://claude.ai/artifact/PXEZFScG7KTGpjqi91mXNw">Reduce 与 Scan</a></h3><p>组合区域、identity 与实现定义的求值顺序</p><p class="pre">前置：无</p></div><div class="item"><h3><a href="https://claude.ai/artifact/Wuzv2wUcR82RXGDgmDW7nR">Tile IR 字节码</a></h3><p>LEB128、ZigZag 与段封装：一段 Tile IR 字节码怎样逐字节写出</p><p class="pre">前置：无</p></div><div class="item"><h3><a href="https://claude.ai/artifact/7ZCp6ktCCd11G48Z9WtEaG">Tensor View 与 Partition View</a></h3><p>张量视图的地址公式、tile 下标空间与边界 tile 的 padding/mask</p><p class="pre">前置：指针 tile 与地址算术</p></div><div class="item"><h3><a href="https://claude.ai/artifact/VdKUdDv85v9CXM2TRU8VaE">Tile IR 抽象机</a></h3><p>Semantics 一章：一个 tile kernel 在抽象机上怎样执行</p><p class="pre">前置：Tensor View 与 Partition View</p></div><div class="item"><h3><a href="https://claude.ai/artifact/VKt3CeK4AC991p4woCygq7">循环携带值与分块 GEMM</a></h3><p>for 循环的 iter_values 怎样把累加器带过每一次 K 迭代</p><p class="pre">前置：Tensor View 与 Partition View</p></div><div class="item"><h3><a href="https://claude.ai/artifact/Ju6xfyjfZ1HBvJ9R8W5DJd">亚字节类型的打包</a></h3><p>f4E2M1FN 两个一字节：nibble 顺序、偶数约束与未定义行为</p><p class="pre">前置：Tensor View 与 Partition View</p></div><div class="item"><h3><a href="https://claude.ai/artifact/7yqxDcDR95QvY1oKMcoZyF">Happens-Before 与跨块同步</a></h3><p>Memory Model 一章：token、release/acquire 与数据竞争</p><p class="pre">前置：Tile IR 抽象机</p></div></div>
+</main>

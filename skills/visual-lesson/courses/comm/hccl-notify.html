@@ -1,0 +1,901 @@
+<meta charset="utf-8">
+<title>HCCL 任务流</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Noto+Sans+SC:wght@400;500;700&family=Noto+Serif+SC:wght@600;900&display=swap">
+<style>
+/* Layout: one reading column (≤720px) interleaved with wide "stage" widgets (≤1080px); sticky top bar */
+/* Semantic colors: blue = Record (signal sent), teal = Wait (signal awaited), yellow = queue head / current focus,
+   red = blocked Wait / deadlock / dropped Record, green = correct */
+:root{
+  --bg:#f3f5f6; --panel:#ffffff; --stage:#e9eef1; --ink:#1a1e23; --muted:#5a6570; --line:#d3dae0;
+  --blue:#1b7aa0; --yellow:#a07400; --teal:#0d7c66; --red:#c0392b; --green:#3b8226; --brown:#985a1c;
+  --f-body:"Noto Sans SC", -apple-system, "PingFang SC", system-ui, sans-serif;
+  --f-head:"Noto Serif SC", "Songti SC", serif;
+  --f-mono:"JetBrains Mono", ui-monospace, Menlo, monospace;
+}
+@media (prefers-color-scheme: dark){ :root:not([data-theme="light"]){
+  --bg:#101317; --panel:#171b21; --stage:#0b0e11; --ink:#e7e5e0; --muted:#97a1ab; --line:#29303a;
+  --blue:#58c4dd; --yellow:#f0d25a; --teal:#5cd0b3; --red:#fc6255; --green:#83c167; --brown:#d1955b; color-scheme:dark } }
+:root[data-theme="dark"]{
+  --bg:#101317; --panel:#171b21; --stage:#0b0e11; --ink:#e7e5e0; --muted:#97a1ab; --line:#29303a;
+  --blue:#58c4dd; --yellow:#f0d25a; --teal:#5cd0b3; --red:#fc6255; --green:#83c167; --brown:#d1955b; color-scheme:dark }
+
+body{background:var(--bg);color:var(--ink);font-family:var(--f-body);font-size:16px;line-height:1.75;
+  padding-left:max(16px, env(safe-area-inset-left, 0px));padding-right:max(16px, env(safe-area-inset-right, 0px))}
+body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top, 0px);z-index:10;background:var(--bg)}
+.top{position:sticky;top:env(safe-area-inset-top, 0px);z-index:5;background:var(--bg);border-bottom:1px solid var(--line);
+  display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;justify-content:space-between;padding-block:10px;max-width:1080px;margin:0 auto}
+.crumb{font-size:13px;color:var(--muted);letter-spacing:.04em}
+.crumb b{color:var(--ink);font-weight:500}
+main{max-width:1080px;margin:0 auto;padding-block:8px 80px}
+.col{max-width:720px;margin:0 auto}
+.kicker{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--blue);margin:40px 0 4px}
+h1{font-family:var(--f-head);font-weight:900;font-size:clamp(30px,5vw,44px);line-height:1.2;margin:0 0 12px;text-wrap:balance}
+h2{font-family:var(--f-head);font-weight:600;font-size:22px;margin:48px 0 8px;text-wrap:balance}
+h3{font-size:12px;font-weight:500;letter-spacing:.1em;color:var(--muted);margin:0 0 8px}
+p{margin:10px 0}
+.lede{font-size:18px;color:var(--muted)}
+code,.mono{font-family:var(--f-mono);font-size:.9em}
+p code,li code,.body code{overflow-wrap:anywhere}
+.tex.display{display:block;overflow-x:auto;padding:6px 0;margin:6px 0;font-size:1.12em}
+math{font-family:"STIX Two Math","Cambria Math","Latin Modern Math",math}
+.k-blue{color:var(--blue)} .k-yellow{color:var(--yellow)} .k-teal{color:var(--teal)} .k-red{color:var(--red)}
+.takeaway{border-top:2px solid var(--ink);border-bottom:1px solid var(--line);padding:10px 0;margin:24px 0;font-weight:500}
+pre.code{font-family:var(--f-mono);font-size:13px;line-height:1.6;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 12px;overflow-x:auto}
+ul.plain{padding-left:1.2em;margin:8px 0} ul.plain li{margin:4px 0}
+.loadrow{margin:12px 0 4px}
+
+/* content tree: expandable nodes sit right under the paragraph they deepen; nesting draws the tree */
+details.more{margin:10px 0;border-left:1px solid var(--line);padding-left:14px}
+details.more>summary{cursor:pointer;list-style:none;color:var(--blue);font-weight:500;font-size:15px;padding:2px 0;display:flex;gap:8px;align-items:baseline}
+details.more>summary::-webkit-details-marker{display:none}
+details.more>summary::before{content:"+";font-family:var(--f-mono);color:var(--muted);width:1ch;flex:none}
+details.more[open]>summary::before{content:"−"}
+details.more>summary:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+details.more>.body{padding:2px 0 6px}
+details.more>.body>p:first-child{margin-top:4px}
+details.more details.more>summary{font-size:14.5px}
+.treebtns{display:flex;gap:6px}
+
+/* stage widget (stepper) */
+.stage{background:var(--stage);border:1px solid var(--line);border-radius:14px;padding:18px;margin:24px 0;position:relative}
+.stage-head{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:14px}
+.chip{font:inherit;font-size:13px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:4px 10px;cursor:pointer}
+.chip[aria-pressed="true"]{border-color:var(--blue);color:var(--blue)}
+.chip:focus-visible,.btn:focus-visible,.choice:focus-visible,input:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+#custom{display:flex;gap:6px;flex:1 1 260px;min-width:0}
+#custom input{flex:1;min-width:0;font-family:var(--f-mono);font-size:13px;padding:4px 8px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--ink)}
+.err{color:var(--red);font-size:13px;margin:0 0 10px}
+.pane{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px;min-width:0}
+.lab{display:grid;grid-template-columns:minmax(0,1fr) 260px;gap:14px;align-items:start}
+@media (max-width:760px){.lab{grid-template-columns:minmax(0,1fr)}}
+.choices{display:grid;gap:6px}
+.choice{font:inherit;text-align:left;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:6px 10px;cursor:default}
+.predicting .choice{cursor:pointer}
+.predicting .choice:hover{border-color:var(--yellow)}
+.choice.fired{border-color:var(--ink);box-shadow:0 0 0 1px var(--ink)}
+.choice.good{border-color:var(--green);box-shadow:0 0 0 2px var(--green)}
+.choice.bad{border-color:var(--red);box-shadow:0 0 0 2px var(--red)}
+.controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:16px}
+.btn{font:inherit;font-size:14px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:5px 12px;cursor:pointer}
+.btn.primary{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.btn:disabled{opacity:.4;cursor:default}
+.toggle{display:flex;gap:6px;align-items:center;font-size:14px;margin-left:4px}
+.status{flex:1 1 220px;font-size:14px;color:var(--muted);min-width:0}
+.status .good{color:var(--green)} .status .bad{color:var(--red)}
+.score{font-family:var(--f-mono);font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
+.prereq{font-size:13px;color:var(--muted);margin:-2px 0 0}
+.prereq:empty{display:none}
+.prereq a,.dag a{color:var(--blue)}
+.dag{margin-top:56px;border-top:1px solid var(--line);padding-top:14px;display:grid;gap:6px;font-size:13px;color:var(--muted)}
+.dag .row{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline}
+.dag .lbl{min-width:3.5em}
+.dag .none{opacity:.7}
+@media (prefers-reduced-motion: reduce){*{animation:none!important;transition:none!important}}
+/* lesson widget: task lanes (one row per Thread), Record -> Wait wires, notify list, buffers */
+.scroll{overflow-x:auto;padding-bottom:4px}
+.lanes{position:relative;width:max-content;display:grid;gap:3px}
+.lane{display:flex;align-items:center;gap:3px}
+.lane.gap{margin-top:8px}
+.lname{font:inherit;font-family:var(--f-mono);font-size:12px;width:52px;flex:none;text-align:left;padding:3px 5px;border:1px solid transparent;border-radius:6px;background:none;color:var(--muted);cursor:default}
+.lname b{color:var(--ink);font-weight:600}
+.picking .lname.can{cursor:pointer;border-color:var(--line);background:var(--panel)}
+.picking .lname.can:hover{border-color:var(--ink)}
+.lname.picked{border-color:var(--yellow)!important;box-shadow:0 0 0 2px var(--yellow)}
+.lname.good{box-shadow:0 0 0 2px var(--green)} .lname.bad{box-shadow:0 0 0 2px var(--red)}
+.chip2{font-family:var(--f-mono);font-size:11px;line-height:1.2;width:80px;height:26px;flex:none;display:flex;align-items:center;justify-content:center;
+  border:1px solid var(--line);border-radius:5px;background:var(--panel);color:var(--ink);white-space:nowrap;overflow:hidden}
+.chip2.rec{color:var(--blue)} .chip2.wait{color:var(--teal)}
+.chip2.done{background:color-mix(in oklab, var(--ink) 9%, var(--panel));opacity:.55}
+.chip2.head{border:2px solid var(--yellow)}
+.chip2.last{opacity:1;box-shadow:0 0 0 1.5px var(--ink) inset}
+.chip2.blk{border:2px solid var(--red);background:color-mix(in oklab, var(--red) 14%, var(--panel))}
+.chip2.drop{border:1px dashed var(--red);color:var(--red);background:none;text-decoration:line-through;opacity:.8}
+svg.wire{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:visible}
+svg.wire path{fill:none;stroke:var(--blue);stroke-width:1.6;opacity:.85}
+svg.wire circle{fill:var(--blue)}
+.bufs{display:grid;grid-template-columns:auto repeat(var(--p),28px) 14px repeat(var(--p),28px);gap:3px;align-items:center;font-family:var(--f-mono);font-size:12px;width:max-content;margin-top:14px}
+.bufs .h{color:var(--muted);font-size:11px;text-align:center}
+.bufs .rl{color:var(--muted);padding-right:6px}
+.cell{height:24px;border:1px solid var(--line);border-radius:4px;display:flex;align-items:center;justify-content:center;background:var(--panel);color:var(--muted)}
+.cell.v{color:var(--ink);font-weight:600}
+.cell.new{border-color:var(--yellow);box-shadow:0 0 0 1px var(--yellow)}
+.choices.agg{grid-template-columns:repeat(auto-fill,minmax(64px,1fr))}
+.choices.agg .wide,.choices.num .wide{grid-column:1/-1}
+.choices.num{grid-template-columns:repeat(auto-fill,minmax(44px,1fr))}
+.who{font-size:14px;margin:0 0 8px}
+.notes{font-size:13px;margin-top:12px;border-top:1px solid var(--line);padding-top:8px}
+.notes .row{display:flex;gap:6px;flex-wrap:wrap;align-items:baseline;margin:2px 0}
+.notes .lbl{color:var(--muted);min-width:4.2em;font-size:12.5px}
+.ntag{font-family:var(--f-mono);font-size:12px;color:var(--blue);border:1px solid var(--line);border-radius:5px;padding:0 5px;background:var(--panel)}
+.calc{font-size:13px;line-height:1.7;margin-top:10px;border-top:1px solid var(--line);padding-top:8px}
+.calc .no{color:var(--red)} .calc .yes{color:var(--blue)}
+.calc .mono{font-size:12px}
+table.cmp{border-collapse:collapse;font-size:14px;margin:10px 0;font-variant-numeric:tabular-nums}
+table.cmp th,table.cmp td{border-bottom:1px solid var(--line);padding:4px 10px;text-align:right}
+table.cmp th:first-child,table.cmp td:first-child{text-align:left;color:var(--muted)}
+.tblwrap{overflow-x:auto}
+</style>
+
+<div class="top">
+  <div class="crumb">分布式通信课程 · <b>HCCL 任务流</b></div>
+  <div class="treebtns"><button class="chip" id="openAll">全部展开</button><button class="chip" id="closeAll">全部收起</button></div>
+</div>
+
+<main>
+<div class="col">
+  <p class="kicker">HCCL · AICPU_TS 通信引擎</p>
+  <h1>HCCL：Thread 与 Notify 编排的任务流</h1>
+  <p class="lede">在昇腾 NPU 上，HCCL 把一次集合通信展开成若干条 Thread 上的任务队列：拷贝、Write 这些数据任务之间，插着成对的 Record / Wait。核心问题是：Wait 什么时候放行，以及一串 Record → Wait 怎样把 4 个 rank、12 条 Thread 连成一张依赖图。</p>
+  <p class="prereq"><!--PREREQ-->前置：<a href="https://claude.ai/artifact/AGnnpWYjxSMwKS2G2BdPgo">连接 FIFO：step 计数与 8 槽信用</a><!--/PREREQ--></p>
+
+  <h2>问题：一段 AllGather 编排代码</h2>
+  <p>HCCL 仓库里的自定义 AllGather 样例（<code>examples/05_custom_ops_allgather/aicpu/op_kernel_aicpu/exec_op.cc</code>），核心是一个对每条 Thread、每个对端各来一次的循环（节选，略去错误检查，变量名有简化）：</p>
+<pre class="code">HcommLocalCopyOnThread(threads[0], cclBuf + sliceSize * myRank, input, sliceSize);
+ThreadSyncBefore(threads);              // 主 Thread 唤醒各从 Thread
+for (i = 0; i &lt; threads.size(); i++) {  // threads.size() = rankSize - 1，Thread i 负责第 i 个对端
+  HcommChannelNotifyRecordOnThread(threads[i], ch[i], NOTIFY_IDX_ACK);   // 告诉对端：我准备好了
+  HcommChannelNotifyWaitOnThread  (threads[i], ch[i], NOTIFY_IDX_ACK, t);// 等对端准备好
+  HcommWriteOnThread(threads[i], ch[i], remoteCcl + sliceSize * myRank, myCcl, sliceSize);
+  HcommChannelNotifyRecordOnThread(threads[i], ch[i], NOTIFY_IDX_DATA_SIGNAL); // 写完了
+  HcommChannelNotifyWaitOnThread  (threads[i], ch[i], NOTIFY_IDX_DATA_SIGNAL, t);
+}
+ThreadSyncAfter(threads);               // 主 Thread 等各从 Thread 做完
+for (r = 0; r &lt; rankSize; r++) HcommLocalCopyOnThread(threads[0], output + ..., cclBuf + sliceSize * r, sliceSize);</pre>
+  <p><code>cclBuf</code> 是 host 侧从通信域取来的 CCL 缓冲区（<code>HcclGetHcclBuffer</code>）：每个 rank 先把自己的输入拷进去的那一片，对端再把各自的片 Write 进来，最后一起拷到输出。</p>
+  <p>这段代码里没有一个循环在等标志位。每个 <code>...OnThread</code> 调用只是往某条 Thread 的队列尾部追加一个任务，调用本身立刻返回。库里同一套握手的封装 <code>SendRecvWrite</code> 在注释里说得很直白：这里只是向 device 下任务，host 不会因为 Wait 而阻塞。</p>
+  <p>于是“等”这件事整个搬到了任务队列里。要看懂这段代码，必须回答三个问题：一个 Wait 任务到底在等哪一个 Record？为什么每个对端的握手都是先 Record 再 Wait？为什么要开 rankSize − 1 条 Thread，而不是一条 Thread 依次跟所有对端握手？</p>
+  <details class="more"><summary>这段样例申请了多少 Thread、Channel 和 Notify</summary><div class="body">
+    <p>资源在 host 侧申请（<code>op_host/utils.cc</code>）：</p>
+<pre class="code">uint32_t threadNum = param.rankSize &gt; 1 ? param.rankSize - 1 : 1;
+resCtxHost.slaveThreadNum = threadNum - 1;
+resCtxHost.notifyNumOnMainThread = resCtxHost.slaveThreadNum;
+resCtxHost.notifyNumPerThread = std::vector&lt;uint32_t&gt;(resCtxHost.slaveThreadNum, 1);
+uint32_t channelNum = param.rankSize - 1;    // 每个对端一条 Channel，按 rank 号递增排列
+constexpr uint32_t CHANNEL_NOTIFY_NUM = 3;   // 每条 Channel 3 个 Notify
+// HcclGetThreadAICPU：maxNotifyNum = notifyNumOnMainThread
+// maxNotifyNum需要再增加一个用于host-device同步
+HcclThreadAcquire(comm, COMM_ENGINE_AICPU_TS, threadNum, maxNotifyNum + 1, threads.data());</pre>
+    <p>4 个 rank 时每个 rank 有 3 条 Thread：主 Thread T0 加 2 条从 Thread。主 Thread 自己也负责一个对端，并不是“1 个主 + 3 个从”。算法本身用到的 Thread Notify 是：主 Thread 上 2 个，供两条从 Thread 回报“做完了”；每条从 Thread 上 1 个，供主 Thread 唤醒它。实际申请时每条 Thread 都按 maxNotifyNum + 1 = 3 个申请，多出的一个按注释留给 host-device 同步。</p>
+    <p>库内的 Mesh AllGather 模板 <code>InsTempAllGatherMesh1D</code> 用的是同一个数法：非并发模式下 <code>GetThreadNum()</code> 返回 <code>(templateRankSize_ - 1) * maxChannelsPerRank_</code>，<code>slaveThreadNum = threadNum - 1</code>。它与样例的差别在数据方向：模板调用 <code>SendRecvBatchRead</code>，由本端从对端的 CCL 缓冲区读，握手骨架相同。</p>
+  </div></details>
+
+  <h2>来源：CANN 里的集合通信库</h2>
+  <p>HCCL（Huawei Collective Communication Library）是华为昇腾 CANN 软件栈的核心组件，位于 AI 框架和驱动之间，支持 AllReduce、AllGather、ReduceScatter、AlltoAll 等原语和 Ring、Mesh、RHD（Recursive Halving-Doubling，递归折半 / 倍增）等算法。它 2025 年 11 月 30 日开源，仓库在 gitcode.com/cann/hccl；底层的通信基础库 HCOMM 单独成仓，提供 Thread、Channel 等资源和 Write / Read / Notify 这些原语。</p>
+  <p>“连接 FIFO：step 计数与 8 槽信用”里，NCCL 的同步完全发生在 kernel 内部：发送方线程在循环里读 head，接收方线程在循环里读 tail，谁也不经过调度器。HCCL 的 AICPU_TS 引擎换了一个位置放同步：AICPU 在芯片上运行通信 kernel，把通信任务的描述符交给任务调度器 TS（Task Scheduler）调度执行，同步本身也是这样一个任务，由 TS 去执行和阻塞。两边要回答的问题一样（对端的缓冲区空了吗？数据写完了吗？），只是“等”的主体从 kernel 线程变成了任务队列。</p>
+  <p>GPU 课程的“Ring AllReduce”讲过环上每一步把一块数据交给下一个 rank、p − 1 步走完一圈（下面一律用 p 记 rank 数）。下面的 Ring 实验沿用这个算法，只看每一步由哪些任务组成。</p>
+
+  <h2>定义：Thread、Notify 和两种 Notify</h2>
+  <p>HCCL 的架构文档（<code>docs/zh/architecture/architecture-brief.md</code> 2.4–2.5 节）给出三个名词：</p>
+  <ul class="plain">
+    <li><b>Thread</b>：通信任务的执行上下文，承载一串数据面算子（LocalReduce、ChannelRead / Write、Notify 等）。一个通信引擎可以有多个 Thread 并发执行。在 AICPU_TS 引擎下，一个 Thread 就是一条 NPU Stream：一条按下发顺序执行的任务队列，下面的规则就建立在这个顺序上。</li>
+    <li><b>ThreadNotify</b>：同一通信实体（同一块 NPU）里，一个 Thread 向另一个 Thread 发送或等待同步信号。</li>
+    <li><b>ChannelNotify</b>：不同通信实体之间，通过 Channel 上的 Notify 向远端的 Thread 发送或等待信号。文档的说法是 Channel = 两端通信设备 + 通信协议 + N 个 Notify。</li>
+  </ul>
+  <p>两种 Notify 的用法一样：一方发 <span class="k-blue">Record</span>，另一方的 <span class="k-teal">Wait</span> 等它。Thread 上的任务严格按队列顺序执行，所以队头的 Wait 没放行，后面的任务一个也动不了。实验台用的规则是：</p>
+  <div class="tex display">\color{#000003}{\mathrm{Wait}}(n)\ \text{在第}\ t\ \text{轮可执行} \iff \#\{\color{#000001}{\mathrm{Record}}(n)\ \text{在第}\ t'&lt;t\ \text{轮执行}\} \;&gt;\; \#\{\color{#000003}{\mathrm{Wait}}(n)\ \text{在第}\ t'&lt;t\ \text{轮执行}\}</div>
+  <p>每条 Record 恰好被一条 Wait 消耗。由此每个任务最早在哪一轮执行，可以直接从依赖关系算出来：</p>
+  <div class="tex display">\mathrm{round}(x) = 1 + \max\big(\mathrm{round}(\mathrm{prev}(x)),\ \mathrm{round}(\color{#000001}{\mathrm{rec}}(x))\big)</div>
+  <p>其中 prev(x) 是同一 Thread 上的前一个任务，<span class="tex">\color{#000001}{\mathrm{rec}}(x)</span> 只对 Wait 存在，是喂给它的那条 Record；队首任务的 prev 项取 0。这个递推就是依赖图上的最长路径。缺一条 Record，对应的 Wait 的 round 是 ∞，它后面的一切也是 ∞：这就是死锁。</p>
+  <details class="more"><summary>Record 和 Wait 各指向哪个 Notify</summary><div class="body">
+    <p>两种 Notify 的 Record 都写到<b>对方</b>的 Notify 上，Wait 都等<b>自己</b>的 Notify。从函数签名能直接看出来（HCCL 测试桩 <code>test/st/algorithm/utils/src/hccl_proxy/hccl_stub.cc</code> 里的同名实现）：</p>
+<pre class="code">HcommThreadNotifyRecordOnThread(thread, dstThread, dstNotifyIdx);
+HcommThreadNotifyWaitOnThread(thread, notifyIdx, timeout);
+HcommChannelNotifyRecordOnThread(thread, channel, remoteNotifyIdx);
+HcommChannelNotifyWaitOnThread(thread, channel, localNotifyIdx, timeout);</pre>
+    <p>Channel 上的 Notify 编号由算子自己约定。库里 <code>src/ops/op_common/inc/alg_param.h</code> 定义 <code>NOTIFY_IDX_ACK = 0</code>、<code>NOTIFY_IDX_DATA_SIGNAL = 1</code>、<code>NOTIFY_IDX_FIN_ACK = 2</code>（FIN_ACK 用在 DPU 的数据搬运封装 <code>dpu_alg_data_trans_wrapper.cc</code> 里）。样例自带同样的三个常量，只用到前两个；它的每条 Channel 申请 <code>CHANNEL_NOTIFY_NUM = 3</code> 个 Notify。</p>
+  </div></details>
+  <details class="more"><summary>握手为什么是 Record、Wait、Write、Record、Wait</summary><div class="body">
+    <p>库里的 <code>SendRecvWrite</code>（<code>src/ops/op_common/algorithm/template/wrapper/alg_data_trans_wrapper.cc</code>）把一次双向交换写成固定的骨架：Record、Wait、每个数据片一个 Write、Record、Wait。只有一个数据片时正好 5 个任务：</p>
+<pre class="code">HcommChannelNotifyRecordOnThread(thread, recvChannel.handle, NOTIFY_IDX_ACK);   // 我的缓冲区可以写了
+HcommChannelNotifyWaitOnThread(thread, sendChannel.handle, NOTIFY_IDX_ACK, ...); // 等对端的缓冲区可以写
+for (i = 0; i &lt; repeatNum; i++)                                                 // 每个数据片一个 Write
+  HcommWriteOnThread(thread, sendChannel.handle, dst[i], src[i], size[i]);      // 写到对端
+HcommChannelNotifyRecordOnThread(thread, sendChannel.handle, NOTIFY_IDX_DATA_SIGNAL); // 告诉对端写完了
+HcommChannelNotifyWaitOnThread(thread, recvChannel.handle, NOTIFY_IDX_DATA_SIGNAL, ...); // 等对端写完</pre>
+    <p>函数上方的注释解释了名字：交换是双向的，rank 0 要写 rank 1，rank 1 也要写 rank 0，所以每一端既要 Record 告诉对方“可以写了”，也要 Wait 对方的同一句话。ACK 管的是写之前（接收区空出来了），DATA 管的是写之后（数据到了）。这和“连接 FIFO：step 计数与 8 槽信用”里的 head（空位）与 tail（数据）是同一对问题。</p>
+    <p>Write 和随后的 Record DATA 在同一条 Thread 上排队，代码注释的意图是“写完之后做后同步告诉对面写完了”：对端的 Wait DATA 放行时，数据已经落在它的缓冲区里。</p>
+  </div></details>
+  <details class="more"><summary>通信引擎：AICPU_TS、AIV、CCU 有什么不同</summary><div class="body">
+    <p>架构文档按“Thread 抽象是什么、谁来调度”区分引擎：</p>
+    <div class="tblwrap"><table class="cmp">
+      <tr><th>引擎</th><th>Thread 抽象</th><th>做法</th><th>适用</th></tr>
+      <tr><td>AICPU_TS</td><td>NPU Stream</td><td>AICPU 运行通信 kernel，下发 Task 描述符，TS 调度到硬件</td><td>大数据量，不占计算核</td></tr>
+      <tr><td>CPU_TS</td><td>NPU Stream</td><td>Host CPU 运行通信逻辑，TS 调度下发</td><td>Atlas A2 专用</td></tr>
+      <tr><td>AIV</td><td>AICore Block</td><td>Vector Core 直接执行通信算子</td><td>小数据低延迟，占 Vector 核</td></tr>
+      <tr><td>CCU</td><td>Mission</td><td>IO Die 上的集合通信协处理器执行微码，经 URMA 搬数据</td><td>专用硬件，可支持的通信域数量有限</td></tr>
+    </table></div>
+    <p>AICPU_TS 的流程分四步：Host 把 AICPU kernel 提交到任务队列；TS（Task Scheduler）把它派给 AICPU；AICPU 把通信 Task 描述符提交到 TS 队列；TS 再把这些 Task 派给执行器。本课的任务流就是第三步交出去的那一串描述符。文档还说明同一个通信域默认只用一种引擎。</p>
+    <details class="more"><summary>AIV 引擎的同步更像 NCCL</summary><div class="body">
+      <p>AIV 引擎的同步不经过 TS 任务：Vector Core 自己写对端的标志、自己轮询。<code>aiv_communication_base_v2.h</code> 里的 <code>WaitFlag</code>：</p>
+<pre class="code">while (true) {
+    DataCopyGM2UB(localTagTensor, d2hGlobal, FLAG_SIZE / sizeof(int32_t));
+    pipe_barrier(PIPE_ALL);
+    if (localTagTensor.GetValue(0) == curTag) break;
+}</pre>
+      <p>对应的 <code>Record</code> 就是把一个 tag 值拷进对端的全局内存。这和 NCCL 在 kernel 里轮询 head / tail 是同一类做法：省掉了调度器这一跳，代价是占着计算核空转。</p>
+    </div></details>
+  </div></details>
+  <p><b>实验台用的是一个模型。</b>一轮里，每条 Thread 如果队头任务能执行就执行它，每个任务（包括 Record）都算一轮；本轮执行的 Record 从下一轮起才能被 Wait 看见。“每条 Record 恰好被一条 Wait 消耗”是 HCCL 自带的离线算法分析器配对 Post（分析器对 Record 的叫法）/ Wait 的规则；硬件 Notify 是计数还是置位、TS 怎样让 Stream 停在 Wait 上，源码仓里看不到，这里不建模。数据片段用字母表示：rank r 的输入是第 r 个字母。样例的拷出是 T0 上 rankSize 个 LocalCopy 任务，实验台把它们合成一个“拷出”任务，所以下面每个 rank 完成拷出的轮数，比逐个任务计数少 p − 1 轮。</p>
+
+  <h2>实验台</h2>
+  <p>默认例子就是上面那段样例：4 个 rank，每个 rank 3 条 Thread。rank r 的 Thread i 负责第 i 个对端（对端按 rank 号递增排列，跳过自己），所以 rank 0 的 T0、T1、T2 分别对 rank 1、2、3，rank 3 的 T0、T1、T2 分别对 rank 0、1、2。两端负责同一对 rank 的 Thread 编号不一定相同，这是本例里大部分等待的来源。</p>
+  <p>任务的写法：<code>Rec→T1</code> / <code>Wait←T0</code> 是同一 rank 内的 Thread Notify；rank r 在“通往 q 的 Channel”上的 ACK Notify 记作 <code>←q ACK</code>，rank q 执行 <code>Rec ACK→r</code> 时它加一，rank r 执行 <code>Wait ACK←q</code> 时它减一，DATA 同理。</p>
+</div>
+
+<section class="stage" id="lab" aria-label="HCCL 任务流实验台">
+  <div class="stage-head">
+    <div role="group" aria-label="预设" id="presets"></div>
+    <form id="custom"><input id="customInput" aria-label="自定义：算法、rank 数、改动" spellcheck="false"><button class="chip" type="submit">载入</button></form>
+  </div>
+  <p class="err" id="err" hidden></p>
+  <div class="lab">
+    <div class="pane"><h3>每行一条 Thread（rank·T编号），左起是任务队列 · 黄框 = 队头，红 = 本轮卡住，蓝线 = Record 喂给 Wait（揭晓后画出）</h3>
+      <div class="scroll" id="scroller"><div class="lanes" id="lanes"></div></div>
+      <div class="scroll"><div class="bufs" id="bufs"></div></div>
+    </div>
+    <div class="pane"><h3 id="choicesTitle">下一轮</h3><p class="who" id="who"></p><div class="choices" id="choices"></div><div class="calc" id="calc"></div><div class="notes" id="notes"></div></div>
+  </div>
+  <div class="controls">
+    <button class="btn" id="bReset" title="重置">⟲</button>
+    <button class="btn" id="bBack" title="上一步 (←)">← 上一步</button>
+    <button class="btn primary" id="bNext" title="下一步 (→)">下一步 →</button>
+    <button class="btn" id="bEnd">跳到结尾</button>
+    <label class="toggle"><input type="checkbox" id="predict" checked> 先预测</label>
+    <span class="status" id="status" aria-live="polite"></span>
+    <span class="score" id="score"></span>
+  </div>
+</section>
+
+<div class="col">
+  <p>默认例子一共 13 轮，有三个时刻值得看：</p>
+  <ul class="plain">
+    <li>第 3 轮，4 个 rank 的 T2 都卡在 <code>Wait←T0</code>。主 Thread 第 2 轮唤醒 T1、第 3 轮才唤醒 T2：唤醒是同一条 T0 上的两个任务，只能一个一个来。</li>
+    <li>第 5 轮，rank 3 的 T0 和 T1 卡在 <code>Wait ACK</code>。rank 3 的 T0 对 rank 0，可 rank 0 这边负责 rank 3 的是它的 T2，T2 第 4 轮才被唤醒，第 5 轮才执行 <code>Rec ACK→3</code>，rank 3 第 6 轮才能放行。rank 3 恰好是每个对端的最后一个对端，三条 Thread 全都对上了对方的 T2。</li>
+    <li>第 9 轮，rank 0、1、2 的 T0 卡在 <code>Wait←T1</code>：T1 在这一轮才回报。rank 3 的 T0 晚一轮，第 10 轮又卡一次。最后 rank 0、1、2 在第 12 轮拷出，rank 3 在第 13 轮。</li>
+  </ul>
+  <p>12 条 Write 全部发生在第 6、7 两轮：每个 rank 同时向 3 个对端写。这就是 Mesh 的意思。</p>
+
+  <h2>实验一：Mesh 全并行，对比 Ring</h2>
+  <p>同样的 4 个 rank、同一套握手，换成 Ring。实验台按文档 <code>Ring.md</code> 的描述，用同一套 SendRecvWrite 握手拼出 Ring；仓库里 AICPU 的 AllGather 模板没有 Ring 版本（只有 Mesh、NHR、HD 等），所以这是一个模型。每个 rank 只有一条 Thread，只和左右邻居握手，第 s 步把第 (r − s) mod p 片写给下一个 rank。Ring 上会不会有 Thread 卡在 Wait 上？依赖图上最长的一条链要经过几次 Write？</p>
+  <div class="loadrow"><button class="chip" data-load="1">在实验台载入实验一</button></div>
+  <p>一步是 5 个任务，一共 p − 1 步，加上首尾两次拷贝：</p>
+  <div class="tex display">R_{\text{Ring}}(p) = 2 + 5(p-1) = 17\quad(p = 4)</div>
+  <p>实验台上 Ring 走了 17 轮，Write 落在第 4、9、14 轮，一轮也没有阻塞：每一步对端的 ACK 都比自己的 Wait 早一轮到。可 Write 之间是串起来的。把依赖图上最长的一条链按 Write 计数，Mesh 是 1，Ring 是 p − 1 = 3：第 s 步要写的那一片，是第 s − 1 步刚从上家收到的。</p>
+  <p>这正是 HCCL 文档里两种算法耗时公式的 α 项（α 是每次通信的固定时延，β 是每字节传输时间，n 是数据量）：</p>
+  <div class="tex display">T_{\text{Mesh}}^{\text{AllGather}} = \alpha + \tfrac{1}{p}\,n\beta,\qquad T_{\text{Ring}}^{\text{AllGather}} = (p-1)\,\alpha + \tfrac{p-1}{p}\,n\beta</div>
+  <div class="tblwrap"><table class="cmp">
+    <tr><th>p</th><th>2</th><th>3</th><th>4</th><th>5</th><th>6</th></tr>
+    <tr><td>Mesh 轮数（模型）</td><td>7</td><td>11</td><td>13</td><td>15</td><td>17</td></tr>
+    <tr><td>Ring 轮数（模型）</td><td>7</td><td>12</td><td>17</td><td>22</td><td>27</td></tr>
+    <tr><td>关键路径上的 Write：Mesh / Ring</td><td>1 / 1</td><td>1 / 2</td><td>1 / 3</td><td>1 / 4</td><td>1 / 5</td></tr>
+  </table></div>
+  <p>Mesh 的轮数也随 p 增长，因为主 Thread 要一个一个唤醒 p − 2 条从 Thread、再一个一个等它们回报。模型里一个 Record 和一次大块 Write 都算一轮，真实的 Write 耗时随数据量增长、Record 不会，所以表里的轮数不是耗时，关键路径上的 Write 数才对应 α 项。Mesh 的代价在资源：每个 rank 要 p − 1 条 Thread、p − 1 条 Channel，要求任意两卡直连（文档：Mesh 是 FullMesh 互联拓扑内的基础算法）。RHD 的文档举的例子是 4K 个 rank，那时全连接和同步资源都撑不住。</p>
+
+  <h2>实验二：漏掉一条 Record</h2>
+  <p>删掉 rank 2 的 T1 上的 <code>Rec ACK→1</code>。rank 2 的 T1 负责 rank 1，rank 1 这边负责 rank 2 的是它的 T1。哪几条 Thread 会永远等下去？</p>
+  <div class="loadrow"><button class="chip" data-load="2">在实验台载入实验二</button></div>
+  <ul class="plain">
+    <li>第 4 轮 rank 2 的 T1 直接排到 <code>Wait ACK←1</code>，卡了一轮；rank 1 的 T1 在这一轮执行了 <code>Rec ACK→2</code>，所以 rank 2 这边第 5 轮放行，接着在第 6 轮把 C 写进 rank 1。</li>
+    <li>rank 1 的 T1 从第 5 轮起卡在 <code>Wait ACK←2</code>，再也没有 Record 喂它。rank 2 的 T1 写完后在第 8 轮卡在 <code>Wait DATA←1</code>：那条 DATA Record 排在 rank 1 的 T1 上被堵住的 Wait 后面。</li>
+    <li>第 9 轮起 rank 1 和 rank 2 的 T0 卡在 <code>Wait←T1</code>，从 Thread 不回报，主 Thread 就永远拷不出。</li>
+  </ul>
+  <p>结果是 4 条 Thread 永远等下去，rank 1 和 rank 2 的输出全空；rank 0 和 rank 3 不受影响，分别在第 12、13 轮完成。用上面的递推看：被删的 Record 让一个 Wait 的 round 变成 ∞，∞ 沿 Thread 内的顺序边和 Record → Wait 边传播，传到哪里哪里停。真实代码里每个 Wait 调用都带一个超时参数（库里由 <code>ExecTimeoutManager</code> 给出），从接口看等待是有上限的；HCCL 的离线分析器则直接在任务图上报出 “deadLocking occurs”。</p>
+  <details class="more"><summary>HCCL 自己怎样从任务流里查死锁</summary><div class="body">
+    <p>HCCL 的 ST 工程带一个离线算法分析器（<code>test/st/algorithm</code>），把每个 rank 的任务队列连成一张图（<code>hccl_verifier/task_graph_generator/task_graph_generator.cc</code>）：遇到 Post 就记下来；遇到 Wait 就去找一个已见过、两端 rank 和类型都对得上的 Post，连一条边，并把这条 Post 从候选里删掉；找不到就把 Wait 放回队尾，计数加一。当连续失败的次数达到队列长度，也就是转了一整圈没有任何进展，就报 “deadLocking occurs”。</p>
+    <p>它还检查一条格式规则：从队列（slave queue）的第一个任务必须是 LocalWaitFrom，也就是从 Thread 必须先被主 Thread 唤醒。样例里每条从 Thread 的第一个任务正是 <code>Wait←T0</code>。</p>
+    <p>同一张任务图也可以不做配对模拟，直接用上面的 round 递推求最长路径：两种做法给出相同的可运行集合，缺边的地方 round 都是 ∞。</p>
+  </div></details>
+
+  <h2>实验三：先 Wait 后 Record</h2>
+  <p>一条 Record 都不缺，只把 rank 1 和 rank 2 的握手前两个任务对调，变成先 <code>Wait ACK</code> 再 <code>Rec ACK</code>。会死锁吗？如果会，卡住的是哪几条 Thread？</p>
+  <div class="loadrow"><button class="chip" data-load="3">在实验台载入实验三</button></div>
+  <p>rank 1 的 T1 和 rank 2 的 T1 互为对端，于是依赖图里出现了一个环。记 <span class="tex">\color{#000003}{\mathrm{W}_{a\leftarrow b}}</span> 为 rank a 的 <code>Wait ACK←b</code>，<span class="tex">\color{#000001}{\mathrm{R}_{a\to b}}</span> 为 rank a 的 <code>Rec ACK→b</code>：</p>
+  <div class="tex display">\color{#000003}{\mathrm{W}_{1\leftarrow 2}} \prec \color{#000001}{\mathrm{R}_{1\to 2}} \prec \color{#000003}{\mathrm{W}_{2\leftarrow 1}} \prec \color{#000001}{\mathrm{R}_{2\to 1}} \prec \color{#000003}{\mathrm{W}_{1\leftarrow 2}}</div>
+  <p>第一和第三个 ≺ 是同一条 Thread 上的先后，第二和第四个是 Record 喂 Wait。环上每个任务都在等前一个，round 全是 ∞。这两条 Thread 从第 4 轮卡到底，随后两个 rank 的 T0 也在 <code>Wait←T1</code> 上卡住，和实验二一样是 4 条 Thread。</p>
+  <p>只有一端先 Wait 则没有环。rank 1 的 T0 对 rank 0：它第 4 轮卡在 <code>Wait ACK←0</code>，rank 0 的 T0 正好在第 4 轮 Record，第 5 轮就放行了。代价是推迟：在这个预设里，rank 0 和 rank 3 在第 14 轮才拷出，默认例子是第 12、13 轮。</p>
+  <p>所以 Mesh 上只要有两个 rank 先 Wait 就成环（任意两个 rank 之间都有一对握手）；Ring 上 rank r 只等下家，要所有 rank 都先 Wait 才能绕成一圈。Ring 上 4 个 rank 里有 3 个先 Wait 时不会死锁，但握手变成一个接一个的波，轮数从 17 拉长到 35。这就是 <code>SendRecvWrite</code> 把 Record 放在 Wait 前面的原因：双向交换的两端都先表态，再等对方。</p>
+
+  <h2>对比：同步放在 kernel 里，还是放在任务流里</h2>
+  <p>NCCL 的一次 Send 在 kernel 里展开成 <code>waitPeer</code> 的轮询循环，同步和数据搬运是同一批线程在做。AICPU_TS 引擎下，HCCL 的 Wait 是一个交给 TS 的任务描述符。按 <code>SendRecvWrite</code> 的注释，下发任务的一方不会因为 Wait 停下；由此推断，真正的等待发生在 Stream 执行到这个任务的时候。架构文档把它的特点概括为“不占计算核”，适合大数据量。</p>
+  <p>两种做法各有代价。任务流的好处是同步关系是显式的数据：上面的 round 递推、HCCL 的离线分析器，都可以在不跑硬件的情况下从任务列表里算出谁等谁、会不会死锁。另一面，文档把 AIV 引擎（Vector Core 自己轮询标志）定位在小数据低延迟场景，把 AICPU_TS 定位在大数据量场景。一个自然的解读是：每次同步都经过调度器，固定开销比 kernel 里写一个标志大，数据越小越吃亏。源码里没有给出具体数字，这一句是推断。</p>
+
+  <h2>分级：Server 内直连，Server 间 Ring / RHD / NHR</h2>
+  <p>Mesh 要求任意两卡直连，典型用法是 Server 内（节点内由 HCCS（Huawei Cache Coherence System，华为的卡间高速互联）直连，文档称这一层为 Layer0，<code>HCCL_ALGO</code> 里写作 level0；链路本身见“高性能网络与互联”课程）。Server 内实际按硬件拓扑在 Mesh、Ring、Double-Ring、Star 中自动选择，用户不能配置。Server 间走交换机，用 Ring、RHD、NHR（Nonuniform Hierarchical Ring，非均衡的层次环）等，并按产品形态、数据量和 Server 个数自适应选择。一个集合通信被拆成几级，每一级各自是一张本课这样的任务流。AllReduce 在 Atlas A2 的单算子模式（AI 框架逐个调用 HCCL 的通信算子接口下发，区别于图模式）下拆成三段：</p>
+  <div class="tex display">\text{AllReduce} = \underbrace{\text{ReduceScatter}}_{\text{Server 内}} \;\to\; \underbrace{\text{AllReduce}}_{\text{Server 间}} \;\to\; \underbrace{\text{AllGather}}_{\text{Server 内}}</div>
+  <p>先在带宽高的 Server 内把数据切成 1/k，跨 Server 的那一段就只搬 1/k 的数据（k 是每台 Server 的卡数）。</p>
+  <details class="more"><summary>Server 间的几种算法和 HCCL_ALGO</summary><div class="body">
+    <p>文档（<code>docs/zh/user_guide/coll_algo_intro/</code>）对几种 Server 间算法的定位：</p>
+    <ul class="plain">
+      <li><b>Ring</b>：p − 1 步，通信关系简单，受网络拥塞影响较小，适合 Server 少、数据量小的场景。</li>
+      <li><b>RHD</b>（Recursive Halving-Doubling）：<span class="tex">\lceil \log_2 p \rceil</span> 步。非 2 的幂时先把 <span class="tex">2r</span> 个 rank 合并成 <span class="tex">r</span> 个（<span class="tex">r = p - 2^{\lfloor \log_2 p \rfloor}</span>），会多出额外的通信量。</li>
+      <li><b>NHR</b>（Nonuniform Hierarchical Ring）：也是 <span class="tex">\lceil \log_2 p \rceil</span> 步，对 N 个节点构建 N 棵生成树，非 2 的幂时也不引入额外通信量；最大流量集中在物理位置相近的节点之间。</li>
+    </ul>
+    <p>默认由算法选择器（<code>src/ops/op_common/selector</code>）自适应选择；环境变量 <code>HCCL_ALGO</code> 可以按层级指定 Server 间算法，写法随产品而变：Atlas A2/A3 上写 <code>level0:NA;level1:NHR</code>，level0（Server 内）只能是 NA，按硬件拓扑自动选；Ascend 950PR/950DT 换成执行器写法，例如 <code>sequence{mesh,nhr}</code>，Mesh 在那里也列给跨节点的小数据量低时延场景。指定之后自适应选择不再生效（个别算子在小数据量时仍由 HCCL 自适应选择）。</p>
+  </div></details>
+
+  <h2>小结</h2>
+  <p class="takeaway">HCCL（AICPU_TS）的一次集合通信 = 每个 rank 若干条 Thread 上的任务队列。Wait 放行当且仅当有一条更早的、尚未消耗的 Record；任务的最早轮次 = 1 + max(同 Thread 前一个, 喂它的 Record)。</p>
+  <p>三个实验各对应一条性质：Mesh 把 p − 1 个握手放到 p − 1 条 Thread 上并行，关键路径上只有 1 次 Write，Ring 有 p − 1 次；缺一条 Record，∞ 沿依赖边传播成死锁；两端都先 Wait 会在依赖图里成环，所以握手总是先 Record 后 Wait。</p>
+
+  <h2>接下来</h2>
+  <p>本课只看了“谁等谁”，没看数据量和带宽：一个 Record 和一次几百 MB 的 Write 在模型里都算一轮。也没看内存序：本课默认同一条 Stream 上 Write 先于随后的 Record DATA 完成，对端 Wait DATA 放行时数据已经可见，这一层保证由运行时和硬件提供，源码仓里看不到细节。</p>
+  <p>NVSHMEM 用另一种形状回答同一个问题。“put 何时可见：fence、quiet 与 signal”讲单边 put 之后怎样让对端知道数据到了，signal 在那里扮演 Record 的角色。“DeepEP 低延迟模式：槽位与计数信号”里，接收方轮询的是一个计数信号，和 AIV 引擎的 <code>WaitFlag</code> 一样，同步留在 kernel 里。</p>
+
+  <!-- generated by courses/build_nav.py from the course manifest; do not hand-edit -->
+  <nav class="dag" aria-label="课程图"><!--DAGNAV--><div class="row"><span class="lbl">前置</span><a href="https://claude.ai/artifact/AGnnpWYjxSMwKS2G2BdPgo">连接 FIFO：step 计数与 8 槽信用</a></div><div class="row"><span class="lbl">后续</span><span class="none">暂无</span></div><div class="row"><span class="lbl">课程图</span><a href="https://claude.ai/artifact/B9k9pchXJe79NvPswMgE77">分布式通信课程</a></div><!--/DAGNAV--></nav>
+</div>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
+<script id="logic">
+// ---- pure logic: no DOM. Extract this block and run it with node. ----
+// Task-stream model of an HCCL AICPU_TS collective (a model, see the page). Every rank has Threads; each Thread is a
+// FIFO of tasks: data tasks (local copy, Write over a Channel) and Notify Record / Wait.
+// One "round" = every Thread whose head task can run executes it. A Wait can run iff its Notify holds a Record that
+// is not consumed yet and was issued in an EARLIER round; every Record is consumed by exactly one Wait (the pairing
+// rule of HCCL's offline task-graph checker). Every task takes one round.
+const PRESETS = [
+  {name:'默认：Mesh AllGather', src:'mesh p=4'},
+  {name:'实验一：Ring AllGather', src:'ring p=4'},
+  {name:'实验二：漏掉一条 Record', src:'mesh p=4 drop=2:T1:ACK'},
+  {name:'实验三：先 Wait 后 Record', src:'mesh p=4 waitfirst=1,2'},
+];
+const LETTERS = 'ABCDEFGH';
+
+function parseInput(src){
+  const toks = String(src).trim().split(/\s+/).filter(Boolean);
+  if(!toks.length) throw new Error('格式是 “mesh p=4” 或 “ring p=4”，后面可加 drop=rank:T线程:ACK|DATA|SYNC 或 waitfirst=rank,rank');
+  const algo = toks[0].toLowerCase();
+  if(algo !== 'mesh' && algo !== 'ring') throw new Error('第一个词是算法：mesh 或 ring（你写的是 “' + toks[0] + '”）');
+  let p = null, drop = null, waitFirst = [];
+  for(const t of toks.slice(1)){
+    let m;
+    if((m = /^p=(\d+)$/i.exec(t))){ p = +m[1]; continue; }
+    if((m = /^drop=(\d+):T(\d+):(ACK|DATA|SYNC)$/i.exec(t))){ drop = {rank:+m[1], thread:+m[2], kind:m[3].toUpperCase()}; continue; }
+    if((m = /^waitfirst=(\d+(?:,\d+)*)$/i.exec(t))){ waitFirst = m[1].split(',').map(Number); continue; }
+    throw new Error('不认识 “' + t + '”：只认 p=数字、drop=rank:T线程:ACK|DATA|SYNC（例如 drop=2:T1:ACK）、waitfirst=rank,rank（例如 waitfirst=1,2）');
+  }
+  if(p === null) throw new Error('要写 rank 数，例如 mesh p=4');
+  if(p < 2 || p > 6) throw new Error('rank 数 p 取 2 到 6（你写的是 ' + p + '）');
+  const nt = algo === 'mesh' ? p - 1 : 1;
+  if(drop){
+    if(drop.rank >= p) throw new Error('drop 里的 rank ' + drop.rank + ' 不存在：只有 rank 0 到 ' + (p - 1));
+    if(drop.thread >= nt) throw new Error('drop 里的 T' + drop.thread + ' 不存在：' + (algo === 'mesh' ? 'p=' + p + ' 的 Mesh 每个 rank 有 T0 到 T' + (nt - 1) : 'Ring 每个 rank 只有 T0'));
+  }
+  for(const r of waitFirst) if(r >= p) throw new Error('waitfirst 里的 rank ' + r + ' 不存在：只有 rank 0 到 ' + (p - 1));
+  const inp = {algo, p, nt, drop, waitFirst:[...new Set(waitFirst)].sort((a, b) => a - b)};
+  if(drop && !buildPrograms(inp).dropped)
+    throw new Error('rank ' + drop.rank + ' 的 T' + drop.thread + ' 上没有 ' + drop.kind + ' 这种 Record' + (drop.kind === 'SYNC' ? '（Ring 和 p=2 的 Mesh 每个 rank 只有一个 Thread，没有 Thread 间同步）' : ''));
+  return inp;
+}
+
+// ---- notify keys ----
+// thread notify: owned by Thread (r,t), index i.  channel notify: owned by rank `own` on its channel to `peer`.
+const tKey = (r, t, i) => 'T' + r + '.' + t + '.' + i;
+const cKey = (own, peer, kind) => 'C' + own + '<' + peer + '.' + kind;
+
+// ---- task programs: what the AICPU kernel issues (mirrors examples/05_custom_ops_allgather exec_op.cc) ----
+function buildPrograms(inp){
+  const {algo, p, nt, drop, waitFirst} = inp;
+  let dropped = null;
+  const lists = [];
+  for(let r = 0; r < p; r++){ lists.push([]); for(let t = 0; t < nt; t++) lists[r].push([]); }
+  const add = (r, t, task) => {
+    task.r = r; task.t = t;
+    if(drop && !dropped && task.op === 'rec' && drop.rank === r && drop.thread === t && task.kind === drop.kind){ dropped = task; task.j = lists[r][t].length; return; }
+    lists[r][t].push(task);
+  };
+  // record "my buffer is ready" to the peer, wait for the peer's, write, record "data written", wait for the peer's
+  const handshake = (r, t, sendTo, recvFrom, piece, wf) => {
+    const recAck = {op:'rec', kind:'ACK', key:cKey(recvFrom, r, 'ACK'), peer:recvFrom};
+    const waitAck = {op:'wait', kind:'ACK', key:cKey(r, sendTo, 'ACK'), peer:sendTo};
+    if(wf){ add(r, t, waitAck); add(r, t, recAck); } else { add(r, t, recAck); add(r, t, waitAck); }
+    add(r, t, {op:'write', peer:sendTo, piece});
+    add(r, t, {op:'rec', kind:'DATA', key:cKey(sendTo, r, 'DATA'), peer:sendTo});
+    add(r, t, {op:'wait', kind:'DATA', key:cKey(r, recvFrom, 'DATA'), peer:recvFrom});
+  };
+  for(let r = 0; r < p; r++){
+    const wf = waitFirst.includes(r);
+    add(r, 0, {op:'copyin'});
+    if(algo === 'mesh'){
+      const ch = []; for(let q = 0; q < p; q++) if(q !== r) ch.push(q);
+      for(let i = 1; i < nt; i++) add(r, 0, {op:'rec', kind:'SYNC', key:tKey(r, i, 0), toThread:i});
+      for(let i = 1; i < nt; i++) add(r, i, {op:'wait', kind:'SYNC', key:tKey(r, i, 0), fromThread:0});
+      for(let i = 0; i < nt; i++) handshake(r, i, ch[i], ch[i], r, wf);
+      for(let i = 1; i < nt; i++) add(r, i, {op:'rec', kind:'SYNC', key:tKey(r, 0, i - 1), toThread:0});
+      for(let i = 1; i < nt; i++) add(r, 0, {op:'wait', kind:'SYNC', key:tKey(r, 0, i - 1), fromThread:i});
+    } else {
+      const prev = (r - 1 + p) % p, next = (r + 1) % p;
+      for(let s = 0; s < p - 1; s++) handshake(r, 0, next, prev, (r - s + p) % p, wf);
+    }
+    add(r, 0, {op:'copyout'});
+  }
+  const threads = []; let id = 0;
+  for(let r = 0; r < p; r++) for(let t = 0; t < nt; t++){
+    lists[r][t].forEach((task, j) => { task.id = id++; task.j = j; });
+    threads.push({r, t, tasks:lists[r][t]});
+  }
+  return {threads, dropped};
+}
+
+// ---- simulation: round by round, queues of unconsumed Records per Notify ----
+function trace(inp){
+  const {p} = inp;
+  const {threads, dropped} = buildPrograms(inp);
+  const pc = threads.map(() => 0);
+  const pending = {};            // key -> queue of Record task ids not yet consumed
+  const ccl = [], out = [];
+  for(let r = 0; r < p; r++){ ccl.push(Array(p).fill(null)); out.push(Array(p).fill(null)); }
+  const snap = () => ({pc:pc.slice(), pending:Object.fromEntries(Object.entries(pending).filter(([, q]) => q.length).map(([k, q]) => [k, q.slice()])),
+                       ccl:ccl.map(a => a.slice()), out:out.map(a => a.slice())});
+  const waiterOf = {};
+  for(const th of threads) for(const task of th.tasks) if(task.op === 'wait'){
+    const me = th.r + ':' + th.t;
+    if(waiterOf[task.key] !== undefined && waiterOf[task.key] !== me) throw new Error('two threads wait on ' + task.key);
+    waiterOf[task.key] = me;
+  }
+  const states = [];
+  for(let round = 0; round < 500; round++){
+    const s = snap();
+    const live = threads.map((th, i) => pc[i] < th.tasks.length);
+    if(!live.some(Boolean)){ s.end = 'done'; states.push(s); break; }
+    const ran = [], blocked = [], fed = [];
+    threads.forEach((th, i) => {
+      if(!live[i]) return;
+      const task = th.tasks[pc[i]];
+      if(task.op === 'wait' && !(pending[task.key] && pending[task.key].length)) blocked.push(i); else ran.push(i);
+    });
+    s.blocked = blocked;
+    if(!ran.length){ s.end = 'deadlock'; states.push(s); break; }
+    s.ran = ran;
+    // reads see the start-of-round buffers; Records become visible to Waits from the next round on
+    const c0 = ccl.map(a => a.slice()), newRecs = [];
+    for(const i of ran){
+      const th = threads[i], task = th.tasks[pc[i]], r = th.r;
+      if(task.op === 'copyin') ccl[r][r] = LETTERS[r];
+      else if(task.op === 'copyout') for(let j = 0; j < p; j++) out[r][j] = c0[r][j];
+      else if(task.op === 'write') ccl[task.peer][task.piece] = c0[r][task.piece] === null ? '?' : c0[r][task.piece];
+      else if(task.op === 'rec') newRecs.push(task);
+      else if(task.op === 'wait') fed.push({wait:task.id, rec:pending[task.key].shift()});
+      pc[i]++;
+    }
+    for(const task of newRecs) (pending[task.key] = pending[task.key] || []).push(task.id);
+    s.fed = fed;
+    states.push(s);
+  }
+  const last = states[states.length - 1];
+  if(!last.end) throw new Error('trace did not terminate');
+  const byId = {}; for(const th of threads) for(const task of th.tasks) byId[task.id] = task;
+  return {states, threads, byId, dropped, inp, rounds:states.length - 1, end:last.end};
+}
+
+// ---- labels shared with the UI ----
+function taskLabel(task){
+  switch(task.op){
+    case 'copyin': return '拷入';
+    case 'copyout': return '拷出';
+    case 'write': return 'Write→' + task.peer;
+    case 'rec': return task.kind === 'SYNC' ? 'Rec→T' + task.toThread : 'Rec ' + task.kind + '→' + task.peer;
+    case 'wait': return task.kind === 'SYNC' ? 'Wait←T' + task.fromThread : 'Wait ' + task.kind + '←' + task.peer;
+  }
+  return '?';
+}
+function keyLabel(key){
+  let m;
+  if((m = /^T(\d+)\.(\d+)\.(\d+)$/.exec(key))) return 'T' + m[2] + ' 的 notify ' + m[3];
+  if((m = /^C(\d+)<(\d+)\.(\w+)$/.exec(key))) return '←' + m[2] + ' ' + m[3];
+  return key;
+}
+
+// ---- independent oracle: dependency graph, ASAP level by longest path, data replay in level order ----
+function oracle(inp){
+  const {p} = inp;
+  const {threads} = buildPrograms(inp);
+  const nodes = [], byId = {};
+  for(const th of threads) th.tasks.forEach((task, j) => { const n = {task, prev: j > 0 ? th.tasks[j - 1].id : null}; nodes.push(n); byId[task.id] = n; });
+  // edge Record -> Wait: the k-th Record on a Notify (program order of its single issuer) feeds the k-th Wait on it
+  const recs = {}, waits = {};
+  for(const n of nodes){
+    const t = n.task, bucket = t.op === 'rec' ? recs : t.op === 'wait' ? waits : null; if(!bucket) continue;
+    (bucket[t.key] = bucket[t.key] || []).push(t);
+  }
+  for(const k in recs) if(new Set(recs[k].map(t => t.r + ':' + t.t)).size > 1) throw new Error('oracle: several issuers for ' + k);
+  const feeder = {};
+  for(const k in waits) waits[k].forEach((w, i) => { feeder[w.id] = (recs[k] && recs[k][i]) ? recs[k][i].id : null; });
+  const level = {}, onStack = {};
+  function lv(id){
+    if(level[id] !== undefined) return level[id];
+    if(onStack[id]) return Infinity;            // a dependency cycle never runs
+    onStack[id] = true;
+    const n = byId[id];
+    let L = n.prev === null ? 0 : lv(n.prev) + 1;
+    if(n.task.op === 'wait'){ const f = feeder[id]; L = Math.max(L, f === null ? Infinity : lv(f) + 1); }
+    onStack[id] = false;
+    return level[id] = L;
+  }
+  for(const n of nodes) lv(n.task.id);
+  const ccl = [], out = [];
+  for(let r = 0; r < p; r++){ ccl.push(Array(p).fill(null)); out.push(Array(p).fill(null)); }
+  const finite = nodes.filter(n => level[n.task.id] < Infinity).sort((a, b) => level[a.task.id] - level[b.task.id]);
+  for(let i = 0; i < finite.length;){
+    const L = level[finite[i].task.id], c0 = ccl.map(a => a.slice());
+    for(; i < finite.length && level[finite[i].task.id] === L; i++){
+      const task = finite[i].task, r = task.r;
+      if(task.op === 'copyin') ccl[r][r] = LETTERS[r];
+      else if(task.op === 'copyout') for(let j = 0; j < p; j++) out[r][j] = c0[r][j];
+      else if(task.op === 'write') ccl[task.peer][task.piece] = c0[r][task.piece] === null ? '?' : c0[r][task.piece];
+    }
+  }
+  // longest dependency chain measured in Write tasks
+  const wdepth = {};
+  function wd(id){
+    if(wdepth[id] !== undefined) return wdepth[id];
+    const n = byId[id];
+    let d = n.prev === null ? 0 : wd(n.prev);
+    if(n.task.op === 'wait' && feeder[id] !== null) d = Math.max(d, wd(feeder[id]));
+    if(n.task.op === 'write') d += 1;
+    return wdepth[id] = d;
+  }
+  let critW = 0; for(const n of finite) critW = Math.max(critW, wd(n.task.id));
+  const stuck = nodes.filter(n => level[n.task.id] === Infinity).map(n => n.task.id);
+  return {level, out, stuck, critW, nodes, feeder};
+}
+
+function expectedAllGather(p){ const row = LETTERS.slice(0, p).split(''); return Array.from({length:p}, () => row.slice()); }
+function stuckThreads(T){ const s = T.states[T.states.length - 1]; return T.threads.filter((th, i) => s.pc[i] < th.tasks.length).map(th => th.r + '.T' + th.t); }
+
+function compare(inp, label){
+  const T = trace(inp), O = oracle(inp);
+  for(let k = 0; k < T.rounds; k++){
+    const s = T.states[k];
+    const simIds = s.ran.map(i => T.threads[i].tasks[s.pc[i]].id).sort((a, b) => a - b);
+    const orIds = O.nodes.filter(n => O.level[n.task.id] === k).map(n => n.task.id).sort((a, b) => a - b);
+    if(JSON.stringify(simIds) !== JSON.stringify(orIds)) throw new Error(label + ' 第 ' + (k + 1) + ' 轮: runnable ' + simIds + ' vs oracle ' + orIds);
+    for(const f of s.fed) if(O.feeder[f.wait] !== f.rec) throw new Error(label + ': wait ' + f.wait + ' fed by a different record');
+  }
+  const fin = T.states[T.states.length - 1];
+  const simStuck = []; T.threads.forEach((th, i) => { for(let j = fin.pc[i]; j < th.tasks.length; j++) simStuck.push(th.tasks[j].id); });
+  if(JSON.stringify(simStuck.sort((a, b) => a - b)) !== JSON.stringify(O.stuck.slice().sort((a, b) => a - b))) throw new Error(label + ': stuck tasks differ');
+  if((T.end === 'deadlock') !== (O.stuck.length > 0)) throw new Error(label + ': deadlock verdict differs');
+  if(JSON.stringify(fin.out) !== JSON.stringify(O.out)) throw new Error(label + ': output buffers differ');
+  if(T.end === 'done' && JSON.stringify(fin.out) !== JSON.stringify(expectedAllGather(inp.p))) throw new Error(label + ': wrong AllGather result ' + JSON.stringify(fin.out));
+  // hand-derived properties: a missing Record always deadlocks; wait-first deadlocks iff the waiting ranks close a cycle
+  const wfDead = inp.algo === 'mesh' ? inp.waitFirst.length >= 2 : inp.waitFirst.length === inp.p;
+  if((!!inp.drop || wfDead) !== (T.end === 'deadlock')) throw new Error(label + ': expected deadlock=' + (!!inp.drop || wfDead) + ' got ' + T.end);
+  return {T, O};
+}
+
+function mulberry32(a){ return function(){ a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+
+// task lists written out by hand from exec_op.cc (Mesh) and SendRecvWrite (Ring), p = 4; '拷出' folds the rankSize
+// LocalCopy tasks of the source into one task (see the page)
+const EXPECTED_TASKS = [
+  ['mesh p=4', 0, 0, '拷入|Rec→T1|Rec→T2|Rec ACK→1|Wait ACK←1|Write→1|Rec DATA→1|Wait DATA←1|Wait←T1|Wait←T2|拷出'],
+  ['mesh p=4', 0, 2, 'Wait←T0|Rec ACK→3|Wait ACK←3|Write→3|Rec DATA→3|Wait DATA←3|Rec→T0'],
+  ['mesh p=4', 3, 1, 'Wait←T0|Rec ACK→1|Wait ACK←1|Write→1|Rec DATA→1|Wait DATA←1|Rec→T0'],
+  ['mesh p=4 waitfirst=1,2', 1, 1, 'Wait←T0|Wait ACK←2|Rec ACK→2|Write→2|Rec DATA→2|Wait DATA←2|Rec→T0'],
+  ['ring p=4', 0, 0, '拷入|' + Array(3).fill('Rec ACK→3|Wait ACK←1|Write→1|Rec DATA→1|Wait DATA←3').join('|') + '|拷出'],
+];
+function checkTaskLists(){
+  for(const [src, r, t, want] of EXPECTED_TASKS){
+    const th = buildPrograms(parseInput(src)).threads.find(x => x.r === r && x.t === t);
+    const got = th.tasks.map(taskLabel).join('|');
+    if(got !== want) throw new Error(src + ' rank ' + r + ' T' + t + ': ' + got + ' != ' + want);
+  }
+  // every Channel Wait on rank r labelled ←q is fed only by Records that rank q issues towards r
+  for(const src of ['mesh p=5', 'ring p=5']){
+    const {threads} = buildPrograms(parseInput(src)), recBy = {};
+    for(const th of threads) for(const x of th.tasks) if(x.op === 'rec' && x.kind !== 'SYNC') recBy[x.key] = x;
+    for(const th of threads) for(const x of th.tasks) if(x.op === 'wait' && x.kind !== 'SYNC'){
+      const f = recBy[x.key];
+      if(!f || f.r !== x.peer || f.peer !== x.r || f.kind !== x.kind) throw new Error(src + ': ' + taskLabel(x) + ' on rank ' + x.r + ' has no matching Record');
+    }
+  }
+}
+
+function selfTest(){
+  const lines = [];
+  checkTaskLists();
+  lines.push('task lists match exec_op.cc / SendRecvWrite for ' + EXPECTED_TASKS.length + ' hand-written Threads');
+  PRESETS.forEach(pr => {
+    const {T, O} = compare(parseInput(pr.src), pr.name);
+    lines.push(pr.name + ': ' + T.rounds + ' 轮, ' + T.end + ', 关键路径上的 Write ' + O.critW + ' 个, 卡住的 Thread: ' + (stuckThreads(T).join(' ') || '无'));
+  });
+  const rnd = mulberry32(20261111);
+  let n = 0, dead = 0;
+  for(let it = 0; it < 2000; it++){
+    const algo = rnd() < 0.5 ? 'mesh' : 'ring', p = 2 + Math.floor(rnd() * 5), nt = algo === 'mesh' ? p - 1 : 1;
+    let src = algo + ' p=' + p;
+    const mode = Math.floor(rnd() * 3);
+    if(mode === 1) src += ' drop=' + Math.floor(rnd() * p) + ':T' + Math.floor(rnd() * nt) + ':' + ['ACK', 'DATA', 'SYNC'][Math.floor(rnd() * 3)];
+    if(mode === 2){ const s = []; for(let r = 0; r < p; r++) if(rnd() < 0.45) s.push(r); if(s.length) src += ' waitfirst=' + s.join(','); }
+    let inp; try{ inp = parseInput(src); }catch(e){ continue; }   // e.g. SYNC on a single-thread rank
+    const {T} = compare(inp, 'random#' + it + ' [' + src + ']'); n++; if(T.end === 'deadlock') dead++;
+  }
+  if(dead === 0 || dead === n) throw new Error('random runs should mix clean and deadlocked cases');
+  const bad = ['', 'tree p=4', 'mesh', 'mesh p=9', 'mesh p=4 drop=5:T0:ACK', 'mesh p=4 drop=1:T3:ACK', 'ring p=4 drop=1:T0:SYNC', 'mesh p=4 foo', 'mesh p=4 waitfirst=7', 'mesh p=2 drop=0:T0:SYNC'];
+  for(const b of bad){ let threw = false; try{ parseInput(b); }catch(e){ threw = true; } if(!threw) throw new Error('parser accepted ' + JSON.stringify(b)); }
+  lines.push('SELFTEST PASS: ' + PRESETS.length + ' presets + ' + n + ' random runs agree with the dependency-graph oracle (' + dead + ' deadlocked)');
+  return lines;
+}
+if(typeof window === 'undefined' && typeof module !== 'undefined'){
+  for(const l of selfTest()) console.log(l);
+}
+</script>
+<script>
+const $=s=>document.querySelector(s);
+const TEXCOL={'#000001':'var(--blue)','#000002':'var(--yellow)','#000003':'var(--teal)','#000004':'var(--red)'};
+function renderTex(){
+  document.querySelectorAll('.tex').forEach(el=>{
+    const tex=el.dataset.src||el.textContent; el.dataset.src=tex;
+    if(window.katex){ try{ katex.render(tex,el,{output:'mathml',colorIsTextColor:true,displayMode:el.classList.contains('display'),throwOnError:false});
+      el.querySelectorAll('[mathcolor]').forEach(n=>{const c=TEXCOL[n.getAttribute('mathcolor').toLowerCase()]; if(c){n.removeAttribute('mathcolor'); n.style.color=c;}}); return; }catch(e){} }
+    el.textContent=tex;
+  });
+}
+$('#openAll').addEventListener('click',()=>document.querySelectorAll('details.more').forEach(d=>d.open=true));
+$('#closeAll').addEventListener('click',()=>document.querySelectorAll('details.more').forEach(d=>d.open=false));
+
+// k = number of rounds executed. flash = result of the round just revealed (shown until the learner moves on).
+// pick = second stage of a question: the learner clicks which Threads are stuck.
+// aggregate question first (aggDone once answered); afterwards only informative rounds (qRounds) are asked, the rest auto-play.
+let T,k=0,score={ok:0,n:0},flash=null,pick=null,aggPick=null,aggDone=false,auto=null,roundOf={},qRounds=new Set();
+// every question is scored at most once: not again after ← re-poses it, and not at all once its answer has been shown
+let answered=new Map(),maxSeen=0;
+function scoreOnce(key,ok,fresh){ if(answered.has(key)) return; answered.set(key,ok); if(!fresh) return; score.n++; if(ok) score.ok++; }
+const presetBox=$('#presets'), choiceBox=$('#choices');
+PRESETS.forEach((p,j)=>{const b=document.createElement('button');b.className='chip';b.type='button';b.textContent=p.name;b.dataset.p=j;b.addEventListener('click',()=>load(p.src));presetBox.append(b,' ')});
+document.querySelectorAll('[data-load]').forEach(b=>b.addEventListener('click',()=>{load(PRESETS[+b.dataset.load].src);$('#lab').scrollIntoView({behavior:'smooth',block:'start'})}));
+$('#custom').addEventListener('submit',e=>{e.preventDefault();load($('#customInput').value)});
+const esc=t=>String(t).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+
+function load(src){
+  let inp; try{ inp=parseInput(src); }catch(err){ const e=$('#err'); e.textContent=err.message; e.hidden=false; return; }
+  $('#err').hidden=true; $('#customInput').value=src; T=trace(inp); k=0; score={ok:0,n:0}; flash=null; pick=null; aggPick=null; aggDone=false; auto=null; answered=new Map(); maxSeen=0;
+  roundOf={}; T.states.forEach((s,r)=>{ if(s.ran) s.ran.forEach(i=>{ roundOf[T.threads[i].tasks[s.pc[i]].id]=r+1; }); });
+  presetBox.querySelectorAll('.chip').forEach(b=>b.setAttribute('aria-pressed',String(PRESETS[+b.dataset.p].src===src)));
+  computeQ(); render();
+}
+const last=()=>T.states.length-1;
+const thName=i=>T.threads[i].r+'·T'+T.threads[i].t;
+const headTask=(s,i)=>T.threads[i].tasks[s.pc[i]];
+function waitHeads(s){ return T.threads.map((th,i)=>i).filter(i=>{const t=headTask(s,i); return t&&t.op==='wait';}); }
+// a count question is posed for round kk+1 only on an informative round: some Wait-head Threads block and some pass,
+// the blocked set differs from the round before, and no Thread has been stuck for good before this round; at most 5 per run
+function computeQ(){
+  qRounds=new Set(); const fin=T.states[last()]; let prevB='';
+  // an edited program repeats the unedited one until the first round whose blocked set differs: don't ask those again
+  let base=null; if(T.inp.drop||T.inp.waitFirst.length){ try{ base=trace(parseInput(T.inp.algo+' p='+T.inp.p)); }catch(e){ base=null; } }
+  let diff=!base;
+  for(let kk=0;kk<last()&&qRounds.size<5;kk++){
+    const s=T.states[kk], W=waitHeads(s).length, B=s.blocked.length, key=s.blocked.join(',');
+    if(!diff){ const bs=base.states[kk]; if(!bs||bs.blocked.join(',')!==key) diff=true; }
+    if(diff&&W>2&&B>0&&B<W&&key!==prevB) qRounds.add(kk);
+    prevB=key;
+    if(s.blocked.some(i=>fin.pc[i]===s.pc[i])) break;   // first permanent block: ask it, then auto-play to the end
+  }
+}
+const hasQ=kk=>qRounds.has(kk);
+const nextQ=from=>{ for(let kk=from;kk<last();kk++) if(hasQ(kk)) return kk; return last(); };
+const predOn=()=>$('#predict').checked;
+// which aggregate question: edited programs ask for the stuck Threads, plain Mesh for the last Write, plain Ring for the first block
+const aggKind=()=>(T.inp.drop||T.inp.waitFirst.length)?'stuck':(T.inp.algo==='ring'?'firstblock':'lastwrite');
+const aggNow=()=>predOn()&&!flash&&!aggDone&&k===0&&last()>1;
+const pending=()=>predOn()&&!flash&&!aggNow()&&hasQ(k);
+const stuckIdx=()=>{ const fin=T.states[last()]; return T.threads.map((th,i)=>i).filter(i=>fin.pc[i]<T.threads[i].tasks.length); };
+const writeRounds=()=>{ const w=[]; T.states.forEach((s,kk)=>{ if(s.ran&&s.ran.some(i=>headTask(s,i).op==='write')) w.push(kk+1); }); return w; };
+
+function render(){
+  if(k>maxSeen) maxSeen=k;
+  const s=T.states[k], prev=k>0?T.states[k-1]:null, agg=aggNow(), pend=pending()||agg;
+  if(agg&&aggKind()==='stuck'&&!aggPick) aggPick={chosen:new Set()};
+  const aP=agg&&aggPick?aggPick:null;
+  const lab=$('#lab'); lab.classList.toggle('predicting',pend); lab.classList.toggle('picking',!!pick||!!aP);
+  // ---- lanes ----
+  const lanes=$('#lanes'); lanes.innerHTML='';
+  const showMarks=!pend;
+  const blkSet=new Set(showMarks&&prev?prev.blocked:[]), lastRan=new Set(showMarks&&prev?prev.ran:[]);
+  if(s.end==='deadlock') s.blocked.forEach(i=>blkSet.add(i));
+  const wh=new Set(waitHeads(s));
+  T.threads.forEach((th,i)=>{
+    const row=document.createElement('div'); row.className='lane'+(i>0&&th.t===0?' gap':'');
+    const nm=document.createElement('button'); nm.type='button'; nm.className='lname'; nm.innerHTML=`<b>${th.r}</b>·T${th.t}`; nm.dataset.i=i;
+    nm.setAttribute('aria-label',`rank ${th.r} Thread ${th.t}`);
+    if((pick&&wh.has(i))||aP){ nm.classList.add('can'); nm.tabIndex=0; } else nm.tabIndex=-1;
+    if((pick&&pick.chosen.has(i))||(aP&&aP.chosen.has(i))) nm.classList.add('picked');
+    if(flash&&flash.chosen){ const isB=flash.blocked.includes(i), ch=flash.chosen.has(i); if(ch) nm.classList.add(isB?'good':'bad'); else if(isB&&!flash.ok) nm.classList.add('good'); }
+    nm.addEventListener('click',()=>togglePick(i));
+    row.append(nm);
+    const chips=document.createElement('div'); chips.className='lane'; chips.style.gap='3px';
+    const dropHere=T.dropped&&T.dropped.r===th.r&&T.dropped.t===th.t;
+    const dropChip=()=>{ const d=document.createElement('span'); d.className='chip2 drop'; d.textContent=taskLabel(T.dropped); d.title='被删掉的 Record'; chips.append(d); };
+    th.tasks.forEach((task,j)=>{
+      if(dropHere&&j===T.dropped.j) dropChip();
+      const c=document.createElement('span'); c.className='chip2 '+(task.op==='rec'?'rec':task.op==='wait'?'wait':'data'); c.dataset.id=task.id; c.textContent=taskLabel(task);
+      if(j<s.pc[i]) c.classList.add('done');
+      if(j===s.pc[i]) c.classList.add('head');
+      if(j===s.pc[i]&&blkSet.has(i)) c.classList.add('blk');
+      if(prev&&lastRan.has(i)&&j===prev.pc[i]) c.classList.add('last');
+      chips.append(c);
+    });
+    if(dropHere&&T.dropped.j===th.tasks.length) dropChip();
+    row.append(chips); lanes.append(row);
+  });
+  const svg=document.createElementNS('http://www.w3.org/2000/svg','svg'); svg.setAttribute('class','wire'); svg.id='wire'; svg.setAttribute('aria-hidden','true'); lanes.append(svg);
+  // ---- buffers ----
+  const p=T.inp.p, bufs=$('#bufs'); bufs.style.setProperty('--p',p);
+  const pc0=prev?prev.ccl:null, po0=prev?prev.out:null;
+  let h='<span></span>'; for(let j=0;j<p;j++) h+=`<span class="h">${j===0?'CCL':''}</span>`; h+='<span></span>'; for(let j=0;j<p;j++) h+=`<span class="h">${j===0?'输出':''}</span>`;
+  for(let r=0;r<p;r++){
+    h+=`<span class="rl">rank ${r}</span>`;
+    for(let j=0;j<p;j++){ const v=s.ccl[r][j], nw=pc0&&pc0[r][j]!==v; h+=`<span class="cell${v?' v':''}${nw?' new':''}">${v||'·'}</span>`; }
+    h+='<span></span>';
+    for(let j=0;j<p;j++){ const v=s.out[r][j], nw=po0&&po0[r][j]!==v; h+=`<span class="cell${v?' v':''}${nw?' new':''}">${v||'·'}</span>`; }
+  }
+  bufs.innerHTML=h;
+  // ---- question / choices ----
+  choiceBox.innerHTML=''; choiceBox.className='choices';
+  const mk=(label,fn,cls)=>{ const b=document.createElement('button'); b.type='button'; b.className='choice'+(cls?' '+cls:''); b.textContent=label; b.addEventListener('click',fn); choiceBox.append(b); return b; };
+  let title, who='';
+  if(agg){
+    choiceBox.classList.add('agg');
+    const kind=aggKind(), nt=T.inp.nt;
+    if(kind==='stuck'){
+      const d=T.inp.drop, edits=[];
+      if(d) edits.push(`删掉 rank ${d.rank} 的 T${d.thread} 上的一条 ${d.kind} Record`);
+      if(T.inp.waitFirst.length) edits.push(`rank ${T.inp.waitFirst.join('、')} 的握手先 Wait ACK 再 Rec ACK`);
+      title='最终哪几条 Thread 永远卡住？';
+      who=`${T.inp.algo==='mesh'?'Mesh':'Ring'}，${p} 个 rank，${edits.join('；')}。在左侧选 Thread 名（已选 ${aP.chosen.size} 条，不选 = 全部完成）。`;
+      mk(aP.chosen.size?`确定：这 ${aP.chosen.size} 条`:'确定：一条也不卡',guessStuck,'wide');
+    } else if(kind==='lastwrite'){
+      title='最后一条 Write 在第几轮执行？';
+      who=`Mesh，${p} 个 rank，每个 rank ${nt} 条 Thread，共 ${last()} 轮。`;
+      for(let r=1;r<=last();r++) mk(`第 ${r} 轮`,()=>guessLastWrite(r));
+    } else {
+      title='哪一轮第一次有 Thread 卡在 Wait 上？';
+      who=`Ring，${p} 个 rank，每个 rank 一条 Thread，共 ${last()} 轮。`;
+      for(let r=1;r<=last();r++) mk(`第 ${r} 轮`,()=>guessAgg(r));
+      mk('一直没有',()=>guessAgg(null),'wide');
+    }
+  } else if(pick){
+    title=`是哪 ${pick.n} 条 Thread？`;
+    who=`第 ${k+1} 轮。点队头是 Wait 的 Thread 名（已选 ${pick.chosen.size}/${pick.n}）。`;
+  } else if(pending()){
+    choiceBox.classList.add('num');
+    const W=wh.size;
+    title='这一轮有几条 Thread 卡在 Wait 上？';
+    who=`第 ${k+1} 轮：队头是 Wait 的 Thread 有 ${W} 条。`;
+    for(let n=1;n<W;n++) mk(String(n),()=>guessCount(n));
+  } else {
+    title=flash?(flash.agg?'揭晓':'刚揭晓的一轮'):(s.end?'结束':'下一轮');
+    if(!flash&&!s.end&&k<last()){ const t=predOn()?nextQ(k):k+1; who=t>k+1?`第 ${k+1}–${t} 轮自动执行。`:`第 ${k+1} 轮。`; }
+    if(flash&&flash.count!==undefined){ choiceBox.classList.add('num'); for(let n=1;n<flash.W;n++){ const b=mk(String(n),()=>{}); b.tabIndex=-1; if(n===flash.guess) b.classList.add(flash.countOk?'good':'bad'); if(!flash.countOk&&n===flash.blocked.length) b.classList.add('good'); } }
+  }
+  $('#choicesTitle').textContent=title; $('#who').innerHTML=who;
+  // ---- calc: what happened in the round just executed ----
+  const calc=$('#calc'); let ch='';
+  if(auto) for(let r=auto.from;r<=auto.to;r++){ if(r===k&&prev&&showMarks) continue; const st=T.states[r-1];
+    ch+=`<div>第 ${r} 轮：${st.ran.length} 条前进，${st.blocked.length} 条卡住</div>`; }
+  if(prev&&showMarks){
+    ch+=`<div><b>第 ${k} 轮</b>：${prev.ran.length} 条前进，${prev.blocked.length} 条卡住</div>`;
+    prev.blocked.forEach(i=>{ const t=headTask(prev,i); ch+=`<div class="no">${thName(i)} ${esc(taskLabel(t))}：rank ${t.r} 的 <span class="mono">${esc(keyLabel(t.key))}</span> 上没有更早的、未消耗的 Record</div>`; });
+    prev.fed.forEach(f=>{ const w=T.byId[f.wait], r=T.byId[f.rec]; ch+=`<div class="yes">${w.r}·T${w.t} ${esc(taskLabel(w))} ⇐ ${r.r}·T${r.t} ${esc(taskLabel(r))}（第 ${roundOf[r.id]} 轮）</div>`; });
+  }
+  if(s.end==='deadlock') ch+=`<div class="no"><b>死锁</b>：${s.blocked.map(thName).join('、')} 都在等一条永远不会来的 Record。</div>`;
+  calc.innerHTML=ch;
+  // ---- notify state (hidden while a prediction is pending) ----
+  const notes=$('#notes');
+  if(pend) notes.innerHTML='<div class="row"><span class="lbl">Notify</span><span>揭晓后显示</span></div>';
+  else {
+    const byRank={}; Object.entries(s.pending).forEach(([key,q])=>{ const r=+(/^[TC](\d+)/.exec(key)[1]); (byRank[r]=byRank[r]||[]).push(`<span class="ntag">${esc(keyLabel(key))}${q.length>1?' ×'+q.length:''}</span>`); });
+    let nh='<div class="row"><span class="lbl">Notify</span><span>已 Record、未被 Wait 消耗：</span></div>';
+    const ks=Object.keys(byRank); if(!ks.length) nh+='<div class="row"><span class="lbl"></span><span>（无）</span></div>';
+    ks.forEach(r=>{ nh+=`<div class="row"><span class="lbl">rank ${r}</span>${byRank[r].join(' ')}</div>`; });
+    notes.innerHTML=nh;
+  }
+  // ---- controls / status ----
+  $('#bBack').disabled=k===0&&!flash; $('#bEnd').disabled=k>=last();
+  $('#bNext').disabled=k>=last()&&!flash;
+  $('#bNext').textContent=flash?'继续 →':(pend?'跳过，直接看答案 →':'下一步 →');
+  const st=$('#status'), where=`已执行 ${k}/${last()} 轮`;
+  if(flash) st.innerHTML=(flash.ok?'<span class="good">✓ 对了</span>':'<span class="bad">✗ 不对</span>')+' · '+esc(flash.msg);
+  else if(s.end==='done') st.textContent=`全部完成，共 ${last()} 轮：每个 rank 的输出都是 ${LETTERS.slice(0,p)}`;
+  else if(s.end==='deadlock') st.textContent=`第 ${k} 轮后再无 Thread 能前进：${s.blocked.length} 条 Thread 永远等下去`;
+  else st.textContent=where+(auto?`（第 ${auto.from}–${auto.to} 轮自动执行）`:'');
+  $('#score').textContent=score.n?`预测 ${score.ok}/${score.n}`:'';
+  requestAnimationFrame(drawWire);
+}
+function drawWire(){
+  const svg=$('#wire'); if(!svg) return; svg.innerHTML='';
+  if(k===0||pending()||aggNow()) return;
+  const prev=T.states[k-1]; if(!prev.fed||!prev.fed.length) return;
+  const box=$('#lanes').getBoundingClientRect();
+  const at=id=>{ const el=document.querySelector(`.chip2[data-id="${id}"]`); if(!el) return null; const r=el.getBoundingClientRect(); return {x:r.left+r.width/2-box.left,y:r.top+r.height/2-box.top,top:r.top-box.top,bot:r.bottom-box.top}; };
+  let h='';
+  prev.fed.forEach(f=>{ const a=at(f.rec), b=at(f.wait); if(!a||!b) return;
+    const up=b.y<a.y, y1=up?a.top:a.bot, y2=up?b.bot:b.top, my=(y1+y2)/2;
+    h+=`<path d="M${a.x},${y1} C${a.x},${my} ${b.x},${my} ${b.x},${y2}"/><circle cx="${b.x}" cy="${y2}" r="2.6"/>`; });
+  svg.innerHTML=h;
+}
+function finishRound(ok,msg,extra){
+  scoreOnce(k,ok,k+1>maxSeen);
+  flash=Object.assign({ok,msg},extra||{}); pick=null; k++; render();
+}
+function blockedMsg(s){ return s.blocked.length?`第 ${k+1} 轮卡住 ${s.blocked.length} 条：${s.blocked.map(thName).join('、')}`:`第 ${k+1} 轮没有 Thread 卡住`; }
+function guessCount(n){
+  if(!pending()||pick) return;
+  const s=T.states[k], W=waitHeads(s).length, ans=s.blocked.length, ok=n===ans;
+  if(ok&&ans>=1&&ans<=4&&ans<W){ pick={n:ans,chosen:new Set()}; render(); return; }   // scored once, in finishRound
+  finishRound(ok,blockedMsg(s),{count:true,guess:n,countOk:ok,W,blocked:s.blocked});
+}
+function togglePick(i){
+  if(aggNow()&&aggPick){ if(aggPick.chosen.has(i)) aggPick.chosen.delete(i); else aggPick.chosen.add(i); render(); return; }
+  if(!pick) return;
+  const s=T.states[k]; if(!waitHeads(s).includes(i)) return;
+  if(pick.chosen.has(i)) pick.chosen.delete(i); else pick.chosen.add(i);
+  if(pick.chosen.size<pick.n){ render(); return; }
+  const chosen=pick.chosen, ok=s.blocked.length===chosen.size&&s.blocked.every(x=>chosen.has(x));
+  finishRound(ok,blockedMsg(s),{chosen,blocked:s.blocked});
+}
+function aggReveal(ok,msg,extra){ scoreOnce('agg',ok,maxSeen===0); aggDone=true; aggPick=null; flash=Object.assign({ok,msg,agg:true},extra||{}); render(); }
+function guessAgg(r){
+  if(!aggNow()) return;
+  let fb=null; for(let j=0;j<last();j++) if(T.states[j].blocked&&T.states[j].blocked.length){ fb=j+1; break; }
+  aggReveal(r===fb, fb===null?`${last()} 轮里没有一条 Thread 卡住：每一步对端的 ACK 都比 Wait 早一轮到`:`第 ${fb} 轮第一次卡住：${T.states[fb-1].blocked.map(thName).join('、')}`);
+}
+function guessLastWrite(r){
+  if(!aggNow()) return;
+  const w=writeRounds(), lw=w[w.length-1];
+  aggReveal(r===lw, `Write 落在第 ${w.join('、')} 轮，最后一条在第 ${lw} 轮`);
+}
+function guessStuck(){
+  if(!aggNow()||!aggPick) return;
+  const st=stuckIdx(), ch=aggPick.chosen, ok=ch.size===st.length&&st.every(i=>ch.has(i));
+  aggReveal(ok, st.length?`第 ${last()} 轮后 ${st.length} 条 Thread 永远卡住：${st.map(thName).join('、')}`:`没有 Thread 卡住，${last()} 轮全部完成`, {chosen:ch, blocked:st});
+}
+function advanceTo(t){ auto=t-k>1?{from:k+1,to:t}:null; k=t; render(); }
+function step(d){
+  if(d>0){
+    if(flash){ flash=null; pick=null; if(predOn()) advanceTo(nextQ(k)); else { auto=null; render(); } return; }
+    pick=null;
+    if(predOn()&&aggNow()){ answered.set('agg','skip'); aggDone=true; aggPick=null; advanceTo(nextQ(0)); return; }
+    if(predOn()&&!pending()){ advanceTo(nextQ(k)); return; }
+    auto=null; k=Math.min(last(),k+1); render(); return;
+  }
+  if(flash){ if(flash.agg) aggDone=false; else k=Math.max(0,k-1); flash=null; pick=null; auto=null; render(); return; }
+  pick=null; auto=null; k=Math.max(0,k-1); render();
+}
+$('#bNext').addEventListener('click',()=>step(1));
+$('#bBack').addEventListener('click',()=>step(-1));
+$('#bReset').addEventListener('click',()=>{k=0;flash=null;pick=null;aggPick=null;aggDone=false;auto=null;score={ok:0,n:0};answered=new Map();maxSeen=0;render()});
+$('#bEnd').addEventListener('click',()=>{flash=null;pick=null;aggPick=null;auto=null;k=last();render()});
+$('#predict').addEventListener('change',()=>{flash=null;pick=null;auto=null;render()});
+document.addEventListener('keydown',e=>{ if(e.target.closest('input,textarea'))return; if(e.key==='ArrowRight')step(1); if(e.key==='ArrowLeft')step(-1); });
+window.addEventListener('resize',()=>requestAnimationFrame(drawWire));
+document.querySelectorAll('details').forEach(d=>d.addEventListener('toggle',()=>requestAnimationFrame(drawWire)));
+renderTex();
+load(PRESETS[0].src);
+</script>

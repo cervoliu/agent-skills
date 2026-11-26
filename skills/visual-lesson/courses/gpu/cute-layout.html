@@ -1,0 +1,424 @@
+<meta charset="utf-8">
+<title>CuTe Layout 函数</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Noto+Sans+SC:wght@400;500;700&family=Noto+Serif+SC:wght@600;900&display=swap">
+<style>
+/* Layout: one reading column (≤720px) interleaved with wide "stage" widgets (≤1080px); sticky bar holds the depth switch */
+:root{
+  --bg:#f3f5f6; --panel:#ffffff; --stage:#e9eef1; --ink:#1a1e23; --muted:#5a6570; --line:#d3dae0;
+  --blue:#1b7aa0; --yellow:#a07400; --teal:#0d7c66; --red:#c0392b; --green:#3b8226; --brown:#985a1c;
+  --f-body:"Noto Sans SC", -apple-system, "PingFang SC", system-ui, sans-serif;
+  --f-head:"Noto Serif SC", "Songti SC", serif;
+  --f-mono:"JetBrains Mono", ui-monospace, Menlo, monospace;
+}
+@media (prefers-color-scheme: dark){ :root:not([data-theme="light"]){
+  --bg:#101317; --panel:#171b21; --stage:#0b0e11; --ink:#e7e5e0; --muted:#97a1ab; --line:#29303a;
+  --blue:#58c4dd; --yellow:#f0d25a; --teal:#5cd0b3; --red:#fc6255; --green:#83c167; --brown:#d1955b; color-scheme:dark } }
+:root[data-theme="dark"]{
+  --bg:#101317; --panel:#171b21; --stage:#0b0e11; --ink:#e7e5e0; --muted:#97a1ab; --line:#29303a;
+  --blue:#58c4dd; --yellow:#f0d25a; --teal:#5cd0b3; --red:#fc6255; --green:#83c167; --brown:#d1955b; color-scheme:dark }
+
+body{background:var(--bg);color:var(--ink);font-family:var(--f-body);font-size:16px;line-height:1.75;
+  padding-left:max(16px, env(safe-area-inset-left, 0px));padding-right:max(16px, env(safe-area-inset-right, 0px))}
+body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top, 0px);z-index:10;background:var(--bg)}
+.top{position:sticky;top:env(safe-area-inset-top, 0px);z-index:5;background:var(--bg);border-bottom:1px solid var(--line);
+  display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;justify-content:space-between;padding-block:10px;max-width:1080px;margin:0 auto}
+.crumb{font-size:13px;color:var(--muted);letter-spacing:.04em}
+.crumb b{color:var(--ink);font-weight:500}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:999px;padding:2px;background:var(--panel)}
+.seg button{border:0;background:none;color:var(--muted);font:inherit;font-size:13px;padding:3px 12px;border-radius:999px;cursor:pointer}
+.seg button[aria-pressed="true"]{background:var(--ink);color:var(--bg)}
+.seg-label{font-size:12px;color:var(--muted);margin-right:6px}
+main{max-width:1080px;margin:0 auto;padding-block:8px 80px}
+.col{max-width:720px;margin:0 auto}
+.kicker{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--blue);margin:40px 0 4px}
+h1{font-family:var(--f-head);font-weight:900;font-size:clamp(30px,5vw,44px);line-height:1.2;margin:0 0 12px;text-wrap:balance}
+h2{font-family:var(--f-head);font-weight:600;font-size:22px;margin:48px 0 8px;text-wrap:balance}
+h3{font-size:12px;font-weight:500;letter-spacing:.1em;color:var(--muted);margin:0 0 8px}
+p{margin:10px 0}
+.lede{font-size:18px;color:var(--muted)}
+code,.mono{font-family:var(--f-mono);font-size:.9em}
+.tex.display{display:block;overflow-x:auto;padding:6px 0;margin:6px 0;font-size:1.12em}
+math{font-family:"STIX Two Math","Cambria Math","Latin Modern Math",math}
+.k-blue{color:var(--blue)} .k-yellow{color:var(--yellow)} .k-teal{color:var(--teal)} .k-red{color:var(--red)}
+.takeaway{border-top:2px solid var(--ink);border-bottom:1px solid var(--line);padding:10px 0;margin:24px 0;font-weight:500}
+
+/* content tree: expandable nodes sit right under the paragraph they deepen; nesting draws the tree */
+details.more{margin:10px 0;border-left:1px solid var(--line);padding-left:14px}
+details.more>summary{cursor:pointer;list-style:none;color:var(--blue);font-weight:500;font-size:15px;padding:2px 0;display:flex;gap:8px;align-items:baseline}
+details.more>summary::-webkit-details-marker{display:none}
+details.more>summary::before{content:"+";font-family:var(--f-mono);color:var(--muted);width:1ch;flex:none}
+details.more[open]>summary::before{content:"−"}
+details.more>summary:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+details.more>.body{padding:2px 0 6px}
+details.more>.body>p:first-child{margin-top:4px}
+details.more details.more>summary{font-size:14.5px}
+.treebtns{display:flex;gap:6px}
+pre.code{font-family:var(--f-mono);font-size:13px;line-height:1.6;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 12px;overflow-x:auto}
+ul.plain{padding-left:1.2em;margin:8px 0} ul.plain li{margin:4px 0}
+.loadrow{margin:12px 0 4px}
+
+/* stage widget */
+.stage{background:var(--stage);border:1px solid var(--line);border-radius:14px;padding:18px;margin:24px 0;position:relative}
+.stage-head{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:14px}
+.chip{font:inherit;font-size:13px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:4px 10px;cursor:pointer}
+.chip[aria-pressed="true"]{border-color:var(--blue);color:var(--blue)}
+.chip:focus-visible,.btn:focus-visible,.seg button:focus-visible,input:focus-visible,.mcell:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+#custom{display:flex;gap:6px;flex:1 1 260px;min-width:0}
+#custom input{flex:1;min-width:0;font-family:var(--f-mono);font-size:13px;padding:4px 8px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--ink)}
+.err{color:var(--red);font-size:13px;margin:0 0 10px}
+.lab{display:grid;grid-template-columns:minmax(0,auto) minmax(0,1fr);gap:18px;align-items:start}
+@media (max-width:760px){.lab{grid-template-columns:minmax(0,1fr)}}
+.pane{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px;min-width:0}
+.scroll{overflow-x:auto}
+.grid{display:grid;gap:4px;width:max-content}
+.cell{width:46px;height:46px;border-radius:6px;border:1px solid var(--line);position:relative;display:grid;place-items:center;
+  font-family:var(--f-mono);font-size:16px;font-weight:600;color:var(--ink);transition:background .25s}
+.cell .i{position:absolute;top:2px;left:4px;font-size:9px;font-weight:400;color:var(--muted)}
+.cell.cur{outline:2px solid var(--ink);outline-offset:1px}
+.cell.target{outline:2px dashed var(--yellow);outline-offset:1px;animation:pulse 1.2s ease-in-out infinite}
+@keyframes pulse{50%{outline-color:transparent}}
+.axis{font-size:11px;color:var(--muted);font-family:var(--f-mono)}
+.calc{font-family:var(--f-mono);font-size:14px;line-height:1.9}
+.calc .row{display:flex;gap:10px;flex-wrap:wrap}
+.calc .lbl{color:var(--muted);min-width:5.5em;font-family:var(--f-body);font-size:13px}
+.calc .ans{font-weight:600}
+.mem-wrap{margin-top:18px}
+.mem{display:flex;flex-wrap:wrap;gap:3px}
+.mcell{width:40px;border:1px solid var(--line);border-radius:6px;background:var(--panel);color:var(--ink);padding:0;font:inherit;cursor:default;
+  display:flex;flex-direction:column;align-items:center}
+.mcell .v{height:28px;display:grid;place-items:center;font-family:var(--f-mono);font-size:10px;line-height:1.1;text-align:center;width:100%;border-radius:5px 5px 0 0}
+.mcell .o{font-family:var(--f-mono);font-size:10px;color:var(--muted);border-top:1px solid var(--line);width:100%;text-align:center}
+.mcell.hole .v{background:repeating-linear-gradient(45deg,transparent 0 4px,var(--line) 4px 5px)}
+.predicting .mcell{cursor:pointer}
+.predicting .mcell:hover{border-color:var(--yellow)}
+.mcell.good{border-color:var(--green);box-shadow:0 0 0 2px var(--green)}
+.mcell.bad{border-color:var(--red);box-shadow:0 0 0 2px var(--red)}
+.mcell.cur{border-color:var(--ink);box-shadow:0 0 0 1px var(--ink)}
+svg.wire{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:visible}
+svg.wire path{fill:none;stroke:var(--yellow);stroke-width:2;stroke-dasharray:5 4}
+svg.wire circle{fill:var(--yellow)}
+.controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:16px}
+.btn{font:inherit;font-size:14px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:5px 12px;cursor:pointer}
+.btn.primary{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.btn:disabled{opacity:.4;cursor:default}
+.toggle{display:flex;gap:6px;align-items:center;font-size:14px;margin-left:4px}
+.status{flex:1 1 220px;font-size:14px;color:var(--muted);min-width:0}
+.status .good{color:var(--green)} .status .bad{color:var(--red)}
+.score{font-family:var(--f-mono);font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
+.experiments{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px;margin:16px 0}
+.exp{border-top:2px solid var(--line);padding-top:8px}
+.exp h4{margin:0 0 4px;font-size:15px}
+.exp code{display:block;margin:4px 0;color:var(--blue);word-break:break-all}
+.exp p{font-size:14px;color:var(--muted);margin:4px 0 8px}
+.prereq{font-size:13px;color:var(--muted);margin:-2px 0 0}
+.prereq:empty{display:none}
+.prereq a,.dag a{color:var(--blue)}
+.dag{margin-top:56px;border-top:1px solid var(--line);padding-top:14px;display:grid;gap:6px;font-size:13px;color:var(--muted)}
+.dag .row{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline}
+.dag .lbl{min-width:3.5em}
+.dag .none{opacity:.7}
+@media (prefers-reduced-motion: reduce){*{animation:none!important;transition:none!important}}
+p code,li code,.body code{overflow-wrap:anywhere}
+</style>
+
+<div class="top">
+  <div class="crumb">GPU 课程 · <b>Layout 函数</b></div>
+  <div class="treebtns"><button class="chip" id="openAll">全部展开</button><button class="chip" id="closeAll">全部收起</button></div>
+</div>
+
+<main>
+<div class="col">
+  <p class="kicker">CuTe</p>
+  <h1>Layout 是一个函数</h1>
+  <p class="lede">CuTe 里的张量、tile、线程分工都用同一种对象描述。这一课只讲它最核心的部分：给定 <code>Shape:Stride</code>，一个下标怎样落到内存里。</p>
+  <p class="prereq"><!--PREREQ--><!--/PREREQ--></p>
+
+  <h2>问题：到处都是下标算术</h2>
+  <p>写一个 GEMM kernel，同一块数据要在几层存储之间搬运：global memory 里的整个矩阵，shared memory 里的 tile，每个线程寄存器里的一小片。每一层有自己的摆放方式，每一次搬运都要写一行下标公式。</p>
+<pre class="code">// 线程 tid 从 global 读 A 的一个元素，写进 shared memory 的 tile
+int row = tid / BK, col = tid % BK;
+smem[col * (BM + 1) + row] = A[(blockRow * BM + row) * lda + k0 + col];</pre>
+  <p>这一行同时编码了三件事：线程怎样分工，global 里是行主序，shared 里是列主序并且每列补了一格 padding。改其中任何一件，整行都要重写，写错了编译器也不会提醒。</p>
+  <p>CuTe（CUTLASS 3 的核心库）的做法是把“形状 + 怎么摆”抽成一个对象，叫 <b>Layout</b>。下标公式不再手写，而由 layout 计算；换一种摆法只需要换对象，用它的代码不动。</p>
+  <details class="more"><summary>同一件事用 CuTe 写出来是什么样</summary><div class="body">
+<pre class="code">auto gA = make_layout(make_shape(BM, BK), make_stride(lda, 1));    // 行主序
+auto sA = make_layout(make_shape(BM, BK), make_stride(1, BM + 1)); // 列主序 + padding
+// 同一个逻辑坐标 (row, col)，两种摆法各算各的 offset（示意，省略 tile 起点）
+smem[sA(row, col)] = gA_tile[gA(row, col)];</pre>
+    <p>两种摆法的差别全在 stride 里：<code>(lda, 1)</code> 对 <code>(1, BM+1)</code>。真实代码还会把“线程怎样分工”也写成 layout，再用 partition 把 tile 切给线程，那是后面几课的内容。</p>
+  </div></details>
+
+  <h2>定义：两棵形状相同的树</h2>
+  <p>Layout 写作 <code>Shape:Stride</code>。Shape 说有哪些维度、每维多大；Stride 说沿某一维走一步，内存地址跳多远。两者都是整数的嵌套元组，嵌套结构必须一模一样。</p>
+  <div class="tex display">L = S : D \qquad\text{例如}\quad (4,4):(1,4),\qquad ((2,2),(2,2)):((2,8),(1,4))</div>
+  <p>计算 offset 时只看叶子。把两棵树按相同顺序展平：</p>
+  <div class="tex display">S=(s_0,\dots,s_{n-1}),\qquad D=(\color{#000002}{d_0},\dots,\color{#000002}{d_{n-1}})</div>
+  <details class="more"><summary>为什么要允许嵌套</summary><div class="body">
+    <p>GPU 上的数据天然分层：矩阵切成 tile，tile 切给 warp，warp 再切给线程。一个“行”维度本身可能就是“块号 × 块内行号”两层。</p>
+    <p>嵌套让一个 mode 在外面看是一维（“第 5 行”），内部又保留两层各自的 stride。<code>((2,2),(2,2))</code> 从外面看是 4×4 矩阵，每一维内部是“块内 × 块间”。</p>
+    <details class="more"><summary>嵌套和多加一个维度有什么区别</summary><div class="body">
+      <p>就算 offset 而言没有区别，展平后的叶子决定一切。区别在接口：<code>((2,2),(2,2))</code> 的秩是 2，接受 (行, 列) 两个坐标；展平成 <code>(2,2,2,2)</code> 后秩是 4，必须给 4 个坐标。CuTe 的很多操作（切 tile、按 mode 划分）以顶层 mode 为单位，所以嵌套结构决定了哪些维度被当成一组。</p>
+    </div></details>
+  </div></details>
+
+  <h2>函数：先拆坐标，再做内积</h2>
+  <p>Layout 定义了一个从一维下标到 offset 的函数。输入 <span class="tex">i \in [0,\ s_0 s_1\cdots s_{n-1})</span>，分两步算：</p>
+  <div class="tex display">i \;\xmapsto{\ \text{colex}\ }\; (\color{#000001}{c_0},\dots,\color{#000001}{c_{n-1}}) \;\xmapsto{\ \langle\cdot,D\rangle\ }\; \sum_k \color{#000001}{c_k}\,\color{#000002}{d_k}</div>
+  <div class="tex display">\color{#000001}{c_k} = \left\lfloor \frac{i}{s_0 s_1\cdots s_{k-1}} \right\rfloor \bmod s_k</div>
+  <p>第一步是混合进制的数位拆分：<span class="tex">s_0</span> 是最低位的进制，<span class="tex">s_1</span> 是次低位，依此类推，所以<b>最左边的维度变化最快</b>。第二步把每一位乘上对应的 stride 再求和。</p>
+  <p>例如 <code>(4,4):(1,4)</code> 取 i = 6：</p>
+  <div class="tex display">\color{#000001}{c} = (6 \bmod 4,\ \lfloor 6/4 \rfloor) = (\color{#000001}{2},\color{#000001}{1}),\qquad \color{#000001}{2}\cdot\color{#000002}{1} + \color{#000001}{1}\cdot\color{#000002}{4} = 6</div>
+  <p>这是列主序，offset 恰好等于 i，看不出什么。换成下面实验台默认的分块布局，同一个 i 会落到完全不同的位置。</p>
+  <details class="more"><summary>为什么是左边变化最快（colex）</summary><div class="body">
+    <p>这叫 colexicographic 序，和 Fortran、列主序的约定一致。CuTe 选它，一是只给 shape 时默认 stride 很自然，取 shape 的前缀积，正好是紧凑的列主序：</p>
+    <div class="tex display">(s_0,s_1,s_2) \;\mapsto\; (s_0,s_1,s_2):(1,\ s_0,\ s_0 s_1)</div>
+    <p>二是第 k 位的公式统一，嵌套 shape 展平后照算，不需要特殊处理。</p>
+    <details class="more"><summary>那行主序怎么办</summary><div class="body">
+      <p>直接写出 stride：<code>(M,N):(N,1)</code>，或者用 <code>LayoutRight</code> 让 CuTe 生成。拆分规则仍是 colex，变的只有 stride。也就是说，<b>行主序还是列主序是 stride 的性质，与拆分规则无关</b>。</p>
+    </div></details>
+  </div></details>
+  <details class="more"><summary>同一个元素，三种坐标</summary><div class="body">
+    <p>Layout 接受三种等价的输入：一维下标、按顶层 mode 的坐标、拆到叶子的“自然坐标”。在分块布局里，下面三个写法指向同一个元素：</p>
+    <div class="tex display">i=5 \;\equiv\; (1,1) \;\equiv\; \big((1,0),(1,0)\big)</div>
+    <p>它们之间只差 colex 拆分。先按顶层拆成 (行, 列)，再把每个 mode 内部继续拆到叶子：</p>
+    <div class="tex display">\text{行} = i \bmod |S_0|,\qquad \text{列} = \lfloor i/|S_0| \rfloor</div>
+  </div></details>
+
+  <h2>实验台</h2>
+  <p>默认载入分块布局 <code>((2,2),(2,2)):((2,8),(1,4))</code>：一个 4×4 矩阵按 2×2 小块存储，块内行主序，块与块之间也是行主序。</p>
+</div>
+
+<section class="stage" id="lab" aria-label="Layout 实验台">
+  <div class="stage-head">
+    <div class="presets" role="group" aria-label="预设 layout" id="presets"></div>
+    <form id="custom"><input id="layoutInput" aria-label="自定义 layout" spellcheck="false"><button class="chip" type="submit">载入</button></form>
+  </div>
+  <p class="err" id="err" hidden></p>
+  <div class="lab">
+    <div class="pane"><h3>逻辑坐标 (行, 列) · 角标为 i</h3><div class="scroll"><div class="grid" id="grid"></div></div></div>
+    <div class="pane"><h3>这一步怎么算</h3><div class="calc" id="calc"></div></div>
+  </div>
+  <div class="pane mem-wrap"><h3>内存 offset · 格子里是落在这里的 i</h3><div class="mem" id="mem"></div></div>
+  <div class="controls">
+    <button class="btn" id="bReset" title="重置">⟲</button>
+    <button class="btn" id="bBack" title="上一步 (←)">← 上一步</button>
+    <button class="btn primary" id="bNext" title="下一步 (→)">下一步 →</button>
+    <button class="btn" id="bAll">全部显示</button>
+    <label class="toggle"><input type="checkbox" id="predict" checked> 先预测</label>
+    <span class="status" id="status" aria-live="polite"></span>
+    <span class="score" id="score"></span>
+  </div>
+  <svg class="wire" id="wire" aria-hidden="true"></svg>
+</section>
+
+<div class="col">
+  <h2>实验一：分块存储</h2>
+  <p>按 i 的顺序走一遍，offset 依次是 0, 2, 8, 10, 1, 3, …，看起来毫无规律。换个角度看内存条：0–3 来自左上角的 2×2 块，4–7 来自右上角，8–11 来自左下角。<b>逻辑上相邻的元素不一定在内存里相邻，但每个小块在内存里一定连续。</b></p>
+  <p>把展平后的四个叶子和 stride 对齐，每个 stride 的含义就清楚了：</p>
+  <div class="tex display">\underbrace{\color{#000002}{2}}_{\text{块内行}}\qquad \underbrace{\color{#000002}{8}}_{\text{块间行}}\qquad \underbrace{\color{#000002}{1}}_{\text{块内列}}\qquad \underbrace{\color{#000002}{4}}_{\text{块间列}}</div>
+  <details class="more"><summary>这种布局有什么用</summary><div class="body">
+    <p>如果一个线程（或一条指令）负责一整个小块，它要读的数据在内存里是连续的一段，可以一次向量化访问取走，而不是 4 次分散的访问。GEMM 里按“谁来读”重新排列 tile，就是这个思路。</p>
+  </div></details>
+  <details class="more"><summary>它能化简成一段连续数组吗</summary><div class="body">
+    <p>先看什么时候能化简。相邻两个 mode 满足 <span class="tex">\color{#000002}{d_{k+1}} = s_k\,\color{#000002}{d_k}</span> 时，它们对 offset 的贡献可以合在一起：</p>
+    <div class="tex display">\color{#000001}{c_k}\color{#000002}{d_k} + \color{#000001}{c_{k+1}}\, s_k \color{#000002}{d_k} = (\color{#000001}{c_k} + s_k \color{#000001}{c_{k+1}})\,\color{#000002}{d_k}</div>
+    <p>而 <span class="tex">c_k + s_k c_{k+1}</span> 恰好按 colex 遍历 <span class="tex">[0, s_k s_{k+1})</span>，所以两个 mode 合并成一个（这叫 coalesce）：</p>
+    <div class="tex display">(s_k,\,s_{k+1}) : (d_k,\,s_k d_k) \;\cong\; s_k s_{k+1} : d_k</div>
+    <p>分块布局展平后是 <code>(2,2,2,2):(2,8,1,4)</code>。逐对检查：8 ≠ 2·2，1 ≠ 2·8，4 ≠ 2·1，一对都合并不了。它确实不是一段“换了形状的”连续数组。</p>
+    <details class="more"><summary>对比：(4,4):(1,4) 能化简吗</summary><div class="body">
+      <p>4 = 4·1，可以合并，得到 <code>16:1</code>，一段连续内存，下标就是 offset。所以列主序 4×4 矩阵和长度 16 的数组是同一个函数，只是接口的秩不同。大小为 1 的 mode 对内积没有贡献，也可以直接删掉。</p>
+    </div></details>
+  </div></details>
+
+  <h2>实验二：Padding</h2>
+  <p><code>(4,4):(1,5)</code> 仍是列主序，但每换一列多跳一格。定义域大小（size）还是 16，用到的内存跨度（cosize）却变成 19：</p>
+  <div class="tex display">\operatorname{size}(L)=\prod_k s_k = 16,\qquad \operatorname{cosize}(L)=L(\operatorname{size}-1)+1 = 3\cdot 1+3\cdot 5+1 = 19</div>
+  <p>内存条上出现了永远不会被访问的空洞（斜线格）。浪费 3 格，换来的是什么？</p>
+  <details class="more"><summary>换来 shared memory 没有 bank 冲突</summary><div class="body">
+    <p>shared memory 分成 32 个 bank，32 位字地址 a 落在 bank <span class="tex">a \bmod 32</span>。同一个 warp 的线程如果访问同一个 bank 的不同地址，就得排队，这叫 bank 冲突。</p>
+    <p>设一个 32×32 的 float tile 按列主序存放，32 个线程同时读<b>同一行 r</b> 的 32 列：</p>
+    <div class="tex display">\begin{aligned} \text{列 stride}=32:&amp;\quad \mathrm{bank}(r + 32j) = r \bmod 32 &amp;&amp;\Rightarrow\ \text{32 个线程挤在一个 bank}\\ \text{列 stride}=33:&amp;\quad \mathrm{bank}(r + 33j) = (r + j) \bmod 32 &amp;&amp;\Rightarrow\ \text{32 个 bank 各一个}\end{aligned}</div>
+    <p>stride 从 32 改成 33，32 路冲突就消失了。代价是多用约 3% 的 shared memory。后续的“Bank 冲突与 Swizzle”会讲另一种不浪费内存的办法：swizzle。</p>
+  </div></details>
+  <div class="loadrow"><button class="chip" data-load="2">在实验台载入 padding 布局</button></div>
+
+  <h2>实验三：广播</h2>
+  <p><code>(4,4):(1,0)</code> 的列 stride 是 0：不管在哪一列，offset 只取决于行号。16 个坐标只落到 4 个地址，函数不再是单射。</p>
+  <p>它表示“一个长度为 4 的向量被当成 4×4 矩阵来用”，第 r 行的每个元素都读到同一个值。比如给矩阵第 r 行加上 bias[r]：让 bias 以这个 layout 出现，加法代码就和两个普通矩阵相加一样写。</p>
+  <details class="more"><summary>非单射的 layout 能用来写吗</summary><div class="body">
+    <p>读没有问题，多个坐标读同一个地址而已。写就危险了：如果多个线程并行地通过它写入，就会写同一个地址，产生数据竞争。所以广播 layout 一般只出现在只读的一侧。</p>
+  </div></details>
+  <div class="loadrow"><button class="chip" data-load="4">在实验台载入广播布局</button></div>
+
+  <h2>小结</h2>
+  <p class="takeaway">Layout = colex 拆分 ∘ 和 stride 做内积。</p>
+  <p>三个实验对应 layout 的三种基本形态：</p>
+  <div class="tex display">\begin{cases} \text{单射且 cosize}=\text{size} &amp; \text{紧凑：列主序、分块}\\ \text{单射且 cosize}&gt;\text{size} &amp; \text{有空洞：padding}\\ \text{非单射（某个 }d_k=0\text{）} &amp; \text{有别名：广播}\end{cases}</div>
+  <p>后面几课里，tiling、把 tile 分给线程、swizzle，都是在这个函数上做代数。</p>
+  <details class="more"><summary>“在函数上做代数”具体指什么</summary><div class="body">
+    <p>两个 layout 的复合 <span class="tex">A\circ B</span> 在一定整除条件下仍然是 layout。于是“从大矩阵里切一个 tile”“把 tile 分给线程”都能写成函数复合，在编译期算出 shape 和 stride。swizzle 则是在 layout 的输出上再复合一个按位异或的函数。“Bank 冲突与 Swizzle”从这里开始。</p>
+  </div></details>
+
+  <nav class="dag" aria-label="课程图"><!--DAGNAV--><div class="row"><span class="lbl">前置</span><span class="none">无，可以直接开始</span></div><div class="row"><span class="lbl">后续</span><a href="https://claude.ai/artifact/GxgperkDx7m47VusvN6Fy5">Bank 冲突与 Swizzle</a></div><div class="row"><span class="lbl">课程图</span><a href="https://claude.ai/artifact/FxDeziXqgbNXEhuMeZNNKV">GPU 课程</a></div><!--/DAGNAV--></nav>
+</div>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
+<script id="logic">
+// ---- pure layout logic ----
+function parseTuple(str){
+  const s=str.replace(/\s+/g,''); let i=0;
+  function p(){
+    if(s[i]==='('){ i++; const arr=[];
+      for(;;){ arr.push(p()); if(s[i]===','){i++;continue;} if(s[i]===')'){i++;break;} throw new Error('括号或逗号不匹配'); }
+      return arr.length===1?arr[0]:arr; }
+    const m=/^\d+/.exec(s.slice(i)); if(!m) throw new Error('这里需要一个非负整数：“'+s.slice(i,i+6)+'”');
+    i+=m[0].length; return parseInt(m[0],10);
+  }
+  const r=p(); if(i!==s.length) throw new Error('多余的字符：“'+s.slice(i)+'”'); return r;
+}
+const leaves=t=>Array.isArray(t)?t.flatMap(leaves):[t];
+const prod=a=>a.reduce((x,y)=>x*y,1);
+const congruent=(a,b)=>Array.isArray(a)===Array.isArray(b)&&(!Array.isArray(a)||(a.length===b.length&&a.every((x,k)=>congruent(x,b[k]))));
+function parseLayout(str){
+  const parts=str.split(':'); if(parts.length!==2) throw new Error('格式是 Shape:Stride，例如 (4,4):(1,4)');
+  const S=parseTuple(parts[0]), D=parseTuple(parts[1]);
+  if(!congruent(S,D)) throw new Error('Shape 和 Stride 的嵌套结构必须一致');
+  const sl=leaves(S); if(sl.some(x=>x<1)) throw new Error('Shape 的每一维至少为 1');
+  const size=prod(sl); if(size>256) throw new Error('size 超过 256，实验台放不下');
+  const L={S,D,sl,dl:leaves(D),size,text:str.replace(/\s+/g,'')};
+  L.offs=[...Array(size).keys()].map(i=>evalAt(L,i).off);
+  L.cosize=Math.max(...L.offs)+1; if(L.cosize>512) throw new Error('cosize 超过 512，内存条放不下');
+  const modes=Array.isArray(S)?S:[S];
+  if(modes.length===1){L.rows=1;L.cols=size;L.rank1=true}else{L.rows=prod(leaves(modes[0]));L.cols=size/L.rows}
+  return L;
+}
+function evalAt(L,i){ const c=[]; let r=i; for(const s of L.sl){c.push(r%s); r=Math.floor(r/s);} return {c, off:c.reduce((a,ck,k)=>a+ck*L.dl[k],0)}; }
+function nestStr(shape, it){ return Array.isArray(shape)?'('+shape.map(x=>nestStr(x,it)).join(',')+')':String(it.next().value); }
+function rc(L,i){ return L.rank1?{r:0,c:i}:{r:i%L.rows,c:Math.floor(i/L.rows)}; }
+</script>
+<script>
+const $=s=>document.querySelector(s);
+const TEXCOL={'#000001':'var(--blue)','#000002':'var(--yellow)','#000003':'var(--teal)','#000004':'var(--red)'};
+function renderTex(root=document){
+  root.querySelectorAll('.tex').forEach(el=>{
+    const tex=el.dataset.src||el.textContent; el.dataset.src=tex;
+    if(window.katex){ try{ katex.render(tex,el,{output:'mathml',colorIsTextColor:true,displayMode:el.classList.contains('display'),throwOnError:false});
+      el.querySelectorAll('[mathcolor]').forEach(n=>{const c=TEXCOL[n.getAttribute('mathcolor').toLowerCase()]; if(c){n.removeAttribute('mathcolor'); n.style.color=c;}}); return; }catch(e){} }
+    el.textContent=tex;
+  });
+}
+document.getElementById('openAll').addEventListener('click',()=>document.querySelectorAll('details.more').forEach(d=>d.open=true));
+document.getElementById('closeAll').addEventListener('click',()=>document.querySelectorAll('details.more').forEach(d=>d.open=false));
+
+const PRESETS=[
+  {name:'分块 2×2',text:'((2,2),(2,2)):((2,8),(1,4))'},
+  {name:'列主序',text:'(4,4):(1,4)'},
+  {name:'Padding',text:'(4,4):(1,5)'},
+  {name:'行主序',text:'(4,4):(4,1)'},
+  {name:'广播',text:'(4,4):(1,0)'},
+];
+let L, k=0, score={ok:0,n:0}, flash=null;
+const presetBox=$('#presets');
+PRESETS.forEach((p,j)=>{const b=document.createElement('button');b.className='chip';b.textContent=p.name;b.dataset.p=j;b.addEventListener('click',()=>load(p.text));presetBox.appendChild(b)});
+document.querySelectorAll('[data-load]').forEach(b=>b.addEventListener('click',()=>{load(PRESETS[+b.dataset.load].text);$('#lab').scrollIntoView({behavior:'smooth',block:'start'})}));
+$('#custom').addEventListener('submit',e=>{e.preventDefault();load($('#layoutInput').value)});
+
+function load(text){
+  try{ L=parseLayout(text); }catch(err){ const e=$('#err'); e.textContent=err.message; e.hidden=false; return; }
+  $('#err').hidden=true; $('#layoutInput').value=L.text; k=0; score={ok:0,n:0}; flash=null;
+  presetBox.querySelectorAll('.chip').forEach(b=>b.setAttribute('aria-pressed',String(PRESETS[+b.dataset.p].text===L.text)));
+  render();
+}
+const predicting=()=>$('#predict').checked&&k<L.size;
+function color(off){ const p=L.cosize>1?Math.round(off/(L.cosize-1)*100):0; return `color-mix(in oklab, var(--yellow) ${p}%, var(--blue))`; }
+
+function render(){
+  const grid=$('#grid'); grid.innerHTML='';
+  grid.style.gridTemplateColumns=`auto repeat(${L.cols},46px)`;
+  grid.appendChild(document.createElement('span'));
+  for(let c=0;c<L.cols;c++){const a=document.createElement('span');a.className='axis';a.style.textAlign='center';a.textContent=c;grid.appendChild(a)}
+  const cells=[];
+  for(let r=0;r<L.rows;r++){
+    const a=document.createElement('span');a.className='axis';a.style.alignSelf='center';a.textContent=r;grid.appendChild(a);
+    for(let c=0;c<L.cols;c++){const d=document.createElement('div');d.className='cell';grid.appendChild(d);cells.push(d)}
+  }
+  const cellOf=i=>{const p=rc(L,i);return cells[p.r*L.cols+p.c]};
+  for(let i=0;i<L.size;i++){
+    const d=cellOf(i); d.innerHTML=`<span class="i">${i}</span>`;
+    if(i<k){ d.append(String(L.offs[i])); d.style.background=`color-mix(in oklab, ${color(L.offs[i])} 35%, var(--panel))`; }
+  }
+  const cur=k-1, pred=predicting();
+  if(cur>=0) cellOf(cur).classList.add('cur');
+  if(pred) cellOf(k).classList.add('target');
+
+  const mem=$('#mem'); mem.innerHTML=''; $('#lab').classList.toggle('predicting',pred);
+  const hits=Array.from({length:L.cosize},()=>[]); for(let i=0;i<k;i++) hits[L.offs[i]].push(i);
+  const used=new Set(L.offs);
+  const mcells=[];
+  for(let o=0;o<L.cosize;o++){
+    const b=document.createElement('button'); b.className='mcell'; b.type='button';
+    b.setAttribute('aria-label','offset '+o); if(!pred) b.tabIndex=-1;
+    const v=document.createElement('span'); v.className='v';
+    if(hits[o].length){ v.style.background=`color-mix(in oklab, ${color(o)} 35%, var(--panel))`; v.textContent=hits[o].length>2?hits[o].slice(0,2).join(',')+'…':hits[o].join(','); }
+    if(!used.has(o)) b.classList.add('hole');
+    b.innerHTML=''; b.append(v); const os=document.createElement('span'); os.className='o'; os.textContent=o; b.append(os);
+    if(cur>=0&&L.offs[cur]===o&&!flash) b.classList.add('cur');
+    if(flash&&flash.o===o) b.classList.add(flash.ok?'good':'bad');
+    if(flash&&!flash.ok&&flash.ans===o) b.classList.add('good');
+    b.addEventListener('click',()=>guess(o)); mem.appendChild(b); mcells.push(b);
+  }
+
+  // calc panel
+  const show = pred ? k : cur;
+  const calc=$('#calc');
+  if(show<0){ calc.innerHTML='<div class="row"><span class="lbl">提示</span><span>按“下一步”开始，或用 ← → 键。</span></div>'; }
+  else{
+    const {c,off}=evalAt(L,show); const p=rc(L,show);
+    const nat=nestStr(L.S,c[Symbol.iterator]());
+    const terms=c.map((ck,j)=>`<span class="k-blue">${ck}</span>·<span class="k-yellow">${L.dl[j]}</span>`).join(' + ');
+    const rowcol=L.rank1?`列 = ${show}`:`行 = ${show} mod ${L.rows} = ${p.r}，列 = ⌊${show}/${L.rows}⌋ = ${p.c}`;
+    calc.innerHTML=
+      `<div class="row"><span class="lbl">下标</span><span>i = ${show}</span></div>`+
+      `<div class="row"><span class="lbl">二维坐标</span><span>${rowcol}</span></div>`+
+      `<div class="row"><span class="lbl">colex 拆到叶子</span><span class="k-blue">c = ${nat}</span></div>`+
+      `<div class="row"><span class="lbl">和 stride 内积</span><span>${terms} = <span class="ans">${pred?'<span class="k-yellow">?</span>':off}</span></span></div>`;
+  }
+
+  $('#bBack').disabled=k===0; $('#bNext').disabled=k>=L.size; $('#bAll').disabled=k>=L.size;
+  $('#bNext').textContent=pred?'跳过，直接看答案 →':'下一步 →';
+  const st=$('#status');
+  if(flash) st.innerHTML=flash.ok?`<span class="good">✓ 对了：i=${flash.i} 落在 offset ${flash.ans}</span>`:`<span class="bad">✗ 你选了 ${flash.o}</span>，答案是 ${flash.ans}。看右上的内积。`;
+  else if(pred) st.textContent=`i = ${k} 落在内存哪一格？点它。`;
+  else if(k>=L.size) st.textContent=`完成。size = ${L.size}，cosize = ${L.cosize}`+(new Set(L.offs).size<L.size?'，有别名（非单射）':L.cosize>L.size?'，有空洞':'，紧凑');
+  else st.textContent='';
+  $('#score').textContent=score.n?`预测 ${score.ok}/${score.n}`:'';
+  requestAnimationFrame(()=>drawWire(cur>=0?cellOf(cur):null, cur>=0?mcells[L.offs[cur]]:null));
+}
+function drawWire(a,b){
+  const svg=$('#wire'); svg.innerHTML=''; if(!a||!b) return;
+  const box=$('#lab').getBoundingClientRect(), ra=a.getBoundingClientRect(), rb=b.getBoundingClientRect();
+  const x1=ra.left+ra.width/2-box.left, y1=ra.bottom-box.top, x2=rb.left+rb.width/2-box.left, y2=rb.top-box.top;
+  const my=(y1+y2)/2;
+  svg.innerHTML=`<path d="M${x1},${y1} C${x1},${my} ${x2},${my} ${x2},${y2}"/><circle cx="${x2}" cy="${y2}" r="3"/>`;
+}
+function guess(o){
+  if(!predicting()) return;
+  const ans=L.offs[k]; const ok=ans===o; score.n++; if(ok) score.ok++;
+  flash={i:k,o,ans,ok}; k++; render();
+}
+function step(d){ flash=null; k=Math.max(0,Math.min(L.size,k+d)); render(); }
+$('#bNext').addEventListener('click',()=>step(1));
+$('#bBack').addEventListener('click',()=>step(-1));
+$('#bReset').addEventListener('click',()=>{k=0;flash=null;score={ok:0,n:0};render()});
+$('#bAll').addEventListener('click',()=>{flash=null;k=L.size;render()});
+$('#predict').addEventListener('change',()=>{flash=null;render()});
+document.addEventListener('keydown',e=>{ if(e.target.closest('input,textarea'))return; if(e.key==='ArrowRight')step(1); if(e.key==='ArrowLeft')step(-1); });
+window.addEventListener('resize',()=>render());
+document.querySelectorAll('details').forEach(d=>d.addEventListener('toggle',()=>requestAnimationFrame(()=>render())));
+renderTex();
+load(PRESETS[0].text);
+</script>

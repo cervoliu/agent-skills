@@ -1,0 +1,849 @@
+<meta charset="utf-8">
+<title>Bank 冲突与 Swizzle</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Noto+Sans+SC:wght@400;500;700&family=Noto+Serif+SC:wght@600;900&display=swap">
+<style>
+/* Layout: one reading column (≤720px) interleaved with wide "stage" widgets (≤1080px); sticky top bar */
+/* Semantic colors: blue = logical coordinates (r, c), yellow = bank / current focus, teal = swizzle source bits, red = conflict degree;
+   bank number in the widget: brown -> yellow -> green ramp, shared by tile cells and bank columns */
+:root{
+  --bg:#f3f5f6; --panel:#ffffff; --stage:#e9eef1; --ink:#1a1e23; --muted:#5a6570; --line:#d3dae0;
+  --blue:#1b7aa0; --yellow:#a07400; --teal:#0d7c66; --red:#c0392b; --green:#3b8226; --brown:#985a1c;
+  --f-body:"Noto Sans SC", -apple-system, "PingFang SC", system-ui, sans-serif;
+  --f-head:"Noto Serif SC", "Songti SC", serif;
+  --f-mono:"JetBrains Mono", ui-monospace, Menlo, monospace;
+}
+@media (prefers-color-scheme: dark){ :root:not([data-theme="light"]){
+  --bg:#101317; --panel:#171b21; --stage:#0b0e11; --ink:#e7e5e0; --muted:#97a1ab; --line:#29303a;
+  --blue:#58c4dd; --yellow:#f0d25a; --teal:#5cd0b3; --red:#fc6255; --green:#83c167; --brown:#d1955b; color-scheme:dark } }
+:root[data-theme="dark"]{
+  --bg:#101317; --panel:#171b21; --stage:#0b0e11; --ink:#e7e5e0; --muted:#97a1ab; --line:#29303a;
+  --blue:#58c4dd; --yellow:#f0d25a; --teal:#5cd0b3; --red:#fc6255; --green:#83c167; --brown:#d1955b; color-scheme:dark }
+
+body{background:var(--bg);color:var(--ink);font-family:var(--f-body);font-size:16px;line-height:1.75;
+  padding-left:max(16px, env(safe-area-inset-left, 0px));padding-right:max(16px, env(safe-area-inset-right, 0px))}
+body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top, 0px);z-index:10;background:var(--bg)}
+.top{position:sticky;top:env(safe-area-inset-top, 0px);z-index:5;background:var(--bg);border-bottom:1px solid var(--line);
+  display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;justify-content:space-between;padding-block:10px;max-width:1080px;margin:0 auto}
+.crumb{font-size:13px;color:var(--muted);letter-spacing:.04em}
+.crumb b{color:var(--ink);font-weight:500}
+main{max-width:1080px;margin:0 auto;padding-block:8px 80px}
+.col{max-width:720px;margin:0 auto}
+.kicker{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--blue);margin:40px 0 4px}
+h1{font-family:var(--f-head);font-weight:900;font-size:clamp(30px,5vw,44px);line-height:1.2;margin:0 0 12px;text-wrap:balance}
+h2{font-family:var(--f-head);font-weight:600;font-size:22px;margin:48px 0 8px;text-wrap:balance}
+h3{font-size:12px;font-weight:500;letter-spacing:.1em;color:var(--muted);margin:0 0 8px}
+p{margin:10px 0}
+.lede{font-size:18px;color:var(--muted)}
+code,.mono{font-family:var(--f-mono);font-size:.9em}
+.tex.display{display:block;overflow-x:auto;padding:6px 0;margin:6px 0;font-size:1.12em}
+math{font-family:"STIX Two Math","Cambria Math","Latin Modern Math",math}
+.k-blue{color:var(--blue)} .k-yellow{color:var(--yellow)} .k-teal{color:var(--teal)} .k-red{color:var(--red)}
+.takeaway{border-top:2px solid var(--ink);border-bottom:1px solid var(--line);padding:10px 0;margin:24px 0;font-weight:500}
+pre.code{font-family:var(--f-mono);font-size:13px;line-height:1.6;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 12px;overflow-x:auto}
+ul.plain{padding-left:1.2em;margin:8px 0} ul.plain li{margin:4px 0}
+.loadrow{margin:12px 0 4px;display:flex;flex-wrap:wrap;gap:6px}
+
+/* content tree: expandable nodes sit right under the paragraph they deepen; nesting draws the tree */
+details.more{margin:10px 0;border-left:1px solid var(--line);padding-left:14px}
+details.more>summary{cursor:pointer;list-style:none;color:var(--blue);font-weight:500;font-size:15px;padding:2px 0;display:flex;gap:8px;align-items:baseline}
+details.more>summary::-webkit-details-marker{display:none}
+details.more>summary::before{content:"+";font-family:var(--f-mono);color:var(--muted);width:1ch;flex:none}
+details.more[open]>summary::before{content:"−"}
+details.more>summary:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+details.more>.body{padding:2px 0 6px}
+details.more>.body>p:first-child{margin-top:4px}
+details.more details.more>summary{font-size:14.5px}
+.treebtns{display:flex;gap:6px}
+
+/* stage widget (stepper) */
+.stage{background:var(--stage);border:1px solid var(--line);border-radius:14px;padding:18px;margin:24px 0;position:relative}
+.stage-head{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:14px}
+#presets{display:flex;flex-wrap:wrap;gap:6px}
+.chip{font:inherit;font-size:13px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:4px 10px;cursor:pointer}
+.chip[aria-pressed="true"]{border-color:var(--blue);color:var(--blue)}
+.chip:focus-visible,.btn:focus-visible,.choice:focus-visible,input:focus-visible,.bank:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+#custom{display:flex;gap:6px;flex:1 1 260px;min-width:0}
+#custom input{flex:1;min-width:0;font-family:var(--f-mono);font-size:13px;padding:4px 8px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--ink)}
+.err{color:var(--red);font-size:13px;margin:0 0 10px}
+.pane{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px;min-width:0}
+.lab{display:grid;grid-template-columns:minmax(0,auto) minmax(0,1fr);gap:14px;align-items:start}
+@media (max-width:860px){.lab{grid-template-columns:minmax(0,1fr)}}
+.scroll{overflow-x:auto}
+.choices{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+.choice{font:inherit;font-family:var(--f-mono);font-size:13px;min-width:30px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:3px 4px;cursor:default}
+.predicting .choice{cursor:pointer}
+.predicting .choice:hover{border-color:var(--yellow)}
+.choice.good{border-color:var(--green);box-shadow:0 0 0 2px var(--green)}
+.choice.bad{border-color:var(--red);box-shadow:0 0 0 2px var(--red)}
+.choice.picked{border-color:var(--blue);box-shadow:0 0 0 2px var(--blue)}
+.controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:16px}
+.btn{font:inherit;font-size:14px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:5px 12px;cursor:pointer}
+.btn.primary{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.btn:disabled{opacity:.4;cursor:default}
+.toggle{display:flex;gap:6px;align-items:center;font-size:14px;margin-left:4px}
+.status{flex:1 1 220px;font-size:14px;color:var(--muted);min-width:0}
+.status .good{color:var(--green)} .status .bad{color:var(--red)}
+.score{font-family:var(--f-mono);font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
+.prereq{font-size:13px;color:var(--muted);margin:-2px 0 0}
+.prereq:empty{display:none}
+.prereq a,.dag a{color:var(--blue)}
+.dag{margin-top:56px;border-top:1px solid var(--line);padding-top:14px;display:grid;gap:6px;font-size:13px;color:var(--muted)}
+.dag .row{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline}
+.dag .lbl{min-width:3.5em}
+.dag .none{opacity:.7}
+@media (prefers-reduced-motion: reduce){*{animation:none!important;transition:none!important}}
+
+/* lesson widget: logical tile, calculation, 32 banks */
+.tile{display:grid;grid-template-columns:18px repeat(32,12px);grid-auto-rows:12px;gap:1px;width:max-content;font-family:var(--f-mono)}
+.tile .ax{font-size:8px;color:var(--muted);display:grid;place-items:center;line-height:1}
+.tc{width:12px;height:12px;border-radius:2px;background:var(--stage)}
+.tc.acc{box-shadow:inset 0 0 0 1px var(--muted)}
+.tc.cur{outline:2px solid var(--ink);outline-offset:0;position:relative;z-index:1}
+.tc.target{outline:2px dashed var(--yellow);outline-offset:1px;position:relative;z-index:2;animation:pulse 1.2s ease-in-out infinite}
+@keyframes pulse{50%{outline-color:transparent}}
+.calc{font-family:var(--f-mono);font-size:13.5px;line-height:1.9}
+.calc .row{display:flex;gap:4px 10px;flex-wrap:wrap;align-items:baseline}
+.calc .lbl{color:var(--muted);min-width:6.5em;font-family:var(--f-body);font-size:13px}
+.calc .ans{font-weight:600}
+.bits{letter-spacing:.06em}
+.bits .b{display:inline-block;width:1.05ch;text-align:center}
+.bits .y{color:var(--teal);font-weight:600;background:color-mix(in oklab, var(--teal) 14%, transparent)}
+.bits .z{color:var(--yellow);font-weight:600;background:color-mix(in oklab, var(--yellow) 14%, transparent)}
+.bits .lo{text-decoration:underline;text-underline-offset:3px}
+.bits .sep{display:inline-block;width:.6ch}
+.banks-wrap{margin-top:14px}
+.banks{display:flex;gap:2px;width:max-content;align-items:stretch}
+.bank{font:inherit;display:flex;flex-direction:column;justify-content:flex-end;width:34px;min-height:64px;padding:2px 1px 0;border:1px solid var(--line);border-radius:6px;background:var(--panel);color:var(--ink);cursor:default}
+.predicting-bank .bank{cursor:pointer}
+.predicting-bank .bank:hover{border-color:var(--yellow)}
+.bank .stk{display:flex;flex-direction:column-reverse;gap:1px}
+.bank .th{height:14px;border-radius:2px;font-family:var(--f-mono);font-size:10px;line-height:14px;text-align:center;color:var(--ink);background:color-mix(in oklab, var(--line) 70%, transparent);overflow:hidden}
+.bank .th.now{box-shadow:0 0 0 1px var(--ink)}
+.bank .bn{font-family:var(--f-mono);font-size:10px;color:var(--muted);text-align:center;border-top:1px solid var(--line);margin-top:2px}
+.bank .dc{font-family:var(--f-mono);font-size:10px;text-align:center;min-height:14px;line-height:14px}
+.bank.worst{border-color:var(--red);box-shadow:0 0 0 1px var(--red)}
+.bank.worst .dc{color:var(--red);font-weight:600}
+.bank.good{border-color:var(--green);box-shadow:0 0 0 2px var(--green)}
+.bank.bad{border-color:var(--red);box-shadow:0 0 0 2px var(--red)}
+.bank.hit{border-color:var(--ink)}
+.rounds{margin-top:12px}
+.rounds[hidden]{display:none}
+p code,li code,.body code{overflow-wrap:anywhere}
+</style>
+
+<div class="top">
+  <div class="crumb">GPU 课程 · <b>Bank 冲突与 Swizzle</b></div>
+  <div class="treebtns"><button class="chip" id="openAll">全部展开</button><button class="chip" id="closeAll">全部收起</button></div>
+</div>
+
+<main>
+<div class="col">
+  <p class="kicker">Shared Memory</p>
+  <h1>Bank 冲突与 Swizzle：用一次异或摊开 32 个地址</h1>
+  <p class="lede">Shared memory 被切成 32 个 bank，一个 warp 的 32 个地址要是挤进同一个 bank，就只能排队。这一课只讲一件事：一条访存指令的 32 个地址怎样落到 32 个 bank 上，以及怎样用一个按位异或把它们重新摊开，而且一个字节都不多用。</p>
+  <p class="prereq"><!--PREREQ-->前置：<a href="https://claude.ai/artifact/XVo1yG9g2XKtMPTzbx7jNq">Layout 函数</a> <span aria-hidden="true">·</span> <a href="https://claude.ai/artifact/6LDEwziUoiLKb6gUCdJG6N">SIMT 分支发散与重汇聚</a><!--/PREREQ--></p>
+
+  <h2>问题：转置里的那一次列读</h2>
+  <p>矩阵转置是 shared memory 的经典用法。global memory 一侧最好让一个 warp 读写连续的地址（连续的 32 个地址可以合并成很少几次内存事务，详见“Global memory 合并访问”），所以 kernel 先按行把一个 32×32 的 tile 读进 shared memory，再按列把它读出来，写到转置后的位置：</p>
+<pre class="code">__shared__ float tile[32][32];
+// 一个 warp：threadIdx.x = 0..31，threadIdx.y 固定
+tile[threadIdx.y][threadIdx.x] = in[(y0 + threadIdx.y) * n + x0 + threadIdx.x]; // 按行写
+__syncthreads();
+out[(x0 + threadIdx.y) * n + y0 + threadIdx.x] = tile[threadIdx.x][threadIdx.y]; // 按列读</pre>
+  <p>两次访问都是一个 warp 的 32 个线程执行同一条指令，各给出一个地址。写的那次，线程 t 写 <code>tile[y][t]</code>，32 个地址相邻；读的那次，线程 t 读 <code>tile[t][y]</code>，相邻线程的地址相差 32 个 float。</p>
+  <details class="more"><summary>为什么转置要绕道 shared memory</summary><div class="body">
+    <p>直接转置时，读 <code>in</code> 按行（相邻线程地址相邻），写 <code>out</code> 就必然按列（相邻线程地址相差 n），反过来也一样。global memory 一侧这样的访问会被拆成很多次事务，这是“Global memory 合并访问”的主题。</p>
+    <p>shared memory 的作用是把“换方向”这件事挪到片上：global 的读和写都按行进行，方向的翻转发生在 tile 内部。代价就是 tile 内部必须有一次按列的访问，于是问题从 global memory 搬到了 bank 上。</p>
+  </div></details>
+  <p>两条语句写法几乎一样，代价却差 32 倍：按列读时 32 个地址全部落在同一个 bank 上，这一条读指令要分 32 轮才能取完，而按行写只要 1 轮。这就是 <b>bank 冲突</b>。（差 32 倍的是这条 shared memory 指令，不是整个 kernel。）</p>
+  <p>“SIMT 分支发散与重汇聚”讲过，warp 的 32 个线程共享一条指令流，路径不同时只能把路径串行化。这里指令完全相同，没有任何发散，串行化发生在存储一侧：一条指令发出 32 个地址，shared memory 每个 bank 每拍只能交出一个 32 位字。</p>
+  <p>解决办法有两种。“Layout 函数”的 padding 实验已经给出第一种：每行多留一格，让行 stride 从 32 变成 33。第二种是这一课的主角 <b>swizzle</b>：不改 stride，而是把 offset 按位异或一下，让每一行的元素换个 bank 摆放。</p>
+  <p>padding 是 CUDA 转置示例里的老办法；用异或打散 bank 的思路来自 1980 年代的并行存储研究，CUTLASS 在 2019 年前后用它排布喂 Tensor Core（做小块矩阵乘的专用单元）的 tile，CUTLASS 3 的 CuTe 把它写成可以和 layout 复合的 <code>Swizzle&lt;B,M,S&gt;</code>，Hopper 的 TMA（Tensor Memory Accelerator，在 global 与 shared memory 之间整块搬运 tile 的硬件单元）则在硬件里直接按这种模式写 shared memory。</p>
+  <details class="more"><summary>这两个办法从哪里来</summary><div class="body">
+    <p>把存储切成多个可以并行工作的 bank，再交错编址，是向量超级计算机时代就有的设计。用异或而不是加法来打散 bank 映射，在 1980 年代的并行存储研究里就有系统的讨论（例如 Frailong、Jalby、Lenfant 1985 年的 XOR-scheme）。</p>
+    <p>在 CUDA 里，padding 是官方 transpose 示例（CUDA Samples 的 <code>transposeNoBankConflicts</code>）的做法：把 tile 声明成 <code>[TILE_DIM][TILE_DIM+1]</code>。异或的做法在 CUTLASS 里成了标准：CUTLASS 文档（Implicit GEMM 卷积一节的 Shared Memory Layouts）用 <code>(lane_id % 8) ^ (lane_id / 8)</code> 这样的置换布局喂 Tensor Core，无冲突条件引自 GTC 2019 的 CUTLASS 报告；CUTLASS 3 的 CuTe 把它抽象成 <code>Swizzle&lt;B,M,S&gt;</code>，可以和 layout 复合；Hopper 的 TMA 在搬运时直接按 <code>CU_TENSOR_MAP_SWIZZLE_128B</code> 这类模式写进 shared memory。</p>
+  </div></details>
+
+  <h2>定义：bank 与冲突度</h2>
+  <p>shared memory 按 4 字节字编址，相邻的字依次落在相邻的 bank 上，一共 32 个 bank。设字地址为 w（字节地址除以 4）：</p>
+  <div class="tex display">\color{#000002}{\mathrm{bank}}(w) = w \bmod 32 = w \,\&amp;\, 31</div>
+  <p>也就是说，bank 号就是字地址的<b>低 5 位</b>。后面的一切都围绕这 5 位展开。</p>
+  <details class="more"><summary>为什么偏偏是 32 个 bank、按 4 字节</summary><div class="body">
+    <p>32 个 bank 恰好对上一个 warp 的 32 个线程：最理想时每个线程一个 bank，一拍完成。bank 号取地址低位，硬件只需要接线，不需要任何运算。代价就是 2 的幂次步长最容易冲突，而矩阵的行宽偏偏常是 2 的幂。</p>
+    <p>早期 CUDA 架构（G80、GT200）只有 16 个 bank，按半个 warp 计算冲突；Kepler 还有过 8 字节 bank 模式。现在的架构是 32 个 4 字节 bank，本课只用这个模型。</p>
+  </div></details>
+  <p>一个 warp 发出 32 个地址 <span class="tex">w_0,\dots,w_{31}</span>。同一 bank 里的<b>同一个地址</b>只需取一次，读的时候广播给所有要它的线程；同一 bank 里的<b>不同地址</b>只能排队。于是这次访问要花的轮数是：</p>
+  <div class="tex display">\color{#000004}{D} = \max_{b}\ \bigl|\{\, w_t \;:\; \color{#000002}{\mathrm{bank}}(w_t) = b \,\}\bigr|</div>
+  <p>注意集合是按地址去重的，数的是“不同地址”，不是“线程”。<span class="tex">\color{#000004}{D}=1</span> 叫无冲突，<span class="tex">\color{#000004}{D}=32</span> 是最坏情形，有效带宽只剩 <span class="tex">1/\color{#000004}{D}</span>。</p>
+  <details class="more"><summary>“轮数”是一个模型</summary><div class="body">
+    <p>CUDA Programming Guide 的说法是：同一 bank 的不同地址会被串行化，同一地址的读会被广播，同一地址的写只有其中一个线程生效（哪一个不确定）。“轮数 = 每个 bank 不同地址数的最大值”是对这条规则最直接的量化，Nsight Compute 里对应的计数叫 wavefront。</p>
+    <p>这个模型只针对每个线程访问 4 字节的情形。真实硬件还有别的细节：一个 warp 里没有参与的线程（比如分支发散时被关掉的那些）不发地址；64 位、128 位的访问不是 32 个线程一起比较，而是分批比较。</p>
+    <details class="more"><summary>128 位访问按 8 个线程一批</summary><div class="body">
+      <p>每个线程读 16 字节（<code>float4</code>）时，32 个线程一共要 512 字节，而 32 个 bank 一拍只能交出 128 字节，至少要 4 拍。CUTLASS 文档给出的无冲突条件是：T0–T7、T8–T15、T16–T23、T24–T31 这四组里，<b>组内</b>没有两个线程落在同一个 128 位 bank 上（把 32 个 bank 看成 8 个 16 字节宽的 bank）。</p>
+      <p>所以对向量访问，要看的是“每 8 个线程的 16 字节块号 mod 8”是否两两不同。下面讲 128B swizzle 时会用到这条。</p>
+    </div></details>
+  </div></details>
+  <p>先用这个定义算一类最常见的访问：线程 t 读字地址 <span class="tex">w_t = s\cdot t</span>，s 是步长。两个线程撞到同一个 bank，当且仅当</p>
+  <div class="tex display">s\,t \equiv s\,t' \pmod{32} \iff \tfrac{32}{g} \;\Big|\; (t - t'),\qquad g = \gcd(s,32)</div>
+  <p>t 在 0..31 里，每个同余类恰有 <span class="tex">32 \big/ \tfrac{32}{g} = g</span> 个线程；<span class="tex">s \ge 1</span> 时它们的地址 <span class="tex">s t</span> 两两不同，所以 <span class="tex">\color{#000004}{D} = g = \gcd(s,32)</span>。（<span class="tex">s=0</span> 是所有线程读同一个地址，见实验五。）</p>
+  <p>步长 1、3、33 都和 32 互素，无冲突；步长 2 是 2 路冲突；步长 32 时每个线程都落在同一个 bank，<span class="tex">\color{#000004}{D}=32</span>。转置的列读正是步长 32。</p>
+
+  <h2>机制：把行号异或进 bank 位</h2>
+  <p>行主序的 32×32 tile 里，元素 <span class="tex">(\color{#000001}{r},\color{#000001}{c})</span> 的字地址是 <span class="tex">o = 32\color{#000001}{r} + \color{#000001}{c}</span>。写成二进制，高 5 位是行号，低 5 位是列号，bank 只看低 5 位：</p>
+  <div class="tex display">o = \underbrace{r_4 r_3 r_2 r_1 r_0}_{\color{#000001}{r}}\ \underbrace{c_4 c_3 c_2 c_1 c_0}_{\color{#000001}{c}\;=\;\color{#000002}{\mathrm{bank}}}</div>
+  <p>列读时 c 固定、r 变化，变化的位全在高 5 位，bank 位一动不动，所以 32 路冲突。要解决，就得让 r 的变化“渗”进低 5 位。</p>
+  <p><b>Padding</b> 用加法做到这一点。行 stride 改成 33：</p>
+  <div class="tex display">o = 33\color{#000001}{r} + \color{#000001}{c} \quad\Rightarrow\quad \color{#000002}{\mathrm{bank}} = (\color{#000001}{r} + \color{#000001}{c}) \bmod 32</div>
+  <p>这是“Layout 函数”里那个推导的转置版：那里是列主序 tile 读一行，这里是行主序 tile 读一列，推导相同。代价是 tile 要分配 32×33 = 1056 个字，多出 32 个字，即 1/32；而且第 r 行从 <span class="tex">33r</span> 开始，每四行里有三行的起点不再 16 字节对齐（只有 r 是 4 的倍数时 132r 才能被 16 整除），<code>float4</code> 向量读写就用不了了。</p>
+  <p><b>Swizzle</b> 用异或代替加法。把列号换成 <span class="tex">\color{#000001}{c} \oplus \color{#000001}{r}</span>：</p>
+  <div class="tex display">o' = 32\color{#000001}{r} + (\color{#000001}{c} \oplus \color{#000001}{r}) \quad\Rightarrow\quad \color{#000002}{\mathrm{bank}} = \color{#000001}{c} \oplus \color{#000001}{r}</div>
+  <p>异或不进位，<span class="tex">\color{#000001}{c} \oplus \color{#000001}{r}</span> 仍在 <span class="tex">[0,32)</span> 里，每一行的 32 个元素只是在本行内部换了座位。不多占一个字，每行的起点也不变。</p>
+  <p>固定一个操作数时，<span class="tex">x \mapsto x \oplus a</span> 是 <span class="tex">[0,32)</span> 上的置换。那么列读和行读各要几轮？</p>
+  <p>CuTe 把这种变换写成三个参数的函数，作用在 layout 算出的 offset 上：</p>
+  <div class="tex display">\mathrm{Sw}_{B,M,S}(o) = o \oplus \bigl((o \,\&amp;\, \color{#000003}{Y}) \gg S\bigr),\qquad \color{#000003}{Y} = (2^B - 1) \ll (M + S)</div>
+  <p>从低到高数：最低 M 位不动；从第 M 位开始的 B 位（记作 <span class="k-yellow">Z</span>）被异或；异或的来源是从第 <span class="tex">M+S</span> 位开始的 B 位（记作 <span class="k-teal">Y</span>）。上面的 <span class="tex">c \oplus r</span> 就是 <code>Swizzle&lt;5,0,5&gt;</code>：Y 是行号的 5 位，Z 是列号的 5 位。</p>
+  <details class="more"><summary>为什么 Swizzle 一定是双射</summary><div class="body">
+    <p>要求 <span class="tex">S \ge B</span>，这样 Y 位段 <span class="tex">[M+S,\ M+S+B)</span> 和 Z 位段 <span class="tex">[M,\ M+B)</span> 不重叠。（CuTe 也允许 S 为负，表示 Y 在 Z 的低位一侧，这时要求 <span class="tex">|S| \ge B</span>；本课只用 <span class="tex">S &gt; 0</span>。）Sw 只改 Z 位，Y 位原样保留；再做一次 Sw，读到的还是同一个 Y，于是把 Z 位异或回原值：</p>
+    <div class="tex display">\mathrm{Sw}(\mathrm{Sw}(o)) = o \oplus y \oplus y = o</div>
+    <p>Sw 是自己的逆（对合），自然是双射。它还不改变 o 落在哪个对齐的 <span class="tex">2^{M+S+B}</span> 块里，所以只要 tile 的大小是这个数的倍数，swizzle 就是 tile 内部的置换，不需要额外空间。</p>
+    <details class="more"><summary>每行、每列都是置换</summary><div class="body">
+      <p>对 <code>Swizzle&lt;5,0,5&gt;</code>：固定行 r，列映射 <span class="tex">c \mapsto c \oplus r</span> 是置换，所以每一行在物理上仍占满 32 个 bank；固定列 c，行 r 上的元素落在 bank <span class="tex">c \oplus r</span>，r 跑遍 0..31 时它也跑遍 0..31。也就是说，bank 号构成了一张 32×32 的<b>拉丁方</b>：每行每列各出现一次。行读和列读的 bank 分布都由这张表决定。</p>
+    </div></details>
+  </div></details>
+  <details class="more"><summary>三个参数在实际中怎么选：128B swizzle</summary><div class="body">
+    <p>实际 kernel 很少按 4 字节读 shared memory，更常见的是每线程 16 字节的向量读（或 <code>ldmatrix</code> 这类指令）。这时有两个约束：16 字节块内部不能被打乱，否则向量读拿到的不是连续数据；要打散的是“16 字节块号”。对应的参数是：</p>
+    <div class="tex display">M = \log_2\frac{16\text{ 字节}}{\text{元素字节数}},\qquad B = 3\ (\text{一行 128 字节} = 8 \text{ 个块}),\qquad S = 3</div>
+    <p>以 float 为单位是 <code>Swizzle&lt;3,2,3&gt;</code>；以字节为单位是 <code>Swizzle&lt;3,4,3&gt;</code>，也就是 CUTLASS 示例里出现的那组参数。它把行号的低 3 位异或进 16 字节块号，与 TMA 的 <code>CU_TENSOR_MAP_SWIZZLE_128B</code> 模式描述的效果一致：一行 128 字节，8 个块按行号重新排列。</p>
+    <details class="more"><summary>推导：128 位列读为什么无冲突</summary><div class="body">
+      <p>按前面的 128 位规则，只看一批 8 个线程。设线程 <span class="tex">t=0..7</span> 各读第 t 行的第 j 个 16 字节块。不 swizzle 时，8 个线程的块号都是 j，落在同一组 4 个 bank 上，8 路冲突。CUDA Programming Guide 的 TMA 转置例子里，8×8 的 <code>int4</code> 矩阵按列写入转置缓冲区时正是同样的 8 路冲突，换成 <code>CU_TENSOR_MAP_SWIZZLE_128B</code> 后消失。</p>
+      <p>加上 <code>Swizzle&lt;3,2,3&gt;</code>，第 t 行的块号变成 <span class="tex">j \oplus t</span>，8 个线程占满 8 个 16 字节 bank，无冲突。同一个 swizzle 在按 4 字节逐个读列时还无冲突吗？实验四回答这个问题。</p>
+    </div></details>
+  </div></details>
+  <details class="more"><summary>Swizzle 作为 layout 的复合</summary><div class="body">
+    <p>“Layout 函数”把 layout 看成从坐标到 offset 的函数。swizzle 是从 offset 到 offset 的函数，两者可以复合：</p>
+    <div class="tex display">L_{\text{sw}} = \mathrm{Sw}_{B,M,S} \circ L,\qquad L = (32,32):(32,1)</div>
+    <p>CuTe 用 <code>composition(Swizzle&lt;5,0,5&gt;{}, layout)</code> 构造它，结果是一个 <code>ComposedLayout</code>，由 inner（swizzle）、offset、outer（普通 layout）三部分组成。使用它的代码仍然写 <code>sA(r, c)</code>，异或藏在 layout 里面。</p>
+    <p>注意 swizzle 不是 <code>Shape:Stride</code> 形式的 layout：异或不是线性的整数运算，没法用 stride 表达。这正是需要 <code>ComposedLayout</code> 这个推广的原因。</p>
+  </div></details>
+
+  <h2>实验台</h2>
+  <p>默认例子是 <code>Swizzle&lt;5,0,5&gt;</code> 下读第 5 列：线程 t 读逻辑坐标 <span class="tex">(t, 5)</span>。这次访问要几轮？每个线程落在哪个 bank？</p>
+</div>
+
+<section class="stage" id="lab" aria-label="Bank 冲突实验台">
+  <div class="stage-head">
+    <div role="group" aria-label="预设" id="presets"></div>
+    <form id="custom"><input id="customInput" aria-label="自定义：访问 | 布局" spellcheck="false"><button class="chip" type="submit">载入</button></form>
+  </div>
+  <p class="err" id="err" hidden></p>
+  <div class="lab">
+    <div class="pane"><h3>逻辑 tile (行, 列) · 细框：warp 访问的元素 · 虚线：待预测的线程 · 粗框：这一步落位 · 颜色：所在 bank</h3><div class="scroll"><div class="tile" id="tile"></div></div></div>
+    <div class="pane"><h3>这一步怎么算 · <span class="k-blue">坐标</span> <span class="k-teal">Y 位</span> <span class="k-yellow">Z 位（被异或）、bank 值</span> · 下划线：低 5 位 = bank</h3><div class="calc" id="calc"></div>
+      <div class="rounds" id="roundsBox" hidden><h3 id="roundsTitle">这次访问需要几轮？</h3><div class="choices" id="choices"></div></div>
+    </div>
+  </div>
+  <div class="pane banks-wrap"><h3>32 个 bank · 每格一个线程，格中数字是它的字地址 · 底部：不同地址数 · <span class="k-red">红框：D 最大的 bank</span></h3><div class="scroll"><div class="banks" id="banks"></div></div></div>
+  <div class="controls">
+    <button class="btn" id="bReset" title="重置">⟲</button>
+    <button class="btn" id="bBack" title="上一步 (←)">← 上一步</button>
+    <button class="btn primary" id="bNext" title="下一步 (→)">下一步 →</button>
+    <button class="btn" id="bEnd">跳到结尾</button>
+    <label class="toggle"><input type="checkbox" id="predict" checked> 先预测</label>
+    <span class="status" id="status" aria-live="polite"></span>
+    <span class="score" id="score"></span>
+  </div>
+</section>
+
+<div class="col">
+  <h2>实验一：行读与列读</h2>
+  <p>不做任何处理的行主序 tile，分别读第 3 行（线程 t 读 <span class="tex">(3, t)</span>）和第 5 列（线程 t 读 <span class="tex">(t, 5)</span>）。各要几轮？</p>
+  <div class="loadrow"><button class="chip" data-src="row 3 | plain">在实验台载入行读</button><button class="chip" data-src="col 5 | plain">在实验台载入列读</button></div>
+  <p>读第 3 行时线程 t 的地址是 <span class="tex">96 + t</span>，bank 是 t，32 个线程一人一个 bank，1 轮。读第 5 列时地址是 <span class="tex">32t + 5</span>，bank 全是 5，32 个不同地址挤在一个 bank 里，<span class="tex">\color{#000004}{D} = 32</span>。</p>
+  <p>tile 面板上的颜色把这件事画了出来：没有 swizzle 时颜色只随列变化，整张图是竖条纹。行读横穿所有条纹，列读沿着一条条纹走到底。</p>
+
+  <h2>实验二：Padding</h2>
+  <p>行 stride 改成 33，仍读第 5 列。线程 t 现在落在哪个 bank？bank 号在哪个线程处回绕到 0？这次要几轮？</p>
+  <div class="loadrow"><button class="chip" data-src="col 5 | pad 33">在实验台载入实验二</button></div>
+  <p>行 stride 改成 33 以后，第 5 列的线程 t 落在 bank <span class="tex">(t + 5) \bmod 32</span>：线程 0 在 bank 5，线程 27 回到 bank 0，32 个 bank 各一个，1 轮。tile 上的竖条纹变成了斜条纹，每往下一行，颜色整体左移一格：<span class="tex">\color{#000002}{\mathrm{bank}}(\color{#000001}{r}+1,\color{#000001}{c})=\color{#000002}{\mathrm{bank}}(\color{#000001}{r},\color{#000001}{c}+1)</span>。</p>
+  <p>这和实验台默认的 swizzle 结果一样，差别在于花了多少：padding 多占了 32 个字，并且破坏了行首的 16 字节对齐；swizzle 什么都不多占。</p>
+  <details class="more"><summary>padding 在 8×4 子块上也不够</summary><div class="body">
+    <p>换一种访问：32 个线程读一个 8 行 × 4 列的子块，线程 t 读 <span class="tex">(\lfloor t/4\rfloor,\ t \bmod 4)</span>。stride 33 下这次访问还无冲突吗？</p>
+    <div class="loadrow"><button class="chip" data-src="block 0,0 | pad 33">在实验台载入 8×4 子块 + padding</button></div>
+    <p>bank 是 <span class="tex">r + c</span>，r 取 0..7、c 取 0..3，和的范围只有 0..10，其中 3 到 7 这几个值各被 4 对 (r, c) 取到，所以是 4 路冲突。“错开一格”只对付得了一个方向的步长。</p>
+  </div></details>
+
+  <h2>实验三：XOR swizzle</h2>
+  <p>默认例子：<code>Swizzle&lt;5,0,5&gt;</code> 下读第 5 列；再用同一个 swizzle 读第 3 行。线程 0–7 各落在哪个 bank？两次访问各要几轮？</p>
+  <div class="loadrow"><button class="chip" data-src="col 5 | swizzle 5,0,5">在实验台载入列读 + swizzle</button><button class="chip" data-src="row 3 | swizzle 5,0,5">在实验台载入行读 + swizzle</button></div>
+  <p>读第 5 列时线程 t 的 bank 是 <span class="tex">5 \oplus t</span>：线程 0–7 依次落在 5, 4, 7, 6, 1, 0, 3, 2，线程 8–15 是同样的模式加 8。32 个线程占满 32 个 bank，1 轮。</p>
+  <p>整个 tile 按 bank 着色，<span class="tex">c \oplus r</span> 的颜色图是自相似的方块嵌套：左上 16×16 的块和右下的块颜色相同，右上和左下相同，每个块内部再按同样的规律一分为四。这正是异或按位独立的样子：第 4 位只决定在哪个大块，低 4 位决定块内的位置。</p>
+  <p>换成读第 3 行，同一个 swizzle 下 bank 是 <span class="tex">\color{#000001}{c} \oplus 3</span>，仍然无冲突。转置的写和读都由同一张表满足。</p>
+
+  <h2>实验四：swizzle 要和访问模式匹配</h2>
+  <p>实际 kernel 多用每线程 16 字节的向量读，16 字节块内部不能打乱，只能打散“16 字节块号”。一行 128 字节恰好 8 个块，于是常用的是 <code>Swizzle&lt;3,2,3&gt;</code>（以 float 为单位：M=2 保住 4 个 float 的块，B=S=3 把行号低 3 位异或进块号），俗称 128B swizzle。现在拿它按 4 字节读第 5 列：要几轮？再换成 8×4 子块（线程 t 读 <span class="tex">(\lfloor t/4\rfloor, t \bmod 4)</span>），分别在不 swizzle、<code>Swizzle&lt;3,2,3&gt;</code> 和 <code>Swizzle&lt;5,0,5&gt;</code> 下各要几轮？</p>
+  <div class="loadrow"><button class="chip" data-src="col 5 | swizzle 3,2,3">载入列读 + Swizzle&lt;3,2,3&gt;</button><button class="chip" data-src="block 0,0 | plain">载入 8×4 子块</button><button class="chip" data-src="block 0,0 | swizzle 3,2,3">载入 8×4 子块 + Swizzle&lt;3,2,3&gt;</button><button class="chip" data-src="block 0,0 | swizzle 5,0,5">载入 8×4 子块 + Swizzle&lt;5,0,5&gt;</button></div>
+  <p>列读时 <span class="k-teal">Y</span> 位是行号的低 3 位，<span class="k-yellow">Z</span> 位是列号的第 2–4 位：</p>
+  <div class="tex display">\color{#000002}{\mathrm{bank}}_t = 5 \oplus \bigl(4\cdot(t \bmod 8)\bigr)</div>
+  <p>行号只有低 3 位被混进来，线程 t、t+8、t+16、t+24 落在同一个 bank 的 4 个不同地址上，<span class="tex">\color{#000004}{D}=4</span>。</p>
+  <p>一般地，在这个 tile 上读一列，若 <span class="tex">M+S=5</span>（Y 位正好从行号最低位开始）：读一列时只有行号 t 在变，Y 位是 t 的低 B 位，它们被异或进 bank 位；t 的其余 5−B 位只落在高位，碰不到 bank。于是 bank 只取决于 <span class="tex">t \bmod 2^B</span>，每个 bank 收到 <span class="tex">32/2^B</span> 个不同地址：</p>
+  <div class="tex display">\color{#000004}{D}_{\text{列读}} = 32 / 2^{B}</div>
+  <p>但同一个 <code>Swizzle&lt;3,2,3&gt;</code> 遇上 8×4 子块却是无冲突的：c 只占低 2 位，<span class="tex">4\color{#000001}{r}</span> 恰好填进第 2–4 位，bank = <span class="tex">\color{#000001}{c} + 4\color{#000001}{r}</span>，0..31 各一次。反过来，不 swizzle 时这个子块是 8 路冲突，<code>Swizzle&lt;5,0,5&gt;</code> 下 bank = <span class="tex">\color{#000001}{c} \oplus \color{#000001}{r}</span> 只取到 0..7，是 4 路冲突。</p>
+  <p>这不是参数没选好。无论怎样 swizzle，它都是 1024 个字上的置换，物理上落在 bank 0 的恰好有 32 个字，对应 32 个逻辑元素；让 32 个线程正好读这 32 个元素，就是 32 路冲突。</p>
+  <p>结论：<b>没有对所有访问都无冲突的 swizzle</b>，只能针对给定的访问模式去选。Y 位要选在访问里变化的那些地址位上，Z 位要选在访问里没有变化的那些 bank 位上，两者对齐，32 个线程才能摊满 32 个 bank。</p>
+  <details class="more"><summary>一般规律：GF(2) 上的秩</summary><div class="body">
+    <p>当访问模式和 swizzle 都只由“取位、异或”组成时（行读、列读、起点按自身大小对齐的 2 的幂大小子块，配合 <code>Swizzle</code>），bank 号是线程号 5 个比特的仿射函数，系数在 GF(2) 上：</p>
+    <div class="tex display">\color{#000002}{\mathrm{bank}}(t) = A\,t \oplus \mathrm{bank}(0),\qquad A \in \mathbb{F}_2^{5\times 5}</div>
+    <p>若这 32 个地址两两不同，每个 bank 收到的线程数就是 A 的核的大小，所以</p>
+    <div class="tex display">\color{#000004}{D} = 2^{\,5 - \operatorname{rank} A}</div>
+    <p>列读 + <code>Swizzle&lt;5,0,5&gt;</code>：A 是单位阵，秩 5，D = 1。列读 + <code>Swizzle&lt;3,2,3&gt;</code>：只有 3 个行号位进得来，秩 3，D = 4。8×4 子块不 swizzle：只有 c 的 2 位，秩 2，D = 8。冲突问题于是变成“这个 5×5 的 0/1 矩阵满不满秩”，可以在编译期对整个访问模式一次性判定，不必逐个线程去数。</p>
+    <p>起点不对齐时，<span class="tex">c_0 + (t \bmod 4)</span> 会进位，不再是 GF(2) 上的仿射函数，这个公式就不适用：8×4 子块从 (2, 3) 开始、配合 <code>Swizzle&lt;1,4,4&gt;</code> 时，D = 6，连 2 的幂都不是。</p>
+    <details class="more"><summary>padding 为什么不在这个框架里</summary><div class="body">
+      <p>stride 33 的 bank 是 <span class="tex">(r + c) \bmod 32</span>，加法有进位，不是 GF(2) 上的线性映射，所以它只能用前面的 gcd 那类数论方法分析。异或没有进位，各比特互不干扰，这既是 swizzle 能做成 layout 代数一部分的原因，也是它能被这样干净地分析的原因。</p>
+    </div></details>
+  </div></details>
+
+  <h2>实验五：广播</h2>
+  <p>32 个线程都读元素 (3, 5)。bank 面板上会堆成什么样？这次要几轮？</p>
+  <div class="loadrow"><button class="chip" data-src="bcast 3,5 | plain">在实验台载入实验五</button></div>
+  <p>它们全部落在 bank 5，bank 面板上那一列堆了 32 格，看起来是最坏的情形。但 32 格里写的是同一个地址 101，按定义只算 1 个不同地址，<span class="tex">\color{#000004}{D}=1</span>：取一次，广播给所有线程。</p>
+  <p>这也是冲突度的定义必须按地址去重的原因。按线程数会得到 32，按地址数得到 1，而硬件的行为是后者。实际 kernel 里，所有线程读同一个缩放因子、同一个 bias，就是这种访问。</p>
+  <details class="more"><summary>写同一个地址呢</summary><div class="body">
+    <p>写的时候同样不会因此排队，但只有一个线程的值留下来，哪一个不确定。对 shared memory 的并发写，这既不是冲突也不是错误，而是一个结果未定义的竞争，正确的程序应当避免依赖它。</p>
+  </div></details>
+
+  <h2>小结</h2>
+  <p class="takeaway">冲突度 = 每个 bank 里不同地址数的最大值。bank 就是字地址的低 5 位；swizzle 把访问中变化的高位异或进这 5 位，在不多占一个字的前提下把 32 个地址摊到 32 个 bank 上。</p>
+  <p>实验一到三对应三种 bank 映射：</p>
+  <div class="tex display">\color{#000002}{\mathrm{bank}}(\color{#000001}{r},\color{#000001}{c}) = \begin{cases} \color{#000001}{c} &amp; \text{行主序：行读 }D=1,\ \text{列读 }D=32\\ (\color{#000001}{r}+\color{#000001}{c}) \bmod 32 &amp; \text{padding：多占 1/32，破坏对齐}\\ \color{#000001}{c} \oplus \color{#000001}{r} &amp; \text{swizzle：零浪费，行列都无冲突} \end{cases}</div>
+  <p>广播是定义里“按地址去重”的直接后果；实验四说明 swizzle 的参数要和访问模式一起选。</p>
+
+  <h2>接下来</h2>
+  <p>这一课只看了一次访问。真实的 GEMM 里，同一块 shared memory tile 至少被访问两次：一次是从 global memory 搬进来（按 global 的行方向写，或者由 TMA 写入），一次是被各个 warp 按 MMA 指令（一条 warp 级的矩阵乘加指令，在 Tensor Core 上执行）要求的形状读出去。两次访问的模式不同，选出的 swizzle 必须让两边都无冲突，而且还要保持向量访问所需的 16 字节连续性。</p>
+  <p>“GEMM 分层分块”从这里接着讲：tile 怎样从 CTA 切到 warp、再切到一条 MMA 指令，每一层的 shared memory 布局怎样用 <code>Swizzle</code> 和 layout 复合出来。</p>
+  <details class="more"><summary>这一课的模型没有覆盖的部分</summary><div class="body">
+    <ul class="plain">
+      <li>64 位和 128 位访问不是 32 个线程一起比较 bank，而是分批比较（128 位是每 8 个线程一批），冲突度要按批计算；本课的 D 公式只针对每线程 4 字节。</li>
+      <li>TMA 写入 shared memory 时由硬件按 swizzle 模式排布，kernel 读时必须用同一个 swizzle 去解，这要求 tile 的基地址满足相应的对齐。</li>
+      <li><code>ldmatrix</code> 这类一次搬一个 8×8 矩阵片段的指令，有自己的地址分组方式，选 swizzle 时要以它为准。</li>
+    </ul>
+  </div></details>
+
+  <!-- generated by courses/build_nav.py from the course manifest; do not hand-edit -->
+  <nav class="dag" aria-label="课程图"><!--DAGNAV--><div class="row"><span class="lbl">前置</span><a href="https://claude.ai/artifact/XVo1yG9g2XKtMPTzbx7jNq">Layout 函数</a> <a href="https://claude.ai/artifact/6LDEwziUoiLKb6gUCdJG6N">SIMT 分支发散与重汇聚</a></div><div class="row"><span class="lbl">后续</span><a href="https://claude.ai/artifact/995WzWyViCywTyXBA2LsTb">GEMM 分层分块</a></div><div class="row"><span class="lbl">课程图</span><a href="https://claude.ai/artifact/FxDeziXqgbNXEhuMeZNNKV">GPU 课程</a></div><!--/DAGNAV--></nav>
+</div>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
+<script id="logic">
+// ---- pure logic: no DOM. Extract this block and run it in node; selfTest() checks it against an independent oracle. ----
+// Model: a 32x32 float tile in shared memory, word addresses, 32 banks of 4 bytes, one 4-byte access per thread.
+const NB = 32, NT = 32, ROWS = 32, COLS = 32;
+
+// CuTe Swizzle<B,M,S>(o) = o ^ ((o & yyy) >> S), yyy = ((1<<B)-1) << (M+S)
+function swz(o, B, M, S){ const Y = ((1 << B) - 1) << (M + S); return o ^ ((o & Y) >> S); }
+
+function parseAccess(s){
+  const m = /^\s*(row|col|block|bcast)\s+(\d+)\s*(?:,\s*(\d+)\s*)?$/i.exec(s);
+  if(!m) throw new Error('访问写成 row r、col j、block r0,c0 或 bcast r,c，例如 col 5');
+  const kind = m[1].toLowerCase(), a = +m[2], b = m[3] === undefined ? null : +m[3];
+  if(kind === 'row' || kind === 'col'){
+    if(b !== null) throw new Error(kind + ' 只需要一个数，例如 ' + kind + ' 5');
+    if(a > 31) throw new Error((kind === 'row' ? '行号' : '列号') + '要在 0..31 之间');
+    return {kind, a};
+  }
+  if(b === null) throw new Error(kind + ' 需要两个数，例如 ' + kind + ' 0,0');
+  if(kind === 'block'){
+    if(a > 24 || b > 28) throw new Error('8×4 子块的左上角要满足 r0 ≤ 24、c0 ≤ 28，才能放进 32×32 的 tile');
+    return {kind, a, b};
+  }
+  if(a > 31 || b > 31) throw new Error('广播的坐标要在 0..31 之间');
+  return {kind, a, b};
+}
+function parseLayout(s){
+  let m;
+  if(/^\s*plain\s*$/i.test(s)) return {kind:'plain'};
+  if((m = /^\s*pad\s+(\d+)\s*$/i.exec(s))){
+    const P = +m[1];
+    if(P < 32 || P > 64) throw new Error('pad 的行 stride 要在 32..64 之间（小于 32 会让行互相重叠）');
+    return {kind:'pad', P};
+  }
+  if((m = /^\s*swizzle\s+(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*$/i.exec(s))){
+    const B = +m[1], M = +m[2], S = +m[3];
+    if(B < 1 || B > 5) throw new Error('B 要在 1..5 之间');
+    if(S < B) throw new Error('需要 S ≥ B，否则 Y 位和 Z 位重叠，swizzle 不再是双射');
+    if(M + S + B > 10) throw new Error('需要 M+S+B ≤ 10：Y 位必须落在 1024 个字的 tile 之内');
+    return {kind:'swizzle', B, M, S};
+  }
+  throw new Error('布局写成 plain、pad P 或 swizzle B,M,S，例如 swizzle 5,0,5');
+}
+function fmtAccess(a){ return a.kind === 'row' || a.kind === 'col' ? `${a.kind} ${a.a}` : `${a.kind} ${a.a},${a.b}`; }
+function fmtLayout(l){ return l.kind === 'plain' ? 'plain' : l.kind === 'pad' ? `pad ${l.P}` : `swizzle ${l.B},${l.M},${l.S}`; }
+function parseConfig(src){
+  const parts = String(src).split('|');
+  if(parts.length !== 2) throw new Error('格式是 “访问 | 布局”，例如 col 5 | swizzle 5,0,5');
+  const acc = parseAccess(parts[0]), lay = parseLayout(parts[1]);
+  return {acc, lay, text: fmtAccess(acc) + ' | ' + fmtLayout(lay)};
+}
+function coordOf(acc, t){
+  switch(acc.kind){
+    case 'row':   return {r: acc.a, c: t};
+    case 'col':   return {r: t, c: acc.a};
+    case 'block': return {r: acc.a + (t >> 2), c: acc.b + (t & 3)};
+    case 'bcast': return {r: acc.a, c: acc.b};
+  }
+}
+function baseOffset(lay, r, c){ return (lay.kind === 'pad' ? lay.P : COLS) * r + c; }
+function physOffset(lay, r, c){
+  const o = baseOffset(lay, r, c);
+  return lay.kind === 'swizzle' ? swz(o, lay.B, lay.M, lay.S) : o;
+}
+const bankOf = w => w & (NB - 1);
+
+// Checkpoint threads whose bank the learner predicts; the threads between two checkpoints are placed automatically.
+// Chosen per trace from the bank sequence, so a pattern that is obvious after two threads is not asked again:
+//   all banks equal            -> [0, 1]
+//   arithmetic progression     -> [0, 1, w-1, w] at the first wrap w (or [0, 1, 31] without a wrap)
+//   periodic, smallest p < 32  -> [0, 1, p-1, p]: the first repeat is asked, the rest is auto-played
+//   anything else              -> FULL_CHECK (contains the threads quoted in the experiment sections)
+const FULL_CHECK = [0, 1, 2, 5, 7, 8, 16, 27, 31];
+function bankPeriod(b){ for(let p = 1; p < NT; p++) if(b.every((x, t) => x === b[t % p])) return p; return NT; }
+function checkpoints(threads){
+  const b = threads.map(th => th.bank);
+  if(b.every(x => x === b[0])) return [0, 1];
+  const d = (b[1] - b[0] + NB) % NB;
+  if(b.every((x, t) => x === (b[0] + d * t) % NB)){
+    let w = -1; for(let t = 1; t < NT; t++) if(b[t] < b[t - 1]){ w = t; break; }
+    const s = new Set(w < 0 ? [0, 1, NT - 1] : [0, 1, w - 1, w]);
+    if(s.size < 3) s.add(NT - 1);
+    return [...s].sort((x, y) => x - y);
+  }
+  const p = bankPeriod(b);
+  if(p < NT) return [...new Set([0, 1, p - 1, p])].sort((x, y) => x - y);
+  return FULL_CHECK.slice();
+}
+// trace: every state carries its own data (placed = number of threads already in the banks).
+//   states[0]:              nothing placed, rule 'rounds' (predict D from the formula first, ans = D)
+//   states[1..check.len]:   rule 'bank' for thread t = check[i]; the step places threads t .. upto-1
+//   states[states.length-1]: all 32 placed, done (D revealed)
+function histogram(threads, p){
+  const distinct = Array.from({length: NB}, () => new Set());
+  for(let t = 0; t < p; t++) distinct[threads[t].bank].add(threads[t].o);
+  return distinct.map(s => s.size);
+}
+function trace(cfg){
+  const threads = [];
+  for(let t = 0; t < NT; t++){
+    const {r, c} = coordOf(cfg.acc, t), o0 = baseOffset(cfg.lay, r, c), o = physOffset(cfg.lay, r, c);
+    threads.push({t, r, c, o0, o, bank: bankOf(o)});
+  }
+  const full = histogram(threads, NT), D = Math.max(...full);
+  const states = [{k: 0, placed: 0, distinct: histogram(threads, 0), rule: {kind: 'rounds', ans: D}}];
+  const cps = checkpoints(threads);
+  cps.forEach((t, i) => {
+    const upto = i + 1 < cps.length ? cps[i + 1] : NT;
+    states.push({k: states.length, placed: t, distinct: histogram(threads, t), rule: {kind: 'bank', t, upto, ans: threads[t].bank}});
+  });
+  states.push({k: states.length, placed: NT, distinct: full, done: true});
+  const worst = full.map((n, b) => n === D ? b : -1).filter(b => b >= 0);
+  return {cfg, threads, check: cps, states, last: states.length - 1, D, worst};
+}
+
+// full bank map of the tile (for the colour picture)
+function bankMap(lay){ const m = []; for(let r = 0; r < ROWS; r++){ const row = []; for(let c = 0; c < COLS; c++) row.push(bankOf(physOffset(lay, r, c))); m.push(row); } return m; }
+
+const PRESETS = [
+  {name: '列读 · XOR swizzle', src: 'col 5 | swizzle 5,0,5'},
+  {name: '行读', src: 'row 3 | plain'},
+  {name: '列读', src: 'col 5 | plain'},
+  {name: '列读 · padding', src: 'col 5 | pad 33'},
+  {name: '8×4 子块 · 128B swizzle', src: 'block 0,0 | swizzle 3,2,3'},
+  {name: '广播', src: 'bcast 3,5 | plain'},
+];
+// every configuration the prose quotes, with the conflict degree the prose states
+const EXPECT = {
+  'col 5 | swizzle 5,0,5': 1, 'row 3 | swizzle 5,0,5': 1,
+  'row 3 | plain': 1, 'col 5 | plain': 32,
+  'col 5 | pad 33': 1, 'block 0,0 | pad 33': 4,
+  'col 5 | swizzle 3,2,3': 4,
+  'block 0,0 | plain': 8, 'block 0,0 | swizzle 3,2,3': 1, 'block 0,0 | swizzle 5,0,5': 4,
+  'bcast 3,5 | plain': 1,
+};
+// answer choices for D: always 1..32, independent of the answer (no odd-one-out leak)
+function roundChoices(){ return Array.from({length: NT}, (_, i) => i + 1); }
+
+// ---- independent oracle ----
+function oracleSwz(o, B, M, S){            // bit-by-bit definition: Z bit (M+i) ^= Y bit (M+S+i)
+  let out = o;
+  for(let i = 0; i < B; i++){ const y = (o >> (M + S + i)) & 1; out ^= (y << (M + i)); }
+  return out;
+}
+function oracleDegree(addrs){              // max over banks of the number of DISTINCT addresses
+  const per = new Map();
+  for(const w of addrs){ const b = w % 32; if(!per.has(b)) per.set(b, new Set()); per.get(b).add(w); }
+  let D = 0; for(const s of per.values()) D = Math.max(D, s.size); return D;
+}
+function oracleAddrs(cfg){
+  const out = [];
+  for(let t = 0; t < 32; t++){
+    let r, c; const a = cfg.acc;
+    if(a.kind === 'row'){ r = a.a; c = t; } else if(a.kind === 'col'){ r = t; c = a.a; }
+    else if(a.kind === 'block'){ r = a.a + Math.floor(t / 4); c = a.b + t % 4; } else { r = a.a; c = a.b; }
+    const L = cfg.lay;
+    let o = (L.kind === 'pad' ? L.P * r : 32 * r) + c;
+    if(L.kind === 'swizzle') o = oracleSwz(o, L.B, L.M, L.S);
+    out.push(o);
+  }
+  return out;
+}
+function gcd(a, b){ while(b){ [a, b] = [b, a % b]; } return a; }
+function gf2Rank(cols){ // cols: array of 5-bit ints
+  const v = cols.slice(); let rank = 0;
+  for(let bit = 4; bit >= 0; bit--){
+    const p = v.findIndex(x => (x >> bit) & 1); if(p < 0) continue;
+    const piv = v.splice(p, 1)[0]; rank++;
+    for(let i = 0; i < v.length; i++) if((v[i] >> bit) & 1) v[i] ^= piv;
+  }
+  return rank;
+}
+// 128-bit model (deep node): 8 threads, thread t reads the 16-byte chunk j of row t (4 words), checked as one batch
+function quarter128(lay, j){
+  const addrs = [];
+  for(let t = 0; t < 8; t++) for(let e = 0; e < 4; e++) addrs.push(physOffset(lay, t, 4 * j + e));
+  return oracleDegree(addrs);
+}
+function mulberry32(a){ return function(){ a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+
+function check(cond, msg){ if(!cond) throw new Error('selfTest: ' + msg); }
+function verifyConfig(cfg){
+  const T = trace(cfg), addrs = oracleAddrs(cfg);
+  T.threads.forEach((th, t) => {
+    check(th.o === addrs[t], `${cfg.text}: thread ${t} offset ${th.o} vs oracle ${addrs[t]}`);
+    check(th.bank === addrs[t] % 32, `${cfg.text}: thread ${t} bank`);
+  });
+  const D = oracleDegree(addrs);
+  check(T.D === D, `${cfg.text}: D ${T.D} vs oracle ${D}`);
+  check(T.states[0].rule.kind === 'rounds' && T.states[0].rule.ans === D && T.states[0].placed === 0, `${cfg.text}: D asked first`);
+  const C = T.check;
+  check(C.length >= 2 && C[0] === 0 && C.every((t, i) => t < NT && (i === 0 || t > C[i - 1])), `${cfg.text}: checkpoints start at 0, strictly increasing, below 32`);
+  // a checkpoint set below the full one is only used when the bank sequence is constant, an arithmetic progression mod 32,
+  // or periodic with a period below 32 (then the checkpoints end exactly at the first repeat)
+  const bk = addrs.map(w => w % 32), dd = (bk[1] - bk[0] + 32) % 32;
+  let per = 32; for(let p = 32 - 1; p >= 1; p--) if(bk.every((x, t) => x === bk[t % p])) per = p;
+  const isAP = bk.every((x, t) => x === (bk[0] + dd * t) % 32);
+  if(C.length < FULL_CHECK.length) check(isAP || (per < 32 && C[C.length - 1] === per && bk[per] === bk[0]), `${cfg.text}: short checkpoint set only for a predictable bank pattern`);
+  else check(!isAP && per === 32, `${cfg.text}: full checkpoint set only for a non-periodic, non-arithmetic bank pattern`);
+  C.forEach((t, i) => {
+    const s = T.states[i + 1];
+    check(s.rule.kind === 'bank' && s.rule.t === t && s.placed === t && s.rule.ans === addrs[t] % 32, `${cfg.text}: bank state ${i + 1}`);
+    check(s.rule.upto === T.states[i + 2].placed, `${cfg.text}: step ${i + 1} places up to next state`);
+  });
+  check(T.last === C.length + 1 && T.states.length === T.last + 1 && T.states[T.last].done && T.states[T.last].placed === NT, `${cfg.text}: trace length`);
+  T.states.forEach((s, k) => check(s.k === k, 'state index'));
+  const ch = roundChoices();
+  check(ch.length === 32 && ch.includes(D) && ch.every((n, i) => n === i + 1), 'choices 1..32, independent of D');
+  // reversibility: every state's histogram is exactly that of its first `placed` threads (oracle recount)
+  T.states.forEach((s, k) => {
+    const exp = Array(32).fill(0); const seen = new Set();
+    for(let t = 0; t < s.placed; t++){ const w = addrs[t]; if(!seen.has(w)){ seen.add(w); exp[w % 32]++; } }
+    check(exp.every((n, b) => n === s.distinct[b]), `${cfg.text}: histogram at state ${k}`);
+  });
+  return T;
+}
+
+function selfTest(){
+  let n = 0;
+  // 1. every preset and every quoted configuration
+  for(const p of PRESETS){ verifyConfig(parseConfig(p.src)); n++; check(p.src in EXPECT, 'preset quoted: ' + p.src); }
+  for(const [src, D] of Object.entries(EXPECT)){
+    const T = verifyConfig(parseConfig(src)); n++;
+    check(T.D === D, `prose says ${src} has D=${D}, got ${T.D}`);
+    check(parseConfig(src).text === src, 'canonical text ' + src);
+  }
+  // 2. randomized configurations from the valid input domain
+  const rnd = mulberry32(20261110), ri = (lo, hi) => lo + Math.floor(rnd() * (hi - lo + 1));
+  let nr = 0;
+  for(let i = 0; i < 600; i++){
+    const kinds = ['row', 'col', 'block', 'bcast'], kind = kinds[ri(0, 3)];
+    const acc = kind === 'row' || kind === 'col' ? `${kind} ${ri(0, 31)}` : kind === 'block' ? `block ${ri(0, 24)},${ri(0, 28)}` : `bcast ${ri(0, 31)},${ri(0, 31)}`;
+    let lay; const lk = ri(0, 2);
+    if(lk === 0) lay = 'plain'; else if(lk === 1) lay = `pad ${ri(32, 64)}`;
+    else { let B, M, S; do { B = ri(1, 5); S = ri(B, 9); M = ri(0, 5); } while(M + S + B > 10); lay = `swizzle ${B},${M},${S}`; }
+    verifyConfig(parseConfig(acc + ' | ' + lay)); nr++;
+  }
+  // 3. every valid swizzle is an involution, hence a permutation of [0,1024); matches the bit-level oracle
+  let nsw = 0;
+  for(let B = 1; B <= 5; B++) for(let S = B; S <= 10; S++) for(let M = 0; M + S + B <= 10; M++){
+    const seen = new Uint8Array(1024);
+    for(let o = 0; o < 1024; o++){
+      const v = swz(o, B, M, S);
+      check(v === oracleSwz(o, B, M, S), `swz(${o}) <${B},${M},${S}> vs oracle`);
+      check(v < 1024 && !seen[v], `swizzle <${B},${M},${S}> not a permutation`); seen[v] = 1;
+      check(swz(v, B, M, S) === o, `swizzle <${B},${M},${S}> not an involution`);
+    }
+    nsw++;
+  }
+  // 4. Swizzle<5,0,5>: every row read and every column read is conflict-free; bank(r,c) = c xor r (Latin square)
+  const L505 = {kind: 'swizzle', B: 5, M: 0, S: 5};
+  for(let x = 0; x < 32; x++){
+    check(trace({acc: {kind: 'col', a: x}, lay: L505}).D === 1, 'col read conflict-free ' + x);
+    check(trace({acc: {kind: 'row', a: x}, lay: L505}).D === 1, 'row read conflict-free ' + x);
+    check(trace({acc: {kind: 'col', a: x}, lay: {kind: 'plain'}}).D === 32, 'plain col read 32-way ' + x);
+    check(trace({acc: {kind: 'col', a: x}, lay: {kind: 'pad', P: 33}}).D === 1, 'pad col read ' + x);
+  }
+  const bm = bankMap(L505);
+  for(let r = 0; r < 32; r++) for(let c = 0; c < 32; c++) check(bm[r][c] === (c ^ r), 'bank map c^r');
+  // 5. strided access w_t = s*t has D = gcd(s, 32)   (prose: stride 1, 3, 33 -> 1; 2 -> 2; 32 -> 32)
+  for(let s = 1; s <= 96; s++){ const a = []; for(let t = 0; t < 32; t++) a.push(s * t); check(oracleDegree(a) === gcd(s, 32), 'gcd law s=' + s); }
+  [[1, 1], [3, 1], [33, 1], [2, 2], [32, 32]].forEach(([s, d]) => check(gcd(s, 32) === d, 'quoted stride ' + s));
+  // 6. column read with M+S=5, M+B<=5: D = 32/2^B
+  for(let B = 1; B <= 5; B++) for(let M = 0; M + B <= 5; M++){
+    const S = 5 - M; if(S < B) continue;
+    for(let j = 0; j < 32; j++) check(trace({acc: {kind: 'col', a: j}, lay: {kind: 'swizzle', B, M, S}}).D === 32 / (1 << B), `col D=32/2^B B=${B} M=${M} j=${j}`);
+  }
+  // 7. GF(2) rank law D = 2^(5 - rank A) for xor-linear configurations
+  const lin = ['col 5 | swizzle 5,0,5', 'col 5 | swizzle 3,2,3', 'block 0,0 | plain', 'block 0,0 | swizzle 3,2,3', 'block 0,0 | swizzle 5,0,5', 'row 3 | plain', 'col 5 | plain'];
+  const ranks = {};
+  for(const src of lin){
+    const T = trace(parseConfig(src)), b = T.threads.map(x => x.bank);
+    const cols = [0, 1, 2, 3, 4].map(i => b[1 << i] ^ b[0]);
+    for(let t = 0; t < 32; t++){ let v = b[0]; for(let i = 0; i < 5; i++) if((t >> i) & 1) v ^= cols[i]; check(v === b[t], 'affine over GF(2): ' + src); }
+    check(new Set(T.threads.map(x => x.o)).size === 32, 'distinct addresses: ' + src);
+    ranks[src] = gf2Rank(cols);
+    check(T.D === 2 ** (5 - ranks[src]), 'rank law ' + src);
+  }
+  check(ranks['col 5 | swizzle 5,0,5'] === 5 && ranks['col 5 | swizzle 3,2,3'] === 3 && ranks['block 0,0 | plain'] === 2, 'quoted ranks 5/3/2');
+  // 8. numbers quoted in the prose
+  const Tdef = trace(parseConfig(PRESETS[0].src));
+  check(Tdef.threads[7].bank === 2 && Tdef.threads[5].bank === 0, 'default: thread 7 -> bank 2, thread 5 -> bank 0');
+  check(Tdef.threads.every(th => th.bank === (5 ^ th.t)), 'default: bank = 5 xor t');
+  check(JSON.stringify(Tdef.threads.slice(0, 8).map(th => th.bank)) === '[5,4,7,6,1,0,3,2]', 'default: threads 0-7 banks');
+  check(Tdef.threads.slice(8, 16).every((th, i) => th.bank === Tdef.threads[i].bank + 8), 'default: threads 8-15 = +8');
+  check(Tdef.states[0].rule.kind === 'rounds' && Tdef.last === 10 && JSON.stringify(Tdef.check) === JSON.stringify(FULL_CHECK) && [0, 5, 7].every(t => Tdef.check.includes(t)), 'default: D predicted at step 0, last 10; quoted threads 0, 5, 7 are checkpoints');
+  check(JSON.stringify(trace(parseConfig('col 5 | pad 33')).check) === '[0,1,26,27]', 'pad: checkpoints 0, 1, 26, 27 (thread 27 quoted)');
+  check(JSON.stringify(trace(parseConfig('row 3 | plain')).check) === '[0,1,31]', 'row plain: checkpoints 0, 1, 31');
+  check(JSON.stringify(trace(parseConfig('col 5 | plain')).check) === '[0,1]' && JSON.stringify(trace(parseConfig('bcast 3,5 | plain')).check) === '[0,1]', 'col plain / bcast: checkpoints 0, 1');
+  check(JSON.stringify(trace(parseConfig('block 0,0 | swizzle 3,2,3')).check) === '[0,1,31]', 'block sw323 (bank = t): checkpoints 0, 1, 31');
+  check(JSON.stringify(trace(parseConfig('block 0,0 | plain')).check) === '[0,1,3,4]', 'block plain (bank = t mod 4, period 4): checkpoints 0, 1, 3, 4');
+  check(JSON.stringify(trace(parseConfig('col 5 | swizzle 3,2,3')).check) === '[0,1,7,8]', 'col sw323 (period 8): checkpoints 0, 1, 7, 8');
+  const Tun = trace(parseConfig('block 2,3 | swizzle 1,4,4'));
+  check(Tun.D === 6, 'unaligned block: D = 6, not a power of two');
+  const Trow = trace(parseConfig('row 3 | plain'));
+  check(Trow.threads.every(th => th.o === 96 + th.t && th.bank === th.t), 'row 3: address 96+t, bank t');
+  const Tcol = trace(parseConfig('col 5 | plain'));
+  check(Tcol.threads.every(th => th.o === 32 * th.t + 5 && th.bank === 5), 'col 5: address 32t+5, bank 5');
+  const Tpad = trace(parseConfig('col 5 | pad 33'));
+  check(Tpad.threads[0].bank === 5 && Tpad.threads[27].bank === 0 && Tpad.threads.every(th => th.bank === (th.t + 5) % 32), 'pad: (t+5) mod 32');
+  check(32 * 33 === 1056 && 1056 - 1024 === 32 && 32 / 1024 === 1 / 32, 'padding allocation 1056, waste 32 = 1/32');
+  const bmPad = bankMap({kind: 'pad', P: 33});
+  for(let r = 0; r < 31; r++) for(let c = 0; c < 31; c++) check(bmPad[r + 1][c] === bmPad[r][c + 1], 'pad stripes shift left: bank(r+1,c) = bank(r,c+1)');
+  for(let r = 0; r < 16; r++) for(let c = 0; c < 16; c++) check(bm[r][c] === bm[r + 16][c + 16] && bm[r][c + 16] === bm[r + 16][c] && bm[r][c + 16] === (bm[r][c] ^ 16), 'xor map: 16x16 quadrant self-similarity');
+  check(32 * 16 === 512 && 32 * 4 === 128 && 512 / 128 === 4, 'float4: 512 bytes per warp, 128 bytes per beat, at least 4 beats');
+  for(let r = 0; r < 32; r++) check(((33 * r * 4) % 16 === 0) === (r % 4 === 0), 'pad row start 16B-aligned iff r mod 4 = 0');
+  check(trace(parseConfig('row 3 | swizzle 5,0,5')).threads.every(th => th.bank === (th.t ^ 3)), 'row 3 swizzled: c xor 3');
+  const T323 = trace(parseConfig('col 5 | swizzle 3,2,3'));
+  check(T323.threads.every(th => th.bank === (5 ^ (4 * (th.t % 8)))), 'sw323 col: 5 xor 4(t mod 8)');
+  check([0, 8, 16, 24].every(t => T323.threads[t].bank === T323.threads[0].bank), 'sw323: t,t+8,t+16,t+24 share a bank');
+  check(trace(parseConfig('block 0,0 | swizzle 3,2,3')).threads.every(th => th.bank === th.c + 4 * th.r), 'block sw323: c + 4r');
+  const b505 = trace(parseConfig('block 0,0 | swizzle 5,0,5')).threads.map(th => th.bank);
+  check(Math.min(...b505) === 0 && Math.max(...b505) === 7, 'block sw505: banks 0..7');
+  const bpad = trace(parseConfig('block 0,0 | pad 33')).threads.map(th => th.bank);
+  check(Math.max(...bpad) === 10 && [3, 4, 5, 6, 7].every(v => bpad.filter(x => x === v).length === 4), 'block pad: sums 0..10, values 3..7 four times');
+  const Tb = trace(parseConfig('bcast 3,5 | plain'));
+  check(Tb.threads.every(th => th.o === 101 && th.bank === 5) && Tb.states[Tb.last].distinct[5] === 1, 'bcast: 32 threads, address 101, bank 5, 1 distinct');
+  // 9. 128-bit deep node: 8-thread batch, chunk j: plain 8-way, Swizzle<3,2,3> conflict-free
+  for(let j = 0; j < 8; j++){
+    check(quarter128({kind: 'plain'}, j) === 8, 'float4 col plain 8-way j=' + j);
+    check(quarter128({kind: 'swizzle', B: 3, M: 2, S: 3}, j) === 1, 'float4 col sw323 conflict-free j=' + j);
+  }
+  // 10. parser errors are reported, not thrown as garbage
+  ['', 'col 5', 'col 40 | plain', 'col 5 | swizzle 3,0,2', 'col 5 | swizzle 5,3,5', 'block 30,0 | plain', 'col 5 | pad 20'].forEach(bad => {
+    let ok = false; try { parseConfig(bad); } catch(e){ ok = /[一-鿿]/.test(e.message); } check(ok, 'parser rejects with Chinese message: ' + bad);
+  });
+  return `selfTest OK: ${n} quoted configs, ${nr} random configs, ${nsw} swizzle params bijective, gcd/rank/32÷2^B laws, prose numbers`;
+}
+</script>
+<script>
+const $=s=>document.querySelector(s);
+// KaTeX renders to native MathML; placeholder colors are remapped to theme tokens so both themes work.
+const TEXCOL={'#000001':'var(--blue)','#000002':'var(--yellow)','#000003':'var(--teal)','#000004':'var(--red)'};
+function renderTex(){
+  document.querySelectorAll('.tex').forEach(el=>{
+    const tex=el.dataset.src||el.textContent; el.dataset.src=tex;
+    if(window.katex){ try{ katex.render(tex,el,{output:'mathml',colorIsTextColor:true,displayMode:el.classList.contains('display'),throwOnError:false});
+      el.querySelectorAll('[mathcolor]').forEach(n=>{const c=TEXCOL[n.getAttribute('mathcolor').toLowerCase()]; if(c){n.removeAttribute('mathcolor'); n.style.color=c;}}); return; }catch(e){} }
+    el.textContent=tex;
+  });
+}
+$('#openAll').addEventListener('click',()=>document.querySelectorAll('details.more').forEach(d=>d.open=true));
+$('#closeAll').addEventListener('click',()=>document.querySelectorAll('details.more').forEach(d=>d.open=false));
+
+// bank b -> colour along brown -> yellow -> green (theme tokens with no other meaning in this widget);
+// the same colour is painted on the tile cells and on each bank column, so the two share one key
+function bankColor(b){ return b<16?`color-mix(in oklab, var(--yellow) ${Math.round(b/15*100)}%, var(--brown))`:`color-mix(in oklab, var(--green) ${Math.round((b-16)/15*100)}%, var(--yellow))`; }
+
+let T,BMAP,k=0,answers={},dGuess=null,flash=null,cells=[],bankEls=[];
+const presetBox=$('#presets'), choiceBox=$('#choices');
+PRESETS.forEach((p,j)=>{const b=document.createElement('button');b.className='chip';b.textContent=p.name;b.dataset.src=p.src;b.addEventListener('click',()=>load(p.src));presetBox.append(b)});
+document.querySelectorAll('[data-src]').forEach(b=>{ if(b.closest('#presets')) return; b.addEventListener('click',()=>{load(b.dataset.src);$('#lab').scrollIntoView({behavior:'smooth',block:'start'})}); });
+$('#custom').addEventListener('submit',e=>{e.preventDefault();load($('#customInput').value)});
+
+// static structure: tile grid, bank columns, D choices 1..32
+(function build(){
+  const tile=$('#tile'); tile.append(document.createElement('span'));
+  for(let c=0;c<32;c++){const a=document.createElement('span');a.className='ax';a.textContent=c%4===0?c:'';tile.append(a)}
+  for(let r=0;r<32;r++){
+    const a=document.createElement('span');a.className='ax';a.textContent=r%4===0?r:'';tile.append(a);
+    for(let c=0;c<32;c++){const d=document.createElement('div');d.className='tc';tile.append(d);cells.push(d)}
+  }
+  const banks=$('#banks');
+  for(let b=0;b<32;b++){
+    const el=document.createElement('button'); el.type='button'; el.className='bank'; el.setAttribute('aria-label','bank '+b);
+    el.innerHTML=`<div class="stk"></div><div class="dc"></div><div class="bn">${b}</div>`;
+    el.querySelector('.bn').style.borderTop='4px solid '+bankColor(b);
+    el.addEventListener('click',()=>guessBank(b)); banks.append(el); bankEls.push(el);
+  }
+  roundChoices().forEach(n=>{const b=document.createElement('button');b.type='button';b.className='choice';b.dataset.n=n;b.textContent=n;b.addEventListener('click',()=>guessRounds(n));choiceBox.append(b)});
+})();
+
+function resetRun(){ k=0; answers={}; dGuess=null; flash=null; if(!$('#predict').checked) skipUpTo(T.last+1); }
+function load(src){
+  let cfg; try{ cfg=parseConfig(src); }catch(err){ const e=$('#err'); e.textContent=err.message; e.hidden=false; return; }
+  $('#err').hidden=true; $('#customInput').value=cfg.text; T=trace(cfg); BMAP=bankMap(cfg.lay); resetRun();
+  presetBox.querySelectorAll('.chip').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.src===cfg.text)));
+  render();
+}
+const predicting=()=>$('#predict').checked&&k<T.last;
+const accName=a=>a.kind==='row'?`读第 ${a.a} 行：线程 t → (${a.a}, t)`:a.kind==='col'?`读第 ${a.a} 列：线程 t → (t, ${a.a})`:a.kind==='block'?`8×4 子块：线程 t → (${a.a}+⌊t/4⌋, ${a.b}+t mod 4)`:`广播：线程 t → (${a.a}, ${a.b})`;
+function bitsHTML(o,lay,mark){
+  // 10-bit word offset; Y bits teal, Z bits yellow, low 5 bits (bank) underlined
+  let h='';
+  for(let i=9;i>=0;i--){
+    let cls='b';
+    if(lay.kind==='swizzle'){ if(i>=lay.M+lay.S&&i<lay.M+lay.S+lay.B) cls+=' y'; if(i>=lay.M&&i<lay.M+lay.B&&mark) cls+=' z'; }
+    if(i<5) cls+=' lo';
+    h+=`<span class="${cls}">${(o>>i)&1}</span>`; if(i===5) h+='<span class="sep"></span>';
+  }
+  return `<span class="bits">${h}</span>`;
+}
+function calcHTML(t,hide){
+  const th=T.threads[t], lay=T.cfg.lay, q='<span class="k-yellow">?</span>';
+  let h=`<div class="row"><span class="lbl">线程</span><span>t = ${t}</span></div>`;
+  h+=`<div class="row"><span class="lbl">访问模式</span><span style="font-family:var(--f-body);font-size:13px">${accName(T.cfg.acc)}</span></div>`;
+  h+=`<div class="row"><span class="lbl">逻辑坐标</span><span class="k-blue">(r, c) = (${th.r}, ${th.c})</span></div>`;
+  if(lay.kind==='pad'){
+    h+=`<div class="row"><span class="lbl">字地址</span><span>o = ${lay.P}·<span class="k-blue">${th.r}</span> + <span class="k-blue">${th.c}</span> = ${hide?q:th.o}</span></div>`;
+    h+=`<div class="row"><span class="lbl">bank</span><span>o mod 32 = <span class="ans k-yellow">${hide?'?':th.bank}</span></span></div>`;
+  }else{
+    // plain / broadcast: o itself gives the bank, so hide it while predicting; swizzle: the XOR is still to be done
+    const hideO=hide&&lay.kind!=='swizzle';
+    h+=`<div class="row"><span class="lbl">行主序 offset</span><span>o = 32·<span class="k-blue">${th.r}</span> + <span class="k-blue">${th.c}</span> = ${hideO?q:th.o0}</span></div>`;
+    h+=`<div class="row"><span class="lbl">二进制 (r | c)</span><span>${hideO?q:bitsHTML(th.o0,lay,true)}</span></div>`;
+    if(lay.kind==='swizzle'){
+      const y=(th.o0&(((1<<lay.B)-1)<<(lay.M+lay.S)))>>lay.S;
+      h+=`<div class="row"><span class="lbl">(o &amp; Y) ≫ ${lay.S}</span><span class="k-teal">${y}</span></div>`;
+      h+=`<div class="row"><span class="lbl">o′ = o ⊕ ${y}</span><span>${hide?q:bitsHTML(th.o,lay,true)+' = '+th.o}</span></div>`;
+    }
+    h+=`<div class="row"><span class="lbl">bank = 低 5 位</span><span class="ans k-yellow">${hide?'?':th.bank}</span></div>`;
+  }
+  return h;
+}
+const overviewHTML=()=>`<div class="row"><span class="lbl">访问模式</span><span style="font-family:var(--f-body);font-size:13px">${accName(T.cfg.acc)}</span></div><div class="row"><span class="lbl">布局</span><span>${T.cfg.text.split('|')[1].trim()}</span></div>`;
+function render(){
+  const s=T.states[k], pred=predicting(), placed=s.placed, done=!!s.done;
+  const bankPred=pred&&s.rule&&s.rule.kind==='bank', roundPred=pred&&s.rule&&s.rule.kind==='rounds';
+  const target=bankPred?T.threads[s.rule.t]:null;
+  // threads placed by the step that led here
+  const prevPlaced=k>0?T.states[k-1].placed:0, batch=new Set(); for(let t=prevPlaced;t<placed;t++) batch.add(t);
+  $('#lab').classList.toggle('predicting',roundPred);
+  $('#lab').classList.toggle('predicting-bank',bankPred);
+  // tile
+  const showMap=done||!$('#predict').checked;
+  const acc=new Set(T.threads.map(th=>th.r*32+th.c));
+  const rev=new Set(T.threads.slice(0,placed).map(th=>th.r*32+th.c));
+  const tgt=target?target.r*32+target.c:-1;
+  for(let r=0;r<32;r++) for(let c=0;c<32;c++){
+    const i=r*32+c, d=cells[i], b=BMAP[r][c], known=(showMap||rev.has(i))&&i!==tgt;
+    d.className='tc'+(acc.has(i)?' acc':'');
+    d.style.background=i===tgt?'':rev.has(i)?`color-mix(in oklab, ${bankColor(b)} 85%, var(--panel))`:showMap?`color-mix(in oklab, ${bankColor(b)} 50%, var(--panel))`:'';
+    d.title=known?`(${r}, ${c}) → bank ${b}`:`(${r}, ${c})`;
+  }
+  batch.forEach(t=>{ const th=T.threads[t], i=th.r*32+th.c; if(i!==tgt) cells[i].classList.add('cur'); });
+  if(target) cells[tgt].classList.add('target');
+  // banks
+  const D=T.D;
+  bankEls.forEach((el,b)=>{
+    el.className='bank'; el.tabIndex=bankPred?0:-1;
+    const stk=el.firstChild; stk.innerHTML='';
+    T.threads.slice(0,placed).forEach(th=>{ if(th.bank!==b) return; const x=document.createElement('div'); x.className='th'+(batch.has(th.t)?' now':''); x.textContent=th.o; x.title='线程 '+th.t+' · 地址 '+th.o; x.style.background=`color-mix(in oklab, ${bankColor(b)} 45%, var(--panel))`; stk.append(x); });
+    el.children[1].textContent=done?s.distinct[b]||'':'';
+    if(done&&T.worst.includes(b)&&D>1) el.classList.add('worst');
+    // at the end the bank row only marks the worst banks in red; the last guess's feedback stays in the status line
+    if(flash&&flash.kind==='bank'){ if(!done){ if(b===flash.guess) el.classList.add(flash.ok?'good':'bad'); if(!flash.ok&&b===flash.ans) el.classList.add('good'); } }
+    else if(!flash&&batch.size&&[...batch].some(t=>T.threads[t].bank===b)) el.classList.add('hit');
+  });
+  // calc
+  const calc=$('#calc');
+  // after a bank guess, first show the worked computation of the thread just answered, then the next question
+  const revealed=flash&&flash.kind==='bank'?calcHTML(flash.t,false)+'<hr style="border:0;border-top:1px solid var(--line)">':'';
+  if(bankPred) calc.innerHTML=revealed+calcHTML(s.rule.t,true);
+  else if(done){
+    calc.innerHTML=revealed+`<div class="row"><span class="lbl">32 个线程</span><span>已全部落位</span></div>`+
+      `<div class="row"><span class="lbl">访问模式</span><span style="font-family:var(--f-body);font-size:13px">${accName(T.cfg.acc)}</span></div>`+
+      `<div class="row"><span class="lbl">轮数 D</span><span>max<sub>b</sub> |不同地址| = <span class="ans k-red">${D}</span></span></div>`+
+      (dGuess!==null?`<div class="row"><span class="lbl">开头的预测</span><span>${dGuess} 轮 ${dGuess===D?'<span class="good" style="color:var(--green)">✓</span>':'<span style="color:var(--red)">✗</span>'}</span></div>`:'')+
+      `<div class="row"><span class="lbl">有效带宽</span><span>1/${D}${D===1&&T.cfg.acc.kind==='bcast'?'（32 个线程同一地址：广播）':''}</span></div>`;
+  }
+  else if(placed>0){
+    const last=placed-1, first=prevPlaced;
+    calc.innerHTML=calcHTML(last,false)+(placed-first>1?`<div class="row"><span class="lbl">这一步</span><span style="font-family:var(--f-body);font-size:13px">线程 ${first}–${last} 一起落位</span></div>`:'');
+  }
+  else calc.innerHTML=overviewHTML();
+  // rounds: asked at state 0 (before any thread is placed), revealed at the end
+  const rb=$('#roundsBox'); rb.hidden=!(roundPred||done);
+  $('#roundsTitle').textContent=roundPred?'这次访问需要几轮？（先由公式判断）':'轮数';
+  choiceBox.querySelectorAll('.choice').forEach(b=>{ b.className='choice'; b.tabIndex=roundPred?0:-1; const n=+b.dataset.n;
+    if(done){ if(n===D) b.classList.add('good'); else if(n===dGuess) b.classList.add('bad'); }
+    else if(roundPred&&n===dGuess) b.classList.add('picked'); });
+  // controls
+  $('#bBack').disabled=k===0; $('#bNext').disabled=k>=T.last; $('#bEnd').disabled=k>=T.last;
+  $('#bNext').textContent=pred?(s.rule.kind==='rounds'?'跳过 →':'跳过，直接看答案 →'):'下一步 →';
+  // the step count depends on the checkpoint set, which depends on the bank pattern: hide it while D is being asked
+  const st=$('#status'), where=roundPred?`第 0 步`:`第 ${k}/${T.last} 步`;
+  const endTxt=`结束：D = ${D}`+(D===1?'，无冲突':`，${D} 路冲突，bank ${T.worst.slice(0,4).join(', ')}${T.worst.length>4?' …':''} 最挤`)+(dGuess!==null?`；你在开头预测 ${dGuess} 轮${dGuess===D?' ✓':' ✗'}`:'');
+  const flashTxt=flash&&flash.kind==='bank'?(flash.ok?`<span class="good">✓ 线程 ${flash.t} 在 bank ${flash.ans}</span>`:`<span class="bad">✗ 你选了 bank ${flash.guess}</span>，线程 ${flash.t} 在 bank ${flash.ans}`):'';
+  if(done) st.innerHTML=(flashTxt?flashTxt+' · ':'')+endTxt;
+  else if(flash&&flash.kind==='bank') st.innerHTML=flashTxt+` · ${where}`;
+  else if(flash&&flash.kind==='rounds') st.textContent=(flash.late?'这一问已跳过，不计分':flash.repeat?`已记下第一次预测：${flash.guess} 轮（再次选择不改分）`:`已记下：${flash.guess} 轮，32 个线程落位后揭晓`)+` · ${where}`;
+  else if(bankPred) st.textContent=`${where} · 线程 ${s.rule.t} 落在哪个 bank？`;
+  else if(roundPred) st.textContent=`${where} · 先不放线程：这次访问要几轮？`;
+  else st.textContent=where;
+  // score: first attempt per state counts, skipped predictions are not scored; the D prediction is counted once it has been revealed
+  const keys=Object.keys(answers).filter(key=>key!=='0'||done||answers.revealed);
+  const vals=keys.filter(key=>key!=='revealed'&&answers[key]!=='skip').map(key=>answers[key]);
+  $('#score').textContent=vals.length?`预测 ${vals.filter(Boolean).length}/${vals.length}`:'';
+}
+function guessBank(b){ const s=T.states[k]; if(!predicting()||!s.rule||s.rule.kind!=='bank') return; const ok=b===s.rule.ans; if(!(k in answers)) answers[k]=ok; flash={kind:'bank',t:s.rule.t,guess:b,ans:s.rule.ans,ok}; k++; if(T.states[k].done&&0 in answers) answers.revealed=true; render(); }
+function guessRounds(n){ const s=T.states[k]; if(!predicting()||!s.rule||s.rule.kind!=='rounds') return; const late=answers[k]==='skip', repeat=(k in answers)&&!late; if(!(k in answers)){ answers[k]=n===s.rule.ans; dGuess=n; } flash={kind:'rounds',guess:repeat?dGuess:n,late,repeat}; k++; render(); }
+// every unanswered prediction up to state `upto` (exclusive) becomes unscored: its answer has been visible
+function skipUpTo(upto){ for(let j=0;j<upto;j++) if(T.states[j].rule&&!(j in answers)) answers[j]='skip'; }
+function step(d){
+  flash=null; let nk=Math.max(0,Math.min(T.last,k+d));
+  // without prediction, state 1 (nothing placed, thread 0 to be asked) looks exactly like state 0: pass over it
+  if(!$('#predict').checked&&nk===1&&T.states[1].placed===0) nk=d>0?Math.min(2,T.last):0;
+  // moving forward past an unanswered prediction marks it skipped (with or without 先预测), so a later click is not scored
+  if(nk>k) skipUpTo(nk);
+  k=nk; if(T.states[k].done&&0 in answers) answers.revealed=true; render();
+}
+$('#bNext').addEventListener('click',()=>step(1));
+$('#bBack').addEventListener('click',()=>step(-1));
+$('#bReset').addEventListener('click',()=>{resetRun();render()});
+$('#bEnd').addEventListener('click',()=>step(T.last));
+// turning 先预测 off shows the whole bank map, which answers every question of this run: none of them is scored afterwards
+$('#predict').addEventListener('change',()=>{flash=null; if(!$('#predict').checked) skipUpTo(T.last+1); if(!$('#predict').checked&&k===1&&T.states[1].placed===0) k=Math.min(2,T.last); render()});
+document.addEventListener('keydown',e=>{ if(e.target.closest('input,textarea'))return; if(e.key==='ArrowRight')step(1); if(e.key==='ArrowLeft')step(-1); });
+renderTex();
+load(PRESETS[0].src);
+</script>

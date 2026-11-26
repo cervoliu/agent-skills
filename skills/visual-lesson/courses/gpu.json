@@ -1,0 +1,354 @@
+{
+  "course": "gpu",
+  "title": "GPU 课程",
+  "dir": "gpu",
+  "map": {
+    "file": "index.html",
+    "url": "https://claude.ai/artifact/FxDeziXqgbNXEhuMeZNNKV"
+  },
+  "lessons": [
+    {
+      "id": "layout",
+      "file": "cute-layout.html",
+      "title": "Layout 函数",
+      "prereqs": [],
+      "url": "https://claude.ai/artifact/XVo1yG9g2XKtMPTzbx7jNq",
+      "status": "done",
+      "design": {
+        "mechanism": "CuTe Layout = colex 拆分 ∘ 与 stride 内积：i ↦ c ↦ Σ c_k d_k",
+        "prediction": "下一个 i 落在内存条的哪一格",
+        "default_example": "((2,2),(2,2)):((2,8),(1,4)) 分块存储",
+        "experiments": [
+          "分块存储",
+          "padding (4,4):(1,5)",
+          "广播 (4,4):(1,0)"
+        ],
+        "oracle": "offs 与手算一致；coalesce 判定"
+      },
+      "blurb": "Shape:Stride 怎样把下标映射到内存 offset"
+    },
+    {
+      "id": "simt",
+      "file": "simt-reconvergence.html",
+      "title": "SIMT 分支发散与重汇聚",
+      "prereqs": [],
+      "url": "https://claude.ai/artifact/6LDEwziUoiLKb6gUCdJG6N",
+      "status": "published",
+      "design": {
+        "mechanism": "一个 warp 共享一个 PC，用 active mask 执行一条指令流；遇到发散分支时把 (重汇聚 PC, 另一路 PC, 另一路 mask) 压入重汇聚栈，走完一条路径后在重汇聚点（立即后支配点，IPDOM）弹栈切换到另一路，最后合并 mask。这是 pre-Volta 硬件行为的标准**模型**（Fung et al. 2007 等文献中的 PDOM stack），页面必须明确说它是模型，不是 NVIDIA 公开的硬件规格。",
+        "state": "一个 8 线程 warp（为了可视化缩小，正文说明真实 warp 是 32），一段带嵌套 if/else 和 data-dependent 循环的小 CFG（以伪汇编/基本块形式显示），当前 PC，active mask（8 个 lane 方格），重汇聚栈（每项: next PC, reconv PC, mask）。",
+        "prediction": "执行下一条指令时哪些 lane 是 active 的：点亮 8 个 lane 方格后提交（或在‘下一步执行哪个基本块 + mask’选项中选）。必须需要根据每个线程的数据判断分支方向。",
+        "default_example": "每个 lane 有不同的 x 值，代码：if (x % 2) { A; if (x > 4) B; else C; } else { D; } E; —— 嵌套发散，内外两层栈",
+        "experiments": [
+          "嵌套 if/else：栈深 2，SIMD 效率 = Σactive / (8 × 指令数)",
+          "data-dependent 循环 for (i < x)：最长的线程决定 warp 的迭代次数，效率随 x 分布变化",
+          "Volta 之后（independent thread scheduling）：每个线程有自己的 PC 和调用栈，调度器可以交错执行发散路径；经典例子是 warp 内自旋锁在 pre-Volta 栈模型下会死锁而在 ITS 下能前进。用一个对比面板或分支节点讲，不必在 stepper 里实现完整 ITS。"
+        ],
+        "deep_nodes": [
+          "为什么重汇聚点是立即后支配点",
+          "SIMD 效率的公式与 warp 内数据分布",
+          "ITS 与 __syncwarp：为什么 Volta 之后不能再假设 warp 同步执行",
+          "编程启示：让发散发生在 warp 边界上"
+        ],
+        "doc_checks": [
+          "Volta independent thread scheduling 的官方描述（CUDA Programming Guide）",
+          "__syncwarp 的语义与 warp-synchronous 代码迁移建议"
+        ],
+        "oracle": "对每个 lane 独立地按顺序执行（标量解释），得到每个 lane 执行过的基本块序列；SIMT 栈执行时每个 lane 在 mask 中出现的基本块序列必须与标量执行完全一致"
+      },
+      "blurb": "一个 warp 共享一个 PC 时，发散的分支怎样串行执行又重新汇合"
+    },
+    {
+      "id": "coalescing",
+      "file": "coalescing.html",
+      "title": "Global memory 合并访问",
+      "prereqs": [
+        "simt"
+      ],
+      "url": "https://claude.ai/artifact/DYfPak4FaD25stkqvgBgqr",
+      "status": "published",
+      "design": {
+        "mechanism": "一个 warp 的一条 load 指令里 32 个线程各给一个地址；内存系统按 32 字节 sector 服务（L1/L2 以 128 字节 cache line = 4 个 sector 组织）。这次访问的代价 = 触及的不同 sector 数；效率 = 有用字节 / (sector 数 × 32)。",
+        "state": "地址空间条（按 32B sector 分格，4 个 sector 一组标出 128B line），32 个线程的地址表达式 addr(tid)，已触及的 sector 集合，累计有用字节。",
+        "prediction": "下一个线程（tid = k）的地址落在哪个 sector（点击 sector 格）；如果它落在已取过的 sector，就不会产生新的流量。",
+        "default_example": "AoS 结构体字段访问：struct {float x,y,z;} p[tid].x，stride 12 字节 —— 非平凡：既不是完美合并也不是最坏情况",
+        "experiments": [
+          "连续 float：4 个 sector，100%",
+          "错位偏移 a[tid+1]：5 个 sector，80%",
+          "stride 2 / AoS：sector 数随 stride 增长",
+          "行主序矩阵按列访问：32 个 sector，12.5%（最坏）",
+          "SoA 改写：把 AoS 改成三个数组后回到 100%"
+        ],
+        "deep_nodes": [
+          "sector 与 cache line 的关系、L1 是否缓存 global load 对计数的影响（只在正文说按 sector 计数是模型的主干）",
+          "用 Layout 的语言描述：线程→地址就是一个 layout，合并 ⇔ 这个 layout 在 warp 维上 stride 为 1 个元素",
+          "向量化 load（float4）如何减少指令数"
+        ],
+        "doc_checks": [
+          "CUDA Best Practices Guide 中 coalesced access 的描述（32-byte segments / sectors）",
+          "compute capability 6.0+ 的 global memory 访问粒度说法"
+        ],
+        "oracle": "sector 数 = |{floor(addr/32)}|，与逐线程累积的集合大小一致；效率公式校验"
+      },
+      "blurb": "一个 warp 的 32 个地址会触及多少个 32 字节 sector"
+    },
+    {
+      "id": "bank-swizzle",
+      "file": "bank-swizzle.html",
+      "title": "Bank 冲突与 Swizzle",
+      "prereqs": [
+        "layout",
+        "simt"
+      ],
+      "url": "https://claude.ai/artifact/GxgperkDx7m47VusvN6Fy5",
+      "status": "published",
+      "design": {
+        "mechanism": "shared memory 有 32 个 bank，4 字节字地址 w 落在 bank w mod 32。一个 warp 访问的冲突度 = 各 bank 中被访问的**不同地址**个数的最大值（同一地址多线程读是 broadcast，不冲突）。Swizzle 把 layout 的输出 offset 再经过一个按位异或函数：CuTe Swizzle<B,M,S>(o) = o ^ ((o & yyy_mask) >> S)，yyy_mask = ((1<<B)-1) << (M+S)。它是 offset 上的双射，改变 bank 分布而不浪费内存。",
+        "state": "一个 tile（例如 32×32 float 行主序，或缩小但保持 32 bank 的版本），warp 的访问模式（读一行 / 读一列 / 读一个 8×4 子块），每个线程的 offset → bank，32 个 bank 的柱状直方图（不同地址计数）。",
+        "prediction": "下一个线程访问的字落在哪个 bank（点击 bank 柱）；全部走完后预测这次访问需要几轮（冲突度）。",
+        "default_example": "行主序 32×32 float tile，warp 读第 j 列（线程 t 读 (t, j)）：无 swizzle 时 32 路冲突；加 Swizzle 后无冲突",
+        "experiments": [
+          "按行读：无冲突（基线）",
+          "按列读：32 路冲突",
+          "padding（引用 Layout 一课的 stride 33 推导）：无冲突但浪费 1/32 空间",
+          "XOR swizzle：无冲突、零浪费；展示 swizzle 后的 offset 网格着色",
+          "broadcast：所有线程读同一地址，不冲突"
+        ],
+        "deep_nodes": [
+          "为什么 XOR 是双射且在每行/每列上都是置换（证明：对固定行，列 ↦ 列 ⊕ 常数 是置换）",
+          "CuTe Swizzle<B,M,S> 三个参数的含义与 128B 访问（16 字节向量化读）的常见配置",
+          "swizzle 作为 Layout 的复合：ComposedLayout"
+        ],
+        "doc_checks": [
+          "CuTe Swizzle 定义（cute/swizzle.hpp 或 CuTe 文档）",
+          "shared memory bank 数与 4 字节 bank 宽度、broadcast 规则（CUDA Programming Guide）"
+        ],
+        "oracle": "对每种访问模式计算 bank 直方图（按不同地址去重），冲突度 = 最大值；对 swizzle 验证双射（排列）以及按列访问时直方图全为 1"
+      },
+      "blurb": "32 个 bank 上的访问冲突，以及用异或重排地址消除它"
+    },
+    {
+      "id": "roofline",
+      "file": "roofline.html",
+      "title": "Roofline 模型",
+      "prereqs": [],
+      "url": "https://claude.ai/artifact/3nx8mSQFNn6bmD61F9mW7c",
+      "status": "published",
+      "design": {
+        "mechanism": "可达性能 P = min(π, I·β)，I = 算术强度 = FLOPs / 从 DRAM 搬运的字节数，π = 峰值算力，β = 显存带宽；脊点 I* = π/β。kernel 落在脊点左边受带宽限制，右边受算力限制。",
+        "state": "log-log roofline 图，一台标明为**假想**的 GPU（例如 π = 60 TFLOP/s FP32，β = 3 TB/s，I* = 20 FLOP/B），当前 kernel 版本的点；一张‘FLOPs / 字节’的计数表。",
+        "stepper": "不是滑块：按顺序走一串 kernel 版本——向量加 → SAXPY → 5 点 stencil（无复用 / 有复用）→ 朴素 GEMM → 共享内存分块 GEMM（tile 16、32、64、128）。每一步先数 FLOPs 和字节，再定位。",
+        "prediction": "对每个版本：先预测它的算术强度落在哪个区间（选项），再预测受哪个限制、可达性能大约多少（选项）。",
+        "default_example": "GEMM 分块大小从 16 增到 128：I = BM·BN / (2(BM+BN)) FLOP/B（FP32，忽略 C），预测在哪个 tile 大小越过脊点",
+        "experiments": [
+          "向量加：I = 1/12，深度带宽受限",
+          "stencil：数据复用把 I 提高几倍，但仍在脊点左边",
+          "GEMM 分块：tile 变大 I 线性增长，越过脊点"
+        ],
+        "deep_nodes": [
+          "为什么 GEMM 分块的 I 是 BM·BN/(2(BM+BN))：推导",
+          "多层 roofline：L2 / shared memory 各有自己的屋顶",
+          "roofline 不告诉你什么：延迟、占用率、指令发射瓶颈"
+        ],
+        "doc_checks": [
+          "Williams, Waterman, Patterson 2009 Roofline 论文的定义"
+        ],
+        "oracle": "所有 I 与 P 的数字由同一函数计算，正文中的数字逐个与之比对"
+      },
+      "blurb": "kernel 受带宽限制还是受算力限制：P = min(π, I·β)"
+    },
+    {
+      "id": "gemm-tiling",
+      "file": "gemm-tiling.html",
+      "title": "GEMM 分层分块",
+      "prereqs": [
+        "roofline",
+        "coalescing",
+        "bank-swizzle"
+      ],
+      "url": "https://claude.ai/artifact/995WzWyViCywTyXBA2LsTb",
+      "status": "published",
+      "design": {
+        "mechanism": "C = A·B 被切成 BM×BN 的 CTA tile；每个 CTA 沿 K 维循环，每步把 A 的 BM×BK 块和 B 的 BK×BN 块搬进 shared memory，再做 BM×BN×BK 的乘加；CTA tile 再切成 warp tile，warp tile 再切成 MMA 指令 tile。每一层的意义都是复用：一个元素从慢存储取一次，在快存储里被用很多次。",
+        "state": "A、B、C 三个矩阵网格（小规模，例如 M=N=K=8，BM=BN=4，BK=2），当前 CTA 与 k 步，shared memory 中的 A/B 块，C tile 的累加次数热图；侧边计数器：global 读取元素数 vs 朴素实现。",
+        "prediction": "下一个 k 步要把 A 的哪一块、B 的哪一块搬进 shared memory（点击 A、B 网格上的块）；在层级视图里预测 warp w 负责 C tile 的哪一部分。",
+        "default_example": "M=N=K=8，BM=BN=4，BK=2，2×2 个 CTA；先看 CTA (0,1) 的完整 K 循环",
+        "experiments": [
+          "global 流量公式：朴素 2MNK 个元素读取 vs 分块 MNK(1/BM + 1/BN)，拖不同 tile 大小看比值（与 Roofline 一课的 I 公式对应）",
+          "层级：CTA tile → warp tile → MMA tile（例如 Ampere 上 mma.sync m16n8k16），每层的复用因子",
+          "搬运要合并、写入 shared memory 要无冲突：引用合并访问与 swizzle 两课"
+        ],
+        "deep_nodes": [
+          "流量公式推导",
+          "为什么 warp tile 通常不是正方形以外的形状也行：寄存器预算",
+          "CTA 光栅化顺序与 L2 复用（threadblock swizzle）"
+        ],
+        "doc_checks": [
+          "mma.sync 指令形状（PTX ISA）",
+          "CUTLASS 的 threadblock/warp/instruction 分层术语"
+        ],
+        "oracle": "分块计算的 C 与朴素三重循环结果逐元素一致；global 读取计数与公式一致"
+      },
+      "blurb": "CTA → warp → MMA 三层分块，每一层都为了数据复用"
+    },
+    {
+      "id": "gemm-pipeline",
+      "file": "gemm-pipeline.html",
+      "title": "多级流水线与 Warp Specialization",
+      "prereqs": [
+        "gemm-tiling"
+      ],
+      "url": "https://claude.ai/artifact/QR8Li4JsvwRbvDFpFk7VHS",
+      "status": "published",
+      "design": {
+        "mechanism": "K 循环里‘搬下一块’和‘算这一块’可以重叠：shared memory 开 S 个 stage 的环形缓冲，用 full/empty 两组 barrier 同步生产者和消费者；加载延迟 L、计算时间 C 时，S ≥ ⌈L/C⌉ + 1 可以完全隐藏延迟。Hopper 上生产者用 TMA 异步搬运并以 mbarrier 计数到达字节，生产者与消费者由不同 warp（warp specialization）承担。",
+        "state": "按时间片推进的 Gantt 图：生产者行（load k）、消费者行（compute k）、S 个 stage 槽的状态（empty / loading / full / computing），full/empty barrier 状态。参数：L、C、S、K 步数。",
+        "prediction": "下一个时间片：生产者往哪个 stage 写（或是否因 empty barrier 阻塞），消费者是在算还是在等（点击选项或 stage 槽）。",
+        "default_example": "L = 3 个时间片，C = 1，S = 2：部分隐藏，消费者周期性等待；然后对比 S = 4",
+        "experiments": [
+          "S = 1：完全串行，时间 = K(L + C)",
+          "S = 2（double buffering）：仍有气泡",
+          "S = ⌈L/C⌉ + 1：稳态无气泡，总时间 ≈ L + K·C",
+          "warp specialization：生产者 warp 只发 TMA，消费者 warpgroup 只做 MMA，寄存器重新分配给消费者"
+        ],
+        "deep_nodes": [
+          "稳态吞吐推导：总时间公式",
+          "cp.async（Ampere）与 TMA（Hopper）的区别",
+          "mbarrier 的 arrive / expect-tx / wait 语义",
+          "ping-pong 调度：两个消费者 warpgroup 交替"
+        ],
+        "doc_checks": [
+          "TMA 与 mbarrier（CUDA Programming Guide / PTX ISA: cp.async.bulk.tensor, mbarrier.expect_tx）",
+          "CUTLASS 3 Hopper warp-specialized kernel 与 PipelineTmaAsync 的描述",
+          "setmaxnreg 寄存器重新分配"
+        ],
+        "oracle": "离散事件模拟给出的总时间与公式（S 足够大时 L + K·C）一致；barrier 不变式：任何时刻 full + loading + computing + empty = S"
+      },
+      "blurb": "多 stage 环形缓冲让搬运与计算重叠，生产者与消费者分工"
+    },
+    {
+      "id": "flash-attention",
+      "file": "flash-attention.html",
+      "title": "FlashAttention 与 Online Softmax",
+      "prereqs": [
+        "gemm-tiling",
+        "scan"
+      ],
+      "url": "https://claude.ai/artifact/NR4H4hHbjRrKFHYwG46Y7f",
+      "status": "published",
+      "design": {
+        "mechanism": "对一个 query 行，把 K/V 分块处理，只维护三个量 (m, ℓ, o)：m' = max(m, max_j s_j)，ℓ' = e^{m−m'} ℓ + Σ_j e^{s_j−m'}，o' = e^{m−m'} o + Σ_j e^{s_j−m'} v_j；最后 o/ℓ 等于 softmax(s)·V。不需要把 N×N 的分数矩阵写回 HBM。",
+        "state": "一个 query 行（d = 2 或 3 的小向量），N = 12 个 key 分成块大小 3，当前块的分数 s_j，运行状态 (m, ℓ, o)，以及‘直接 softmax’的参考答案对照条。",
+        "prediction": "处理下一个块前，预测新的 m 和重缩放因子 e^{m−m'}（选项或输入数值），再看 ℓ、o 如何更新。",
+        "default_example": "分数序列中最大值出现在第 3 块，使前两块的累计需要重缩放",
+        "experiments": [
+          "新块带来更大的最大值：旧的 ℓ、o 被乘以 e^{m−m'} < 1",
+          "新块分数都较小：m 不变，因子为 1",
+          "HBM 流量：标准 attention 读写 Θ(N²) 的 S、P 矩阵，FlashAttention 只读写 Θ(N·d) 外加 Q/K/V 的重复读取；用 Roofline 的语言说它从带宽受限挪向算力受限"
+        ],
+        "deep_nodes": [
+          "(m, ℓ) 合并是结合律的二元运算：两个部分结果如何合并（与 Scan 一课的结合律相连），因此可以在任意分块/并行顺序下计算",
+          "为什么要减 max：数值稳定性",
+          "反向传播为什么只存 (m, ℓ) 并重算 S",
+          "FlashAttention-2 的并行维度调整（只作简述，标出处）"
+        ],
+        "doc_checks": [
+          "Dao et al. 2022 FlashAttention 论文中的 online softmax 递推",
+          "Milakov & Gimelshein 2018 online normalizer"
+        ],
+        "oracle": "分块结果 o/ℓ 与直接 softmax(s)·V 在 1e-12 内一致；对多种分块大小和随机输入测试；合并运算结合律测试"
+      },
+      "blurb": "分块处理 K/V，只维护 (m, ℓ, o) 就能算出精确的 softmax"
+    },
+    {
+      "id": "scan",
+      "file": "blelloch-scan.html",
+      "title": "并行前缀和（Blelloch Scan）",
+      "prereqs": [],
+      "url": "https://claude.ai/artifact/ATeKhginSA8rNrxrLx4gnL",
+      "status": "published",
+      "design": {
+        "mechanism": "work-efficient 的 exclusive scan：up-sweep（归约树，log n 层，n−1 次加法）后把根置为单位元，再 down-sweep（每个内部节点把自己的值传给左孩子、把 左值+自己 传给右孩子），总工作量 O(n)，深度 O(log n)。只要求运算满足结合律且有单位元。",
+        "state": "n = 8（可切 16）个元素的数组，按层画出树形连线；当前层与当前正在写的位置。",
+        "prediction": "下一次写入位置上的新值（输入数字或从几个候选里选）。",
+        "default_example": "[3, 1, 7, 0, 4, 1, 6, 3]（经典例子），exclusive scan 结果 [0, 3, 4, 11, 11, 15, 16, 22]",
+        "experiments": [
+          "Hillis–Steele 对比：深度 log n 但工作量 n log n，一张工作量/深度对比",
+          "换运算：max-scan，同一棵树，只换运算",
+          "（为 FlashAttention 铺垫）对 (max, 加权和) 这样的二元组定义结合律运算也能 scan"
+        ],
+        "deep_nodes": [
+          "为什么 down-sweep 正确：不变式证明（每个节点收到的值 = 它子树左边所有元素之和）",
+          "GPU 上的分层 scan：warp 内 shuffle、block 内、跨 block（decoupled look-back 只作提及）",
+          "结合律而非交换律：哪些运算可以用"
+        ],
+        "doc_checks": [
+          "Blelloch 1990 Prefix sums and their applications 的算法描述"
+        ],
+        "oracle": "与顺序 exclusive prefix sum 对比，测试多种 n（2 的幂）与随机输入；max 运算同理"
+      },
+      "blurb": "up-sweep + down-sweep：O(n) 工作量、O(log n) 深度的前缀和"
+    },
+    {
+      "id": "bitonic",
+      "file": "bitonic-sort.html",
+      "title": "Bitonic 排序网络",
+      "prereqs": [
+        "simt"
+      ],
+      "url": "https://claude.ai/artifact/4CSNCgUkJjzMZJPWWddXH3",
+      "status": "published",
+      "design": {
+        "mechanism": "比较交换网络：比较器的位置与方向和数据无关。bitonic merge：对长度 2^k 的 bitonic 序列，比较 i 与 i + 2^{k−1} 并交换，得到两个 bitonic 半序列且前半全部 ≤ 后半；递归。排序 = 先递归构造 bitonic 序列再 merge，共 log n (log n + 1)/2 个阶段。",
+        "state": "n = 8 条水平线（wire）上的数值，按阶段画出竖向比较器（箭头标方向），当前阶段高亮。",
+        "prediction": "当前比较器执行后两条线上的值（或这一阶段哪些比较器会交换）。",
+        "default_example": "[5, 2, 7, 1, 8, 3, 6, 4]",
+        "experiments": [
+          "一个 bitonic merge 阶段为什么把最大的一半送到后面",
+          "全部为 0/1 的输入：0-1 原理",
+          "GPU 适配性：每个阶段所有比较器独立、无分支、访存模式固定"
+        ],
+        "deep_nodes": [
+          "0-1 原理的陈述与直观证明",
+          "为什么一次半清理（half-cleaner）保持 bitonic 性",
+          "复杂度 O(n log² n) 与 merge sort 对比，什么时候 GPU 上仍然选它"
+        ],
+        "doc_checks": [
+          "Batcher 1968 的 bitonic sorter 描述"
+        ],
+        "oracle": "对 n = 8、16 枚举全部 0/1 输入（2^n 个）验证排序；随机整数输入与内建 sort 对比"
+      },
+      "blurb": "与数据无关的比较交换网络怎样完成排序"
+    },
+    {
+      "id": "allreduce",
+      "file": "ring-allreduce.html",
+      "title": "Ring AllReduce",
+      "prereqs": [],
+      "url": "https://claude.ai/artifact/EJ2kdYo7ok1XAE8cvURdZi",
+      "status": "published",
+      "design": {
+        "mechanism": "p 个 GPU 连成环，每个 GPU 的数据切成 p 块。reduce-scatter：p−1 步，每步每个 GPU 把一块发给右邻并与收到的块累加，结束时 GPU i 持有第 (i+1) mod p 块的完整和；all-gather：再 p−1 步把完整块绕环传播。每个 GPU 总发送量 2(p−1)/p · S，与 p 几乎无关，是带宽最优的。",
+        "state": "p = 4 个 GPU 围成环，每个 GPU 4 个块（每块显示为‘来自哪些 GPU 的部分和’的集合或数值），当前步与阶段，环上的箭头标出这一步每个 GPU 发出的块。",
+        "prediction": "这一步 GPU i 发出哪一块（点击块），或这一步结束后某个块里包含哪些 GPU 的贡献。",
+        "default_example": "p = 4，每个 GPU 的初值不同的小整数向量",
+        "experiments": [
+          "reduce-scatter 结束时每个 GPU 恰好持有一块完整和",
+          "all-gather 后所有 GPU 一致",
+          "α-β 代价模型：ring 2(p−1)(α + S/(pβ)) vs tree 的 log p 步；大消息选 ring，小消息选 tree"
+        ],
+        "deep_nodes": [
+          "带宽下界：为什么每个 GPU 至少要发送 2(p−1)/p · S",
+          "NCCL 中 ring 与 tree 的选择（只作概述）",
+          "与 reduce-scatter / all-gather 在 ZeRO / FSDP 中的关系"
+        ],
+        "doc_checks": [
+          "NCCL 文档中的集合通信语义（AllReduce = ReduceScatter + AllGather）",
+          "Patarasuk & Yuan 2009 ring allreduce 带宽最优性"
+        ],
+        "oracle": "模拟后每个 GPU 的每一块等于所有 GPU 对应块之和；发送量计数等于 2(p−1)/p · S"
+      },
+      "blurb": "环上 2(p−1) 步完成求和，每个 GPU 的发送量几乎与 p 无关"
+    }
+  ]
+}

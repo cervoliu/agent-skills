@@ -1,0 +1,806 @@
+<meta charset="utf-8">
+<title>亚字节类型的打包</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Noto+Sans+SC:wght@400;500;700&family=Noto+Serif+SC:wght@600;900&display=swap">
+<style>
+/* Layout: one reading column (≤720px) interleaved with a wide "stage" (≤1080px); sticky top bar */
+/* Semantic colors: blue = bytes / byte addresses, yellow = the element or access in focus,
+   teal = packing dimension / pairs, red = UB / rejected, green = correct */
+:root{
+  --bg:#f3f5f6; --panel:#ffffff; --stage:#e9eef1; --ink:#1a1e23; --muted:#5a6570; --line:#d3dae0;
+  --blue:#1b7aa0; --yellow:#a07400; --teal:#0d7c66; --red:#c0392b; --green:#3b8226; --brown:#985a1c;
+  --f-body:"Noto Sans SC", -apple-system, "PingFang SC", system-ui, sans-serif;
+  --f-head:"Noto Serif SC", "Songti SC", serif;
+  --f-mono:"JetBrains Mono", ui-monospace, Menlo, monospace;
+}
+@media (prefers-color-scheme: dark){ :root:not([data-theme="light"]){
+  --bg:#101317; --panel:#171b21; --stage:#0b0e11; --ink:#e7e5e0; --muted:#97a1ab; --line:#29303a;
+  --blue:#58c4dd; --yellow:#f0d25a; --teal:#5cd0b3; --red:#fc6255; --green:#83c167; --brown:#d1955b; color-scheme:dark } }
+:root[data-theme="dark"]{
+  --bg:#101317; --panel:#171b21; --stage:#0b0e11; --ink:#e7e5e0; --muted:#97a1ab; --line:#29303a;
+  --blue:#58c4dd; --yellow:#f0d25a; --teal:#5cd0b3; --red:#fc6255; --green:#83c167; --brown:#d1955b; color-scheme:dark }
+
+body{background:var(--bg);color:var(--ink);font-family:var(--f-body);font-size:16px;line-height:1.75;
+  padding-left:max(16px, env(safe-area-inset-left, 0px));padding-right:max(16px, env(safe-area-inset-right, 0px))}
+body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top, 0px);z-index:10;background:var(--bg)}
+.top{position:sticky;top:env(safe-area-inset-top, 0px);z-index:5;background:var(--bg);border-bottom:1px solid var(--line);
+  display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;justify-content:space-between;padding-block:10px;max-width:1080px;margin:0 auto}
+.crumb{font-size:13px;color:var(--muted);letter-spacing:.04em}
+.crumb b{color:var(--ink);font-weight:500}
+main{max-width:1080px;margin:0 auto;padding-block:8px 80px}
+.col{max-width:720px;margin:0 auto}
+.kicker{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--blue);margin:40px 0 4px}
+h1{font-family:var(--f-head);font-weight:900;font-size:clamp(30px,5vw,44px);line-height:1.2;margin:0 0 12px;text-wrap:balance}
+h2{font-family:var(--f-head);font-weight:600;font-size:22px;margin:48px 0 8px;text-wrap:balance}
+h3{font-size:12px;font-weight:500;letter-spacing:.1em;color:var(--muted);margin:0 0 8px}
+p{margin:10px 0}
+.lede{font-size:18px;color:var(--muted)}
+code,.mono{font-family:var(--f-mono);font-size:.9em}
+.tex.display{display:block;overflow-x:auto;padding:6px 0;margin:6px 0;font-size:1.12em}
+math{font-family:"STIX Two Math","Cambria Math","Latin Modern Math",math}
+.k-blue{color:var(--blue)} .k-yellow{color:var(--yellow)} .k-teal{color:var(--teal)} .k-red{color:var(--red)}
+.takeaway{border-top:2px solid var(--ink);border-bottom:1px solid var(--line);padding:10px 0;margin:24px 0;font-weight:500}
+pre.code{font-family:var(--f-mono);font-size:13px;line-height:1.6;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 12px;overflow-x:auto}
+ul.plain{padding-left:1.2em;margin:8px 0} ul.plain li{margin:4px 0}
+.loadrow{margin:12px 0 4px}
+.tbl{overflow-x:auto}
+.tbl table{border-collapse:collapse;font-size:13.5px;min-width:100%}
+.tbl th,.tbl td{border-bottom:1px solid var(--line);padding:4px 8px;text-align:left;vertical-align:top}
+.tbl th{color:var(--muted);font-weight:500}
+.tbl td.mono{font-family:var(--f-mono)}
+
+/* content tree */
+details.more{margin:10px 0;border-left:1px solid var(--line);padding-left:14px}
+details.more>summary{cursor:pointer;list-style:none;color:var(--blue);font-weight:500;font-size:15px;padding:2px 0;display:flex;gap:8px;align-items:baseline}
+details.more>summary::-webkit-details-marker{display:none}
+details.more>summary::before{content:"+";font-family:var(--f-mono);color:var(--muted);width:1ch;flex:none}
+details.more[open]>summary::before{content:"−"}
+details.more>summary:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+details.more>.body{padding:2px 0 6px}
+details.more>.body>p:first-child{margin-top:4px}
+details.more details.more>summary{font-size:14.5px}
+.treebtns{display:flex;gap:6px}
+
+/* stage */
+.stage{background:var(--stage);border:1px solid var(--line);border-radius:14px;padding:18px;margin:24px 0;position:relative}
+.stage-head{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:14px}
+#presets{display:flex;flex-wrap:wrap;gap:6px}
+.chip{font:inherit;font-size:13px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:4px 10px;cursor:pointer}
+.chip[aria-pressed="true"]{border-color:var(--blue);color:var(--blue)}
+.chip:focus-visible,.btn:focus-visible,.choice:focus-visible,input:focus-visible,.nib:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+#custom{display:flex;gap:6px;flex:1 1 320px;min-width:0}
+#custom input{flex:1;min-width:0;font-family:var(--f-mono);font-size:12.5px;padding:4px 8px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--ink)}
+.err{color:var(--red);font-size:13px;margin:0 0 10px}
+.pane{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px;min-width:0}
+.lab{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:14px;align-items:start}
+@media (max-width:760px){.lab{grid-template-columns:minmax(0,1fr)}}
+.stack{display:grid;gap:14px;margin-top:14px}
+.scroll{overflow-x:auto;max-width:100%}
+.choices{display:grid;gap:6px}
+.choice{font:inherit;font-size:14px;text-align:left;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:6px 10px;cursor:default}
+.predicting .choice{cursor:pointer}
+.predicting .choice:hover{border-color:var(--yellow)}
+.choice.mono{font-family:var(--f-mono);font-size:13px}
+.choice.good{border-color:var(--green);box-shadow:0 0 0 2px var(--green)}
+.choice.bad{border-color:var(--red);box-shadow:0 0 0 2px var(--red)}
+.choice.fired{border-color:var(--ink);box-shadow:0 0 0 1px var(--ink)}
+.controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:16px}
+.btn{font:inherit;font-size:14px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:5px 12px;cursor:pointer}
+.btn.primary{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.btn:disabled{opacity:.4;cursor:default}
+.toggle{display:flex;gap:6px;align-items:center;font-size:14px;margin-left:4px}
+.status{flex:1 1 220px;font-size:14px;color:var(--muted);min-width:0}
+.status .good,.side .good{color:var(--green)} .status .bad,.side .bad{color:var(--red)}
+.score{font-family:var(--f-mono);font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
+
+/* listing */
+.listing{font-family:var(--f-mono);font-size:12px;line-height:1.7;white-space:pre;width:max-content;min-width:100%}
+.listing .ln{padding:0 6px;border-radius:4px}
+.listing .ln.hl{background:color-mix(in oklab, var(--yellow) 18%, transparent)}
+.listing .cm{color:var(--muted)}
+/* side pane */
+.side{font-size:14px;display:grid;gap:10px}
+.side .sec{border-top:1px solid var(--line);padding-top:8px}
+.side .sec:first-child{border-top:0;padding-top:0}
+.side code{font-size:12px;overflow-wrap:anywhere}
+.side ul{margin:4px 0;padding-left:1.1em} .side li{margin:2px 0}
+/* logical grid */
+.lgrid{display:grid;gap:3px;width:max-content;padding:3px}
+.lgrid .hd{font-family:var(--f-mono);font-size:10.5px;color:var(--muted);text-align:center;align-self:end}
+.lgrid .hd.pd{color:var(--teal)}
+.cell{width:40px;height:30px;border:1px solid var(--line);border-radius:5px;background:var(--panel);display:grid;place-items:center;font-family:var(--f-mono);font-size:12px}
+.cell.oob{border-style:dashed;background:transparent;color:var(--muted)}
+.cell.tile{box-shadow:inset 0 0 0 2px var(--yellow)}
+.cell.tgt{background:color-mix(in oklab, var(--yellow) 30%, var(--panel));border-color:var(--yellow)}
+.cell.ubv{color:var(--red)}
+.pairbar{height:8px;border:2px solid var(--teal);border-top:0;border-radius:0 0 4px 4px;margin:0 3px}
+.pairbar.split{border-color:var(--red)}
+.pairbar.vert{height:auto;width:8px;border:2px solid var(--teal);border-left:0;border-radius:0 4px 4px 0;margin:3px 0}
+.pairbar.vert.split{border-color:var(--red)}
+/* byte strip */
+.bytes{display:flex;gap:5px;width:max-content;padding:3px}
+.byte{border:1px solid var(--line);border-radius:7px;background:var(--panel);display:flex;flex-direction:column;overflow:hidden}
+.byte .addr{font-family:var(--f-mono);font-size:10.5px;color:var(--blue);text-align:center;border-bottom:1px solid var(--line);padding:1px 0}
+.byte .halves{display:flex}
+.byte.touch{border-color:var(--blue);box-shadow:0 0 0 2px var(--blue)}
+.byte.touch.ubt{border-color:var(--red);box-shadow:0 0 0 2px var(--red)}
+.nib{width:44px;border:0;border-radius:0;background:transparent;color:var(--ink);padding:2px 0;font:inherit;cursor:default;display:flex;flex-direction:column;align-items:center;gap:0}
+.nib+.nib{border-left:1px dashed var(--line)}
+.nib .pos{font-family:var(--f-mono);font-size:9px;color:var(--muted)}
+.nib .b{font-family:var(--f-mono);font-size:11.5px;letter-spacing:.04em}
+.nib .v{font-family:var(--f-mono);font-size:10.5px;color:var(--muted)}
+.nib .l{font-family:var(--f-mono);font-size:10px;color:var(--teal);min-height:1.4em}
+.nib.gap{background:repeating-linear-gradient(45deg,transparent 0 4px,color-mix(in oklab, var(--muted) 22%, transparent) 4px 6px)}
+.nib.gap .b,.nib.gap .v{color:var(--muted)}
+.nib.tgt{background:color-mix(in oklab, var(--yellow) 26%, transparent)}
+.predicting .nib.pick{cursor:pointer}
+.predicting .nib.pick:hover{background:color-mix(in oklab, var(--yellow) 18%, transparent)}
+.nib.good{box-shadow:inset 0 0 0 2px var(--green)}
+.nib.bad{box-shadow:inset 0 0 0 2px var(--red)}
+.bitsbox{display:inline-grid;grid-template-columns:repeat(8,22px);font-family:var(--f-mono);font-size:12px;text-align:center;border:1px solid var(--line);border-radius:6px;overflow:hidden;margin:4px 0}
+.bitsbox span{padding:1px 0;border-left:1px solid var(--line)}
+.bitsbox span:nth-child(8n+1){border-left:0}
+.bitsbox .ph{color:var(--muted);font-size:10px;background:var(--stage)}
+.mtile{display:inline-grid;gap:2px;margin-top:4px}
+.mtile span{min-width:30px;text-align:center;background:var(--stage);border-radius:3px;font-family:var(--f-mono);font-size:11px;padding:0 2px}
+.mtile.ub span{color:var(--red);background:repeating-linear-gradient(45deg,transparent 0 4px,color-mix(in oklab, var(--red) 25%, transparent) 4px 6px)}
+.tag{display:inline-block;font-size:12px;border-radius:5px;padding:0 6px;border:1px solid currentColor}
+
+.prereq{font-size:13px;color:var(--muted);margin:-2px 0 0}
+.prereq:empty{display:none}
+.prereq a,.dag a{color:var(--blue)}
+.dag{margin-top:56px;border-top:1px solid var(--line);padding-top:14px;display:grid;gap:6px;font-size:13px;color:var(--muted)}
+.dag .row{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline}
+.dag .lbl{min-width:3.5em}
+.dag .none{opacity:.7}
+@media (prefers-reduced-motion: reduce){*{animation:none!important;transition:none!important}}
+p code,li code,.body code{overflow-wrap:anywhere}
+</style>
+
+<div class="top">
+  <div class="crumb">Tile IR 课程 · <b>亚字节打包</b></div>
+  <div class="treebtns"><button class="chip" id="openAll">全部展开</button><button class="chip" id="closeAll">全部收起</button></div>
+</div>
+
+<main>
+<div class="col">
+  <p class="kicker">CUDA Tile IR · Sub-Byte Types</p>
+  <h1>亚字节类型的打包：两个 f4 共用一个字节</h1>
+  <p class="lede"><code>f4E2M1FN</code> 一个元素只有 4 位，内存却按字节寻址。这一课只讲一件事：两个 f4 怎样挤进一个字节，以及由此给指针、视图和访存带来的约束。有的约束由编译器检查，有的只在执行期生效，违反了就是未定义行为。</p>
+  <p class="prereq"><!--PREREQ-->前置：<a href="https://claude.ai/artifact/7ZCp6ktCCd11G48Z9WtEaG">Tensor View 与 Partition View</a><!--/PREREQ--></p>
+
+  <h2>问题：地址指不到半个字节</h2>
+  <p>在 Tensor View 与 Partition View 里，元素 <span class="tex">(i_0,i_1)</span> 的位置是 base 加上以<b>元素</b>计的偏移 <span class="tex">i_0 s_0 + i_1 s_1</span>。换算成字节，只要乘上元素的字节数：</p>
+  <div class="tex display">\color{#000001}{\text{字节偏移}} = \operatorname{sizeof}(E)\cdot(i_0 s_0 + i_1 s_1),\qquad \operatorname{sizeof}(\texttt{f32})=4,\ \ \operatorname{sizeof}(\texttt{f8E4M3FN})=1,\ \ \operatorname{sizeof}(\texttt{f4E2M1FN})=\tfrac12</div>
+  <p>最后一项会出问题：一半元素的偏移落在字节中间，任何字节地址都指不到它们。Tile IR 规范 Type System 一章的 6.2 节是这样解决的：相邻两个元素打包进同一个字节；凡是可能把一对拆开的访问，都加上约束。</p>
+  <p>能做指针所指类型或视图元素类型的亚字节类型，目前只有 <code>f4E2M1FN</code> 一个。<code>i4</code> 也是 4 位，但只能做 tile 的元素类型，与字节 tile 之间用 <code>pack</code> / <code>unpack</code> 转换。</p>
+  <details class="more"><summary>E2M1 从哪来，哪些 GPU 支持</summary><div class="body">
+    <p>E2M1 是 OCP Microscaling（MX）规范 v1.0（2023 年 9 月）定义的 FP4 元素格式。在 MXFP4 格式里，每 32 个 E2M1 元素共享一个 8 位的 E8M0 缩放因子。Tile IR 的元素类型里也有一个 <code>f8E8M0FNU</code>。</p>
+    <p>Tile IR 的 Stability 一章（11.6 节）有一张硬件支持表：<code>f4E2M1FN</code> 在 Ampere、Ada、Hopper 上标为 Not Supported，在 Blackwell、Rubin 上标为 Supported。<code>f8E8M0FNU</code> 的情况相同。<code>f8E4M3FN</code> 和 <code>f8E5M2</code> 从 Ada 起支持，Ampere 上不支持。程序用了目标硬件不支持的特性时，编译器要么报告不兼容，要么用保持规范语义的方式模拟。</p>
+  </div></details>
+  <details class="more"><summary>i4 为什么只能做 tile 元素</summary><div class="body">
+    <p>tile 是寄存器里的值，它的布局对程序不可见，4 位元素在寄存器里怎么放由编译器决定。指针和视图描述的则是全局内存里的布局，这时打包方式必须写进规范。规范只为 <code>f4E2M1FN</code> 写了指针和视图的规则，所以 <code>i4</code> 不能做 <code>ptr</code> 或 <code>tensor_view</code> 的元素类型。要把 <code>i4</code> 写进内存，只能先 <code>pack</code> 成 <code>tile&lt;Nxi8&gt;</code>，再按字节存。（这是本课的解读，规范只陈述了限制本身。）</p>
+  </div></details>
+
+  <h2>E2M1：四位里装了什么</h2>
+  <p>4 位依次是 1 位符号 S、2 位指数 E、1 位尾数 M。指数偏置是 1，E = 0 时是次正规数（OCP MX 规范 5.3 节）：</p>
+  <div class="tex display">v = (-1)^{S}\times\begin{cases} 2^{E-1}\,(1+\tfrac{M}{2}) &amp; E&gt;0\\[2pt] \tfrac{M}{2} &amp; E=0\end{cases}</div>
+  <p>例如 <code>0101</code>：S = 0，E = 2，M = 1，值是 <span class="tex">2^{1}\cdot 1.5 = 3</span>；<code>1110</code>：S = 1，E = 3，M = 0，值是 <span class="tex">-2^{2} = -4</span>。16 个位模式全部是有限数，没有 Inf，也没有 NaN。</p>
+  <details class="more"><summary>8 个非负值与编码</summary><div class="body">
+    <div class="tbl"><table>
+      <thead><tr><th>位模式 S E M</th><th>E</th><th>M</th><th>值</th><th>类别</th></tr></thead>
+      <tbody>
+        <tr><td class="mono">0 00 0</td><td>0</td><td>0</td><td>0</td><td>零</td></tr>
+        <tr><td class="mono">0 00 1</td><td>0</td><td>1</td><td>0.5</td><td>次正规（唯一的一个）</td></tr>
+        <tr><td class="mono">0 01 0</td><td>1</td><td>0</td><td>1</td><td>最小正规数</td></tr>
+        <tr><td class="mono">0 01 1</td><td>1</td><td>1</td><td>1.5</td><td>正规</td></tr>
+        <tr><td class="mono">0 10 0</td><td>2</td><td>0</td><td>2</td><td>正规</td></tr>
+        <tr><td class="mono">0 10 1</td><td>2</td><td>1</td><td>3</td><td>正规</td></tr>
+        <tr><td class="mono">0 11 0</td><td>3</td><td>0</td><td>4</td><td>正规</td></tr>
+        <tr><td class="mono">0 11 1</td><td>3</td><td>1</td><td>6</td><td>最大正规数 MAX_NORM</td></tr>
+      </tbody>
+    </table></div>
+    <p>把 S 置 1 得到对应的负值。<code>1000</code> 是 −0。端点与 OCP MX 规范的 Table 5 一致：偏置 1，最大正规数 ±6.0，最小正规数 ±1.0，次正规数 ±0.5。相邻值的间隔随指数翻倍：[1, 2) 里间隔 0.5，[2, 4) 里 1，[4, 6] 里 2。</p>
+  </div></details>
+  <details class="more"><summary>转换成 f4E2M1FN 时的饱和规则</summary><div class="body">
+    <p>Tile IR 的 6.1.3 节规定：用 <code>ftof</code> 或 <code>itof</code> 转换到 <code>f4E2M1FN</code> 时采用 satfinite 语义，结果总是有限数。</p>
+    <ul class="plain">
+      <li>超出范围的有限值得到 ±MAX_NORM，也就是 ±6；</li>
+      <li>±Inf 得到 ±MAX_NORM；</li>
+      <li>NaN 得到 <b>+</b>MAX_NORM，因为这个类型没有 NaN。</li>
+    </ul>
+    <p>NaN 的这条规定是 Tile IR 自己的。OCP MX 规范把“从 NaN 转换”留给实现定义，只要求溢出时至少支持饱和到最大幅值。</p>
+  </div></details>
+
+  <h2>打包顺序：下标小的放在低位</h2>
+  <p>规范 6.2.2 节：<span class="tex">i</span> 为偶数时，元素 <span class="tex">i</span> 和 <span class="tex">i+1</span> 打包进同一个字节，元素 <span class="tex">i</span> 占 bits 3…0，元素 <span class="tex">i+1</span> 占 bits 7…4。这叫 little-endian nibble order（nibble 指半个字节）。把它和以元素计的线性偏移 <span class="tex">e</span> 合起来，就能确定每个元素放在哪里：</p>
+  <div class="tex display">\color{#000002}{e} = \sum_m i_m s_m,\qquad \color{#000001}{\text{byte}}(\color{#000002}{e}) = \text{base} + \left\lfloor \tfrac{\color{#000002}{e}}{2} \right\rfloor,\qquad \text{nibble}(\color{#000002}{e}) = \begin{cases} \text{bits } 3..0 &amp; \color{#000002}{e}\ \text{偶}\\ \text{bits } 7..4 &amp; \color{#000002}{e}\ \text{奇}\end{cases}</div>
+  <p>写一个字节时，习惯把 bit 7 写在最左边。于是偶数号元素出现在字节的<b>右</b>半边，和书写顺序相反。<code>pack</code> / <code>unpack</code> 用的也是这个顺序：下标较小的元素占对应字节的低位。这两个操作只接受 rank-1 的 tile，下面两行取自规范 Operations 一章的例子：</p>
+<pre class="code">%0 = pack %arg0 : tile&lt;64xf4E2M1FN&gt; -&gt; tile&lt;32xi8&gt;
+%0 = unpack %arg0 : tile&lt;64xi8&gt; -&gt; tile&lt;128xf4E2M1FN&gt;</pre>
+  <details class="more"><summary>为什么叫 little-endian</summary><div class="body">
+    <p>多字节整数的 little-endian 是指低位部分放在低地址。把一段打包好的字节按 little-endian 读成一个大整数 X，第 i 个元素的 4 位编码 <span class="tex">c_i</span> 恰好位于 X 的第 4i 到 4i+3 位：</p>
+    <div class="tex display">X = \sum_j \text{byte}_j\, 256^{j} = \sum_j \big(c_{2j} + 16\,c_{2j+1}\big)\,16^{2j} = \sum_i c_i\, 16^{i}</div>
+    <p>所以“下标越小越靠低位”这条规则，在 nibble 和字节两个层次上都成立。（这是本课的推导。）</p>
+  </div></details>
+
+  <h2>指针：存的是字节地址，offset 必须是偶数</h2>
+  <p>6.2.1 节规定：<code>f4E2M1FN</code> 指针存的是一个整字节地址，这个字节里放着两个相邻的 f4。由此得出两点。第一，<code>tile&lt;ptr&lt;f4E2M1FN&gt;&gt;</code> 只能是 rank 0：一个 tile 若有很多指针、每个指向一个元素，奇数号元素就没有地址可指。这个标量指针用作 f4 tensor view 的 base。第二，<code>offset</code> 仍以元素计数，但只有偶数才有定义：</p>
+  <div class="tex display">\texttt{offset}(p,\ n) = p + \tfrac{n}{2}\ \text{字节}\quad(n\ \text{偶}),\qquad n\ \text{奇} \Rightarrow \color{#000004}{\text{执行这条 offset 时 UB}}</div>
+  <p>UB 即未定义行为：一旦发生，规范对整个程序的结果不作任何保证。</p>
+  <p>直接的 <code>load_ptr_tko</code> / <code>store_ptr_tko</code> 不支持 f4，原因同样是指针无法分别指向相邻的两个 f4。要通过指针访问，就把这段内存当作 <code>i8</code>：用 <code>load_ptr_tko</code> 读出 <code>tile&lt;Nxi8&gt;</code>，再 <code>unpack</code> 成 2N 个 f4；写回之前先 <code>pack</code>。</p>
+  <details class="more"><summary>同样是“错”，后果分三种</summary><div class="body">
+    <p>6.2.1 节末尾的总结表把 f4 的各种违规分成三类，本课的实验台也按这三类给出判定：</p>
+    <div class="tbl"><table>
+      <thead><tr><th>形式</th><th>要求</th><th>后果</th></tr></thead>
+      <tbody>
+        <tr><td><code>tile&lt;ptr&lt;f4E2M1FN&gt;&gt;</code></td><td>rank 必须是 0</td><td>rank 非零的类型非法</td></tr>
+        <tr><td>直接的指针 load/store</td><td>不支持，改走 i8 + pack/unpack</td><td>非法</td></tr>
+        <tr><td>f4 指针上的 <code>offset</code></td><td>元素偏移是偶数</td><td>奇数时，执行到这条 offset 才 UB</td></tr>
+        <tr><td>构造 tensor view 或 tile view</td><td>只要求普通的良构性</td><td>允许，构造本身不会 UB</td></tr>
+        <tr><td>f4 view load/store</td><td>恰有一个静态单位 stride；gather/scatter 的稀疏维不能是打包维</td><td>结构性非法，编译器必须拒绝，不论它会不会执行</td></tr>
+        <tr><td>f4 view load/store 的执行</td><td>满足成对与偶数前提</td><td>执行时违反才 UB，不需要静态证明</td></tr>
+      </tbody>
+    </table></div>
+  </div></details>
+
+  <h2>视图：打包维，以及两类检查</h2>
+  <p>通过视图访问 f4 时，编译器要知道哪一维的相邻元素成对放在一个字节里。规定是：底层 <code>tensor_view</code> 恰好有一个<b>静态写出</b>的 stride 等于 1，这一维叫<b class="k-teal">打包维</b>（packing dimension），下文记作 <span class="tex">\color{#000003}{d}</span>。写成 <code>?</code> 的动态 stride 即使运行时等于 1 也不算；有两个静态的 1，则无法确定是哪一维。检查分两类。</p>
+  <p>除了 partition view，规范还有两种 tile 视图。strided view 的第 j 个 tile 从 <span class="tex">j\cdot\tau</span> 开始，<span class="tex">\tau</span> 叫 traversal stride，可以不等于 tile 宽度。gather/scatter view 在一个“稀疏维”上用一个下标 tile 逐个挑选位置，其余维各由一个标量下标给出在张量里的起始位置（原点），从那里取连续的一段（6.7.2 节）。</p>
+  <p><b class="k-red">结构性检查</b>：找不到唯一的打包维，或者 gather/scatter 视图的稀疏维恰好是打包维，那么含有这条 view load/store 的程序就是非法的，编译器必须拒绝它，不论这条访存会不会执行。仅仅构造这样的视图是允许的。</p>
+  <p><b class="k-red">执行期前提</b>：这些条件编译器直接假定成立，不要求证明，也不报错。即使违反在编译期就看得出来，也只有当 load/store 真正执行时才是未定义行为（UB）。记 tile 在打包维的宽度为 <span class="tex">t_d</span>，strided view 在打包维的 traversal stride 为 <span class="tex">\tau_d</span>，张量在打包维的宽度为 <span class="tex">n_d</span>：</p>
+  <div class="tex display">\begin{aligned}
+  &amp;\forall m\neq \color{#000003}{d}:\ s_m\ \text{偶} \qquad t_{\color{#000003}{d}}\ \text{偶}\qquad \tau_{\color{#000003}{d}}\ \text{偶（strided view）}\qquad \text{原点下标偶（gather/scatter）}\\
+  &amp;\text{tile 中没有一对 }\{2k,\,2k{+}1\}\text{ 恰好一个在界内：}\ \ \big|\{2k,2k{+}1\}\cap[0,n_{\color{#000003}{d}})\big| \neq 1
+  \end{aligned}</div>
+  <p>这张清单取自 6.2.1 节，其中没有对张量宽度 <span class="tex">n_d</span> 本身的要求；已发布的 6.7.6 节注释另外要求 <span class="tex">n_d</span> 为偶，两处互相冲突。</p>
+  <p>非打包维的 stride 为什么要是偶数？看元素 <span class="tex">(i,\ 2k)</span>，取打包维为第 1 维：<span class="tex">e = i\,s_0 + 2k</span>，所以 <span class="tex">e \equiv i\,s_0 \pmod 2</span>。每一行的偶数号元素都要落在字节低位，需要对所有 <span class="tex">i</span> 都有 <span class="tex">i\,s_0</span> 为偶，也就是 <span class="tex">s_0</span> 为偶。6.7.6 节的说法是，偶数的非打包 stride 保证沿其他维前进时，打包维原点依然对齐。</p>
+  <details class="more"><summary>partition view 的 tile 原点为什么自动对齐</summary><div class="body">
+    <p>partition view 的第 j 个 tile 从 <span class="tex">j\cdot t_d</span> 开始，因为它前进的步长就是 tile 宽度。6.7.3 节指出，<span class="tex">t_d</span> 为偶数时每个 tile 原点都落在字节边界上。strided view 的步长是独立参数，所以要多一条 <span class="tex">\tau_d</span> 为偶的规则。gather/scatter 用标量下标选原点，所以要多一条原点下标为偶的规则。</p>
+    <details class="more"><summary>tile 宽度为奇数只有一种可能</summary><div class="body">
+      <p>6.7.6 和 6.7.7 节都注明 tile 的各维只支持 2 的幂。所以打包维的 tile 宽度要么是 1，要么是偶数；“<span class="tex">t_d</span> 偶”这条实际上只排除了宽度 1。（这是本课的推断。）</p>
+    </div></details>
+  </div></details>
+
+  <h2>实验台</h2>
+  <p>默认视图就是 6.2.1 节例子里的类型 <code>tensor_view&lt;?x?xf4E2M1FN, strides=[?, 1]&gt;</code>，打包维是第 1 维。运行时的取值是本课构造的：形状 (2, 9)，strides (10, 1)，base 字节地址 0x100，元素都取 E2M1 能精确表示的值。第 1 维宽 9，是奇数。</p>
+  <p>宽 9 正好落在规范的冲突上。6.2.1 节写明 “The second tensor extent may be odd”，并拿宽 9 举例；已发布的 6.7.6 节 <code>tensor_view</code> 注释却说，f4 视图访问时 “the tensor-view extent in the packing dimension … must be even”。两处在同一版（13.5）规范里，看不出哪处更新。本课按 6.2.1 判定，凡是依赖这一选择的判定，都注明“按 6.2.1 的读法”。</p>
+  <details class="more"><summary>两处原文，以及源码仓库里的写法</summary><div class="body">
+    <p>6.2.1 节的执行期前提清单和总结表里，没有对张量宽度本身的要求；6.2.1、6.7.2、6.7.3、6.7.5 各处要求为偶的“宽度”，都是被访问 tile 的宽度。</p>
+    <p>已发布的 6.7.6 节注释要求张量在打包维的宽度和每个非打包 stride 都为偶，并特意说明这个张量宽度不同于 tile 视图类型里的 <code>tile_shape</code>。这条注释同时管 f4 访问和 f16/bf16 的 multicast 访问。</p>
+    <p>GitHub 上 NVIDIA/cuda-tile 仓库 13.5.0 发布提交里的 <code>Types.td</code> 有一段与 6.7.6 几乎逐字相同的注释（6.7.6 由它生成，这是本课的推断），写法却不同：张量宽度为偶只对 f16/bf16 multicast 访问要求；对 f4，“that extent may be odd”，tile 宽度仍须为偶。这与 6.2.1 一致，也是本课选 6.2.1 的理由之一。</p>
+  </div></details>
+  <p>每一步回答两类问题之一：某个元素在哪个字节的哪一半；某次访问是 <b>定义良好</b>、<b class="k-red">执行期 UB</b>，还是 <b class="k-red">编译期拒绝</b>。</p>
+  <p>实验台是简化模型。字节条按地址画出这段分配，base 已按字节对齐。每题只看一个 tile block 里的一次访问，不涉及 token。不属于张量的 nibble（间隙或分配之外）内容未知，画成 “?”；UB 访问的结果也一律画成 “?”。IR 清单是示意写法：操作名和类型形式取自规范，操作数做了简化。</p>
+</div>
+
+<section class="stage" id="lab" aria-label="亚字节打包实验台">
+  <div class="stage-head">
+    <div role="group" aria-label="预设" id="presets"></div>
+    <form id="custom"><input id="customInput" aria-label="自定义访问" spellcheck="false"><button class="chip" type="submit">载入</button></form>
+  </div>
+  <p class="err" id="err" hidden></p>
+  <div class="lab">
+    <div class="pane"><h3>IR（示意）· 黄底 = 本题所问的那一行</h3><div class="scroll"><div class="listing" id="listing"></div></div></div>
+    <div class="pane side" id="side"></div>
+  </div>
+  <div class="stack">
+    <div class="pane"><h3 id="gridTitle">逻辑视图 · 黄框 = 本次访问的 tile · 虚线 = 越界 · 青色括号 = 打包维里的一对</h3><div class="scroll"><div id="grid"></div></div></div>
+    <div class="pane"><h3>内存 · 每个字节左半 bits 7..4、右半 bits 3..0 · 上：位模式与值 · 下：元素 · 斜线 = 不属于张量</h3><div class="scroll"><div class="bytes" id="mem"></div></div></div>
+  </div>
+  <div class="controls">
+    <button class="btn" id="bReset" title="重置">⟲</button>
+    <button class="btn" id="bBack" title="上一步 (←)">← 上一步</button>
+    <button class="btn primary" id="bNext" title="下一步 (→)">下一步 →</button>
+    <button class="btn" id="bEnd">到结尾</button>
+    <label class="toggle"><input type="checkbox" id="predict" checked> 先预测</label>
+    <span class="status" id="status" aria-live="polite"></span>
+    <span class="score" id="score"></span>
+  </div>
+</section>
+
+<div class="col">
+  <h2>默认例子：完整的一对与半越界的一对</h2>
+  <p>两个元素的位置直接由公式算出。(0, 5) 的 <span class="tex">e = 5</span>，落在 0x102 的高半；(1, 3) 的 <span class="tex">e = 1\cdot 10 + 3 = 13</span>，落在 0x106 的高半。第 0 行之后的 <span class="tex">e = 9</span> 不属于张量，是一个间隙 nibble。</p>
+  <p>partition view 的 tile 是 2×8。下标 [0, 0] 覆盖第 0…7 列，四对都完整，按 6.2.1 的读法定义良好。下标 [0, 1] 覆盖第 8…15 列，只有第 8 列在界内，于是 [8 OOB] 这一对恰好一个元素在界内。这正是 6.2.1 节所说“从 8 开始”的访问，结果是 UB。6.7.3 节对一般视图规定，越界格在 load 时取视图的填充值，没设填充值就是未指定的值。这条规则救不了被拆开的字节：6.2.1 直接把这种访问判为 UB（规范没有讨论填充值与半越界的一对怎样相互作用，这句是本课的推断）。</p>
+  <p>strided view 的 tile 是 2×2。traversal stride 取 [2, 1] 时，下标 [0, 0] 只读第 0、1 列，碰到的字节完整无缺，却仍然是 UB：<span class="tex">\tau_d = 1</span> 为奇数，而这条前提不看这次的下标。取 [2, 2] 时，下标 [0, 3] 从第 6 列开始，读第 6、7 列，按 6.2.1 的读法定义良好。</p>
+  <p>换成已发布 6.7.6 节的读法，张量第 1 维宽 9 为奇数，这个视图上的每次访问一旦执行都是 UB：上面两个“定义良好”都变成 UB，另外两个 UB 不变。两个元素的位置与读法无关。</p>
+
+  <h2>实验一：把 [0.5, 1.5] 打包成一个字节</h2>
+  <p>这是 6.2.2 节的例子：<code>tensor_view&lt;2xf4E2M1FN, strides=[1]&gt;</code> 存着 [0.5, 1.5]。0.5 的位模式是 <code>0001</code>，1.5 是 <code>0011</code>。这个字节从 bit 7 到 bit 0 是什么？反过来，把一个给定的字节 <code>unpack</code> 成两个 f4，各是多少？</p>
+  <div class="loadrow"><button class="chip" data-load="1">在实验台载入实验一</button></div>
+  <p>答案是 <code>0011 0001</code>：1.5 占高半，0.5 占低半，和规范的位图一致。写成十六进制是 0x31，这是本课按位图换算的，规范没有写出这个数。</p>
+  <p>第二问的字节是 <code>1100 0110</code>。低半 <code>0110</code> 是元素 0：E = 3，M = 0，值 <span class="tex">2^{2} = 4</span>。高半 <code>1100</code> 是元素 1：S = 1，E = 2，值 <span class="tex">-2</span>。所以结果是 [4, −2]。按书写顺序从左往右读，会把两个元素读反。</p>
+
+  <h2>实验二：奇数 offset</h2>
+  <p>rank-0 指针 <code>%p : tile&lt;ptr&lt;f4E2M1FN&gt;&gt;</code> 指向字节 0x40，从这里起存着 8 个 f4。问题有四个：offset 6 之后的指针指向哪个元素、它在哪里；offset 5 会怎样；直接用这个指针 <code>load_ptr_tko</code> 会怎样；走 i8 路线 <code>unpack</code> 出来的 tile 里，第 5 个元素来自哪个 nibble。</p>
+  <div class="loadrow"><button class="chip" data-load="2">在实验台载入实验二</button></div>
+  <p>offset 6 前进 3 个字节，指向 0x43，它的低半就是元素 6。offset 5 要前进 2.5 个字节，没有这样的地址，执行这条 <code>offset</code> 就是 UB。直接对 f4 指针 <code>load_ptr_tko</code> 是非法程序，编译器拒绝。i8 路线读 0x40…0x43 四个字节，<code>unpack</code> 得到 8 个 f4，第 5 个在 0x42 的高半：unpack 保持内存里的顺序，元素 <span class="tex">j</span> 来自字节 <span class="tex">\lfloor j/2\rfloor</span>。清单里怎样从 f4 指针得到 i8 指针，规范没有写明，所以那一行只是示意。</p>
+
+  <h2>实验三：非打包维的 stride 取 10 和取 9</h2>
+  <p>同样是默认的视图类型，运行时把 <span class="tex">s_0</span> 从 10 改成 9。第 1 行的第一个元素放在哪里？只读第 0 行的 tile 会怎样？同一条 load 放进一个从不执行的分支里又会怎样？</p>
+  <div class="loadrow"><button class="chip" data-load="3">在实验台载入实验三</button></div>
+  <p>元素 (1, 0) 的 <span class="tex">e = 9</span>，落在 0x104 的高半，和 (0, 8) 共用一个字节。取 <span class="tex">s_0 = 10</span> 时它在 0x105 的低半，前面空出一个间隙 nibble。（<span class="tex">s_0=9</span> 时内存里的这张图是本课的推断。规范只说这时的访问是 UB，没有画布局。）</p>
+  <p>只读第 0 行、宽 8 的 tile，碰到的 4 个字节都是完整的两对，物理上没有任何一对被拆开，却仍然是 UB。原因是“非打包 stride 为偶”是这个视图上<b>每一次</b>访问的前提，与这次访问碰到哪几行无关。（按 6.2.1 的读法，奇数 stride 是唯一的原因；按已发布 6.7.6 节的读法，宽 9 也是一条原因。）把同一条 load 放进从不执行的 <code>if</code> 分支，程序就没有 UB 了：执行期前提只在访问执行时才起作用。规范的原话是：第一维 stride 取 10 满足要求，取 9 则在 f4 view load/store 执行时导致 UB。</p>
+
+  <h2>实验四：动态 stride 等于 1 也不算打包维</h2>
+  <p>把类型改成 <code>strides=[?, ?]</code>，运行时 strides 仍是 (10, 1)，内存布局和默认视图一模一样。四个问题：只构造视图会怎样？在从不执行的分支里 load 会怎样？<code>strides=[1, ?]</code> 能不能用第 0 维作打包维？<code>strides=[1, 1]</code> 呢？</p>
+  <div class="loadrow"><button class="chip" data-load="4">在实验台载入实验四</button></div>
+  <p>只构造视图是允许的。但只要程序里有一条 f4 view load，哪怕它在一个从不执行的分支里，编译器也必须拒绝。实验三里的同一位置换来的是“没有 UB”，两者的差别正是结构性检查与执行期前提的差别。编译器只看类型里静态写出的 stride，看不到运行时的 1。</p>
+  <p><code>strides=[1, ?]</code> 让第 0 维成为打包维，打包维不必是最后一维。运行时取形状 (8, 2)、strides (1, 10)，tile 8×2：打包维宽 8 为偶，非打包 stride 10 为偶，所以定义良好。字节条里，每个字节装的是同一列上下相邻的两个元素。<code>strides=[1, 1]</code> 有两个静态的 1，打包维有歧义，同样被拒绝。6.7.6 节把这种 stride 列为“同一个内存位置被枚举多次”的例子。</p>
+
+  <h2>小结</h2>
+  <p class="takeaway">f4 两个一字节，下标小的在低 4 位。打包维必须由唯一的静态单位 stride 指定，否则编译期拒绝。其余的偶数与成对条件是执行期前提，违反了只在访问执行时才是 UB。</p>
+  <div class="tex display">\text{判定}(\text{访问}) = \begin{cases}
+  \color{#000004}{\text{编译期拒绝}} &amp; \text{无唯一静态 } s_d{=}1 \ \lor\ \text{稀疏维}=d \ \lor\ \text{直接 f4 指针访存} \ \lor\ \text{rank}&gt;0\ \text{的 f4 指针 tile}\\
+  \color{#000004}{\text{UB}} &amp; \text{执行了}\ \land\ \neg(\text{非打包 stride 偶} \land t_d\ \text{偶} \land \tau_d\ \text{偶} \land \text{无半越界的对})\\
+  \text{定义良好} &amp; \text{其余情形}
+  \end{cases}</div>
+  <p>这条判定式按 6.2.1 的读法写出。按已发布 6.7.6 节的读法，UB 一行括号里的条件还要加上 <span class="tex">n_d</span> 偶。</p>
+  <p>四个实验各对应一点：nibble 的顺序（实验一），指针的半字节换算（实验二），执行期前提只在执行时生效（实验三），结构性检查与是否执行无关（实验四）。</p>
+
+  <h2>接下来</h2>
+  <p>本课只讲 f4 怎样存放和访问。f4 tile 上能做哪些计算，规范说“受到限制”，具体要逐条查 Operations 一章。另外，以 multicast 方式（base 指针带 multicast 属性的视图，6.7.6 节）访问 <code>f16</code> / <code>bf16</code> 视图时，也要有唯一的静态单位 stride 作打包维，非打包 stride 也须为偶；与本课对 f4 的读法不同，这时张量在打包维的宽度必须为偶（6.7.6 节），本课没有展开。gather/scatter 视图的两条规则（稀疏维不能是打包维，原点下标为偶）只出现在判定规则里，没有进实验台。这些 load/store 都是 token 序的访存，它们彼此之间的先后见 Tile IR 抽象机；跨块的可见性见 Happens-Before 与跨块同步。</p>
+
+  <!-- generated by courses/build_nav.py from the course manifest; do not hand-edit -->
+  <nav class="dag" aria-label="课程图"><!--DAGNAV--><div class="row"><span class="lbl">前置</span><a href="https://claude.ai/artifact/7ZCp6ktCCd11G48Z9WtEaG">Tensor View 与 Partition View</a></div><div class="row"><span class="lbl">后续</span><span class="none">暂无</span></div><div class="row"><span class="lbl">课程图</span><a href="https://claude.ai/artifact/P6bRuZv252BbRi3M7QFpPj">Tile IR 课程</a></div><!--/DAGNAV--></nav>
+</div>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
+<script id="logic">
+// ---- pure logic: no DOM. f4E2M1FN packing, view/pointer rules, and the precomputed question traces. ----
+
+// E2M1: 1 sign, 2 exponent (bias 1), 1 mantissa; E = 0 is subnormal (OCP MX v1.0, 5.3.3)
+function e2m1(code){ const S=(code>>3)&1, E=(code>>1)&3, M=code&1; const v=E>0?Math.pow(2,E-1)*(1+M/2):M/2; return S?-v:v; }
+function enc(v){ for(let c=0;c<16;c++) if(e2m1(c)===v&&!(Object.is(v,0)&&c===8)) return c; throw new Error('E2M1 表示不了 '+v+'；可选 0, ±0.5, ±1, ±1.5, ±2, ±3, ±4, ±6'); }
+const bits4=c=>c.toString(2).padStart(4,'0');
+const fmt=v=>Object.is(v,-0)?'−0':(v<0?'−'+(-v):String(v));
+// packing: slot e lives in byte floor(e/2); even e -> bits 3..0, odd e -> bits 7..4
+function locate(e){ return {byte:Math.floor(e/2), hi:e%2===1}; }
+function packCodes(codes){ const out=[]; for(let i=0;i<codes.length;i+=2) out.push((codes[i]&15)|(((codes[i+1]??0)&15)<<4)); return out; }
+function unpackByte(b){ return [b&15, (b>>4)&15]; }
+const hex=(n,w=2)=>'0x'+n.toString(16).toUpperCase().padStart(w,'0');
+
+// ---- views: {rank, shape, sStat (null = '?'), sRun, base, vals (flat by logical index)} ----
+function packingDim(view){ const u=[]; view.sStat.forEach((s,d)=>{ if(s===1) u.push(d); }); return u.length===1?{d:u[0]}:{d:null, why:u.length?'ambiguous':'none'}; }
+function linIndex(view,c){ return c.reduce((a,x,m)=>a+x*view.sRun[m],0); }
+function inBounds(view,c){ return c.every((x,m)=>x>=0&&x<view.shape[m]); }
+function allCoords(shape){ let out=[[]]; for(const n of shape){ const nx=[]; for(const p of out) for(let i=0;i<n;i++) nx.push([...p,i]); out=nx; } return out; }
+function tileOrigin(acc){ if(acc.kind==='strided') return acc.idx.map((j,m)=>j*acc.trav[m]); if(acc.kind==='partition') return acc.idx.map((j,m)=>j*acc.tile[m]); return acc.origin; }
+function tileCoords(acc){ const o=tileOrigin(acc); return allCoords(acc.tile).map(t=>t.map((x,m)=>x+o[m])); }
+
+// verdict: 'ok' | 'ub' | 'reject', with reason codes
+function classify(view, acc){
+  if(acc.kind==='ptrload') return {v:'reject', why:['direct']};
+  if(acc.kind==='ptrtile') return acc.rank>0?{v:'reject',why:['rank']}:{v:'ok',why:['rank0']};
+  if(acc.kind==='offset'){ if(!acc.exec) return {v:'ok',why:['notexec']}; return acc.n%2?{v:'ub',why:['oddoffset']}:{v:'ok',why:['evenoffset']}; }
+  if(acc.kind==='construct') return {v:'ok', why:['construct']};
+  const pd=packingDim(view);
+  if(pd.d===null) return {v:'reject', why:[pd.why]};
+  if(acc.kind==='gather'&&acc.sparse===pd.d) return {v:'reject', why:['sparse']};
+  if(!acc.exec) return {v:'ok', why:['notexec']};
+  const d=pd.d, why=[];
+  view.sRun.forEach((s,m)=>{ if(m!==d&&s%2) why.push('nonpack'); });
+  if(acc.tile[d]%2) why.push('tileext');
+  if(acc.kind==='strided'&&acc.trav[d]%2) why.push('trav');
+  if(acc.kind==='gather'&&acc.origin[d]%2) why.push('gorigin');
+  const o=tileOrigin(acc)[d], t=acc.tile[d], n=view.shape[d];
+  for(let k=Math.ceil(o/2); 2*k+1<o+t; k++){ const inb=(2*k<n?1:0)+(2*k+1<n?1:0); if(inb===1){ why.push('split'); break; } }
+  if(why.length) return {v:'ub',why:[...new Set(why)]};
+  // contested: 6.2.1 allows an odd tensor extent in the packing dim; the published 6.7.6 note requires it even
+  return {v:'ok', why:n%2?['allgood','oddext']:['allgood']};
+}
+const WHY={
+  direct:'f4 指针不能直接 load_ptr_tko / store_ptr_tko：指针分不开同一字节里的两个元素。程序非法。',
+  rank:'tile<ptr<f4E2M1FN>> 只能是 rank 0。rank 非零的类型非法。',
+  rank0:'rank 0 的 f4 指针合法，用作 tensor view 的 base。',
+  oddoffset:'f4 offset 为奇数：要前进半个字节，执行这条 offset 即 UB。',
+  evenoffset:'f4 offset 为偶数：字节地址前进 n/2。',
+  construct:'只构造视图不访问：允许，构造本身不会 UB。',
+  none:'没有静态写出的单位 stride：找不到打包维。只要程序里有这条 f4 view 访问，不论是否执行，编译器都必须拒绝。',
+  ambiguous:'有多个静态的单位 stride：打包维有歧义。只要程序里有这条 f4 view 访问，编译器都必须拒绝。',
+  sparse:'gather/scatter 的稀疏维就是打包维：结构性非法。',
+  notexec:'结构合法，而且这次访问不会执行：执行期前提不起作用，没有 UB。',
+  nonpack:'非打包维的 stride 是奇数：这个视图上的任何 f4 访问一旦执行就是 UB。',
+  tileext:'tile 在打包维的宽度是奇数：执行即 UB。',
+  trav:'strided view 在打包维的 traversal stride 是奇数：执行即 UB，与这次的下标无关。',
+  gorigin:'gather/scatter 在打包维的原点下标是奇数：执行即 UB。',
+  split:'tile 含有半越界的一对（恰好一个元素在界内）：执行即 UB。',
+  allgood:'结构合法，执行期前提全部满足：定义良好。',
+  oddext:'这是按 6.2.1 的读法：它允许张量在打包维的宽度为奇数。已发布的 6.7.6 节注释要求这个宽度为偶，按那种读法这次访问是 UB。'
+};
+
+// ---- independent oracle pieces ----
+// (1) packing by bit strings, following the 6.2.2 picture (bit 7 written first)
+function packByStrings(vals){ const out=[]; for(let i=0;i<vals.length;i+=2){ const lo=bits4(enc(vals[i])), hi=i+1<vals.length?bits4(enc(vals[i+1])):'0000'; out.push(parseInt(hi+lo,2)); } return out; }
+// (2) physical check: every byte a view access touches holds two in-bounds tensor elements that are both accessed
+function physicallyClean(view, acc){
+  const acc_e=new Set(), all=new Set();
+  allCoords(view.shape).forEach(c=>all.add(linIndex(view,c)));
+  tileCoords(acc).filter(c=>inBounds(view,c)).forEach(c=>acc_e.add(linIndex(view,c)));
+  for(const e of acc_e){ const b=Math.floor(e/2); for(const s of [2*b,2*b+1]) if(!all.has(s)||!acc_e.has(s)) return false; }
+  return true;
+}
+// (3) E2M1 from the OCP Table 5 endpoints
+const E2M1_POS=[0,0.5,1,1.5,2,3,4,6];
+
+// ---- scenes and questions ----
+function mkView(o){ const v={rank:o.shape.length, ...o}; if(!v.vals){ v.vals=[]; } return v; }
+function valAt(view,c){ const i=c.length===1?c[0]:c[0]*view.shape[1]+c[1]; return view.vals[i]; }
+function label(view,c){ return view.rank===1?(view.lab||'')+c[0]:'('+c.join(',')+')'; }
+// memory slots: slot e -> list of logical coords stored there
+function memory(view, minBytes=0){
+  const coords=allCoords(view.shape), maxE=Math.max(...coords.map(c=>linIndex(view,c)));
+  const nb=Math.max(minBytes, Math.floor(maxE/2)+1), slots=Array.from({length:2*nb},()=>[]);
+  coords.forEach(c=>slots[linIndex(view,c)].push(c));
+  return {nb, slots};
+}
+const DEF_VALS=[0.5,1.5,-1,3,6,0,2,-4,1, 4,-0.5,1,-2,0.5,3,-6,1.5,2];
+const TV_DYN1='tensor_view<?x?xf4E2M1FN, strides=[?,1]>';
+function tvLine(view,ty){ return `%tv = make_tensor_view %base, shape = [%m, %n], strides = [${view.sStat.map((s,m)=>s===null?'%s'+m:s).join(', ')}] : ${ty}`; }
+
+function presetQuestions(id){
+  const Q=[];
+  if(id===0||id===3){
+    const s0=id===0?10:9;
+    const V=mkView({shape:[2,9], sStat:[null,1], sRun:[s0,1], base:0x100, vals:DEF_VALS, ty:TV_DYN1});
+    const head=['// 运行时 %m = 2, %n = 9, %s0 = '+s0+'，%base 指向字节 0x100', tvLine(V,TV_DYN1)];
+    const where=(c)=>Q.push({view:V, code:head, hl:1, q:'where', target:c, text:`元素 ${label(V,c)} 放在哪个字节的哪一半？`});
+    const part=(tile,idx,extra={})=>{ const acc={kind:'partition',tile,idx,exec:extra.exec!==false};
+      const ty=`partition_view<tile=(${tile.join('x')}), ${TV_DYN1}>`;
+      const ld=`%t, %tok1 = load_view_tko weak %pv[%c${idx[0]}, %c${idx[1]}] : partition_view<…>, tile<i32> -> tile<${tile.join('x')}xf4E2M1FN>, token`;
+      const code=[...head, `%pv = make_partition_view %tv : ${ty}`];
+      if(extra.exec===false) code.push('if %never {   // 运行时 %never 恒为 false', '  '+ld, '}'); else code.push(ld);
+      Q.push({view:V, code, hl:extra.exec===false?code.length-2:code.length-1, q:'verdict', acc, text:extra.text||`这次 load 读 tile 下标 [${idx.join(', ')}]，判定是？`}); };
+    const strided=(tile,trav,idx)=>{ const acc={kind:'strided',tile,trav,idx,exec:true};
+      const code=[...head, `%sv = … : strided_view<tile=(${tile.join('x')}), traversal_strides=[${trav.join(', ')}], ${TV_DYN1}>`,
+        `%t, %tok1 = load_view_tko weak %sv[%c${idx[0]}, %c${idx[1]}] : strided_view<…>, tile<i32> -> tile<${tile.join('x')}xf4E2M1FN>, token`];
+      Q.push({view:V, code, hl:code.length-1, q:'verdict', acc, text:`strided view，traversal_strides = [${trav.join(', ')}]，读下标 [${idx.join(', ')}]，判定是？`}); };
+    if(id===0){
+      where([0,5]); where([1,3]);
+      part([2,8],[0,0]); part([2,8],[0,1]);
+      strided([2,2],[2,1],[0,0]); strided([2,2],[2,2],[0,3]);
+    } else {
+      where([1,0]);
+      part([1,8],[0,0],{text:'tile 1×8 只读第 0 行的 8 个元素，判定是？'});
+      part([1,8],[0,0],{exec:false,text:'同一条 load 放进一个从不执行的分支，判定是？'});
+    }
+  }
+  if(id===1){
+    const V=mkView({shape:[2], sStat:[1], sRun:[1], base:0x00, vals:[0.5,1.5], lab:'#', ty:'tensor_view<2xf4E2M1FN, strides=[1]>'});
+    Q.push({view:V, code:['// 规范 6.2.2 的例子', '%tv : tensor_view<2xf4E2M1FN, strides=[1]>   // 值 [0.5, 1.5]'], hl:1, q:'choice', hideMem:true, bitsHeader:true,
+      text:'这个字节从 bit 7 到 bit 0 是：', opts:['0011 0001','0001 0011','1000 1100','0011 1000'], ans:'0011 0001'});
+    const B=0b11000110, [lo,hi]=unpackByte(B);
+    const V2=mkView({shape:[2], sStat:[1], sRun:[1], base:0x00, vals:[e2m1(lo),e2m1(hi)], lab:'%t#', ty:'tile<2xf4E2M1FN>'});
+    Q.push({view:V2, code:['%b : tile<1xi8>   // 字节 1100 0110', '%t = unpack %b : tile<1xi8> -> tile<2xf4E2M1FN>'], hl:1, q:'choice', hideLabels:true,
+      text:'unpack 之后 %t 是：', opts:['[4, −2]','[−2, 4]','[6, −2]','[4, 2]'], ans:`[${fmt(e2m1(lo))}, ${fmt(e2m1(hi))}]`});
+  }
+  if(id===2){
+    const vals=[1,-2,0.5,3,-1,6,1.5,-4];
+    const V=mkView({shape:[8], sStat:[1], sRun:[1], base:0x40, vals, lab:'元素 ', ty:'f4 × 8'});
+    const head=['// %p 指向字节 0x40，从这里起存着 8 个 f4', '%p : tile<ptr<f4E2M1FN>>'];
+    Q.push({view:V, code:[...head,'%q = offset %p, %c6 : tile<ptr<f4E2M1FN>>, tile<i32> -> tile<ptr<f4E2M1FN>>'], hl:2, q:'where', target:[6], text:'%q 指向的元素在哪个字节的哪一半？'});
+    Q.push({view:V, code:[...head,'%r = offset %p, %c5 : tile<ptr<f4E2M1FN>>, tile<i32> -> tile<ptr<f4E2M1FN>>'], hl:2, q:'verdict', acc:{kind:'offset',n:5,exec:true}, text:'执行 offset 5，判定是？'});
+    Q.push({view:V, code:[...head,'%v, %tok = load_ptr_tko weak %p … : tile<ptr<f4E2M1FN>> -> tile<f4E2M1FN>, token'], hl:2, q:'verdict', acc:{kind:'ptrload'}, text:'直接 load_ptr_tko 一个 f4，判定是？'});
+    const V3=mkView({shape:[8], sStat:[1], sRun:[1], base:0x40, vals, lab:'%f', ty:'tile<8xf4E2M1FN>'});
+    Q.push({view:V3, code:[...head,'%pb : tile<4xptr<i8>>   // 同一段内存当作 i8，地址 0x40…0x43（示意）','%b, %tok = load_ptr_tko weak %pb … : tile<4xptr<i8>> -> tile<4xi8>, token','%f = unpack %b : tile<4xi8> -> tile<8xf4E2M1FN>'], hl:4, q:'where', target:[5], hideLabels:true, text:'%f 的第 5 个元素（从 0 数）来自哪个字节的哪一半？'});
+  }
+  if(id===4){
+    const TQ='tensor_view<?x?xf4E2M1FN, strides=[?,?]>';
+    const V=mkView({shape:[2,9], sStat:[null,null], sRun:[10,1], base:0x100, vals:DEF_VALS, ty:TQ});
+    const head=['// 运行时 %m = 2, %n = 9, %s0 = 10, %s1 = 1', tvLine(V,TQ), `%pv = make_partition_view %tv : partition_view<tile=(2x8), ${TQ}>`];
+    Q.push({view:V, code:[...head,'// 之后没有任何访问 %pv 的操作'], hl:2, q:'verdict', acc:{kind:'construct'}, text:'只构造 %tv 和 %pv，判定是？'});
+    Q.push({view:V, code:[...head,'if %never {   // 运行时 %never 恒为 false','  %t, %tok1 = load_view_tko weak %pv[%c0, %c0] : partition_view<…>, tile<i32> -> tile<2x8xf4E2M1FN>, token','}'], hl:4, q:'verdict', acc:{kind:'partition',tile:[2,8],idx:[0,0],exec:false}, text:'load 在一个从不执行的分支里，判定是？'});
+    const T1='tensor_view<?x?xf4E2M1FN, strides=[1,?]>';
+    const vals2=[]; for(let r=0;r<8;r++) for(let c=0;c<2;c++) vals2.push(E2M1_POS[(r+3*c)%8]*((r+c)%3===2?-1:1));
+    const W=mkView({shape:[8,2], sStat:[1,null], sRun:[1,10], base:0x100, vals:vals2, ty:T1});
+    Q.push({view:W, code:['// 运行时 %m = 8, %n = 2, %s1 = 10', tvLine(W,T1), `%pv = make_partition_view %tv : partition_view<tile=(8x2), ${T1}>`, '%t, %tok1 = load_view_tko weak %pv[%c0, %c0] : partition_view<…>, tile<i32> -> tile<8x2xf4E2M1FN>, token'], hl:3, q:'verdict', acc:{kind:'partition',tile:[8,2],idx:[0,0],exec:true}, text:'打包维换成第 0 维，读 8×2 的 tile，判定是？'});
+    const T2='tensor_view<2x9xf4E2M1FN, strides=[1,1]>';
+    // strides [1,1]: (r,c) and (r',c') with r+c = r'+c' share one nibble, so they must show the same value
+    const A=mkView({shape:[2,9], sStat:[1,1], sRun:[1,1], base:0x100, vals:allCoords([2,9]).map(([r,c])=>DEF_VALS[r+c]), ty:T2});
+    Q.push({view:A, code:['%tv = make_tensor_view %base, shape = [2, 9], strides = [1, 1] : '+T2, `%pv = make_partition_view %tv : partition_view<tile=(2x8), ${T2}>`, '%t, %tok1 = load_view_tko weak %pv[%c0, %c0] : partition_view<…>, tile<i32> -> tile<2x8xf4E2M1FN>, token'], hl:2, q:'verdict', acc:{kind:'partition',tile:[2,8],idx:[0,0],exec:true}, text:'两个静态的单位 stride，判定是？'});
+  }
+  return Q;
+}
+
+// custom: "[?,1]=[10,1] 2x9 / partition 2x8 @0,1"  or  "... / strided 2x2 步 2,1 @0,0 不执行"
+function parseInput(src){
+  const m=/^\s*\[\s*([^\]]*)\]\s*=\s*\[\s*([^\]]*)\]\s+(\d+)\s*[x×]\s*(\d+)\s*\/\s*(partition|strided)\s+(\d+)\s*[x×]\s*(\d+)\s*(?:步\s*(\d+)\s*,\s*(\d+)\s*)?@\s*(\d+)\s*,\s*(\d+)\s*(不执行)?\s*$/i.exec(src);
+  if(!m) throw new Error('格式：[静态 strides]=[运行时 strides] 形状 / partition tile @下标，例如 [?,1]=[10,1] 2x9 / partition 2x8 @0,1；strided 要写步长：/ strided 2x2 步 2,1 @0,3；末尾可加“不执行”');
+  const st=m[1].split(',').map(s=>s.trim()), rt=m[2].split(',').map(s=>s.trim());
+  if(st.length!==2||rt.length!==2) throw new Error('实验台只画 rank 2：两组 strides 都要恰好两项');
+  const sStat=st.map(s=>{ if(s==='?') return null; if(!/^\d+$/.test(s)||+s<1) throw new Error(`静态 stride “${s}” 要么写 ?，要么是正整数`); return +s; });
+  const sRun=rt.map(s=>{ if(!/^\d+$/.test(s)||+s<1) throw new Error(`运行时 stride “${s}” 必须是正整数（规范要求 stride 严格为正）`); return +s; });
+  sStat.forEach((s,i)=>{ if(s!==null&&s!==sRun[i]) throw new Error(`第 ${i} 维静态 stride 写的是 ${s}，运行时值却是 ${sRun[i]}；两者必须相同`); });
+  const shape=[+m[3],+m[4]];
+  if(shape.some(n=>n<1)) throw new Error('形状每一维至少为 1');
+  if(shape[0]>8||shape[1]>12) throw new Error('实验台最多画 8×12 的张量');
+  const tile=[+m[6],+m[7]];
+  if(tile.some(t=>t<1||(t&(t-1))!==0||t>8)) throw new Error('tile 每一维必须是 2 的幂（规范只支持 2 的幂），实验台最多到 8');
+  const kind=m[5].toLowerCase();
+  if(kind==='strided'&&m[8]===undefined) throw new Error('strided 需要写 traversal stride，例如 步 2,2');
+  const trav=kind==='strided'?[+m[8],+m[9]]:null;
+  if(trav&&trav.some(t=>t<1)) throw new Error('traversal stride 必须是正整数');
+  const idx=[+m[10],+m[11]], acc={kind,tile,idx,exec:!m[12]}; if(trav) acc.trav=trav;
+  const o=tileOrigin(acc); if(o.some((x,i)=>x>=shape[i])) throw new Error(`tile 原点 (${o.join(', ')}) 已在张量之外；下标超出下标空间本身就是 UB，这里不演示`);
+  const view=mkView({shape, sStat, sRun, base:0x100, vals:Array.from({length:shape[0]*shape[1]},(_,i)=>DEF_VALS[i%DEF_VALS.length])});
+  const maxE=linIndex(view,[shape[0]-1,shape[1]-1]); if(maxE>63) throw new Error(`这段分配有 ${Math.floor(maxE/2)+1} 个字节，实验台最多画 32 个`);
+  const ty=`tensor_view<?x?xf4E2M1FN, strides=[${sStat.map(s=>s===null?'?':s).join(',')}]>`; view.ty=ty;
+  return {view, acc, src:src.trim()};
+}
+function customQuestions(c){
+  const {view,acc}=c, ty=view.ty;
+  const vty=acc.kind==='strided'?`strided_view<tile=(${acc.tile.join('x')}), traversal_strides=[${acc.trav.join(', ')}], ${ty}>`:`partition_view<tile=(${acc.tile.join('x')}), ${ty}>`;
+  const ld=`%t, %tok1 = load_view_tko weak %v[%c${acc.idx[0]}, %c${acc.idx[1]}] : ${acc.kind}_view<…>, tile<i32> -> tile<${acc.tile.join('x')}xf4E2M1FN>, token`;
+  const code=[`// 运行时形状 (${view.shape.join(', ')})，strides (${view.sRun.join(', ')})`, tvLine(view,ty), `%v = … : ${vty}`];
+  if(!acc.exec) code.push('if %never {', '  '+ld, '}'); else code.push(ld);
+  return [{view, code, hl:acc.exec?code.length-1:code.length-2, q:'verdict', acc, text:'这次访问的判定是？'}];
+}
+// answer of a question
+function answerOf(q){
+  if(q.q==='where'){ const e=linIndex(q.view,q.target); const L=locate(e); return {byte:q.view.base+L.byte, hi:L.hi, e}; }
+  if(q.q==='verdict') return classify(q.view,q.acc);
+  return {opt:q.ans};
+}
+// trace: [ask0, rev0, ask1, rev1, ..., done]; states[k].ask says whether k -> k+1 is a prediction
+function trace(Q){
+  const states=[]; Q.forEach((q,i)=>{ const a=answerOf(q); states.push({qi:i,phase:'ask',q,a}); states.push({qi:i,phase:'rev',q,a}); });
+  states.push({phase:'done'}); return {Q,states};
+}
+// what the byte strip may show in state (qi, phase) without giving away a pending prediction.
+// mode 'all' | 'bits' (bits only) | 'none'; open = slot keys (2*base + e) shown in full regardless of mode
+const slotKey=(view,e)=>2*view.base+e;
+function memVisibility(Q, qi, phase, predictOn){
+  const q=Q[qi], ask=phase==='ask';
+  if(!predictOn) return {mode:'all', open:new Set()};
+  if(ask&&q.hideMem) return {mode:'none', open:new Set()};
+  const pending=Q.some((p,j)=>p.q==='where'&&(j>qi||(j===qi&&ask)));
+  if(pending){ const open=new Set(); Q.forEach((p,j)=>{ if(p.q==='where'&&(j<qi||(j===qi&&!ask))) open.add(slotKey(p.view,linIndex(p.view,p.target))); }); return {mode:'none', open}; }
+  if(ask&&q.hideLabels) return {mode:'bits', open:new Set()};
+  return {mode:'all', open:new Set()};
+}
+const VERDICTS=[{id:'ok',label:'定义良好'},{id:'ub',label:'执行期 UB'},{id:'reject',label:'编译期拒绝（程序非法）'}];
+
+function selfTest(){
+  const fails=[], ok=(c,m)=>{ if(!c) fails.push(m); };
+  // E2M1 against OCP Table 5 / Tile IR 6.2.2
+  ok([0,1,2,3,4,5,6,7].map(e2m1).join()===E2M1_POS.join(),'E2M1 positive values');
+  ok(e2m1(0b0111)===6&&e2m1(0b0010)===1&&e2m1(0b0001)===0.5,'OCP endpoints');
+  ok(e2m1(0b0001)===0.5&&e2m1(0b0011)===1.5,'doc patterns 0.5=0001, 1.5=0011');
+  ok(e2m1(0b0101)===3&&e2m1(0b1110)===-4,'prose examples 0101=3, 1110=-4');
+  for(let c=0;c<16;c++) ok(c===8||enc(e2m1(c))===c,'enc/dec roundtrip '+c);
+  // packing: doc example and random against bit-string oracle
+  const b=packCodes([0.5,1.5].map(enc))[0];
+  ok(b.toString(2).padStart(8,'0')==='00110001'&&b===0x31&&packByStrings([0.5,1.5])[0]===b,'doc byte 0011 0001');
+  ok(unpackByte(0b11000110).map(e2m1).join()==='4,-2','unpack 1100 0110 = [4,-2]');
+  let seed=7; const rnd=()=>{ seed=(Math.imul(seed,1664525)+1013904223)>>>0; return seed/4294967296; }, ri=n=>Math.floor(rnd()*n);
+  for(let t=0;t<300;t++){
+    const n=1+ri(20), vals=Array.from({length:n},()=>e2m1(ri(16)===8?0:ri(16))).map(v=>Object.is(v,-0)?0:v);
+    const A=packCodes(vals.map(enc)), B=packByStrings(vals);
+    ok(A.join()===B.join(),'pack vs bit strings');
+    vals.forEach((v,e)=>{ const L=locate(e), s=B[L.byte].toString(2).padStart(8,'0'), nib=L.hi?s.slice(0,4):s.slice(4); ok(e2m1(parseInt(nib,2))===v||(v===0&&parseInt(nib,2)%8===0),'locate '+e); });
+  }
+  // doc fixtures (types.html 6.2.1)
+  const D=(sStat,sRun,shape=[4,9])=>mkView({shape,sStat,sRun,base:0,vals:[]});
+  const V=D([null,1],[10,1]);
+  ok(classify(V,{kind:'partition',tile:[4,8],idx:[0,0],exec:true}).v==='ok','4x8 partition valid, access from 0 extent 8 defined');
+  ok(classify(V,{kind:'partition',tile:[4,8],idx:[0,1],exec:true}).v==='ub','access beginning at 8 UB');
+  ok(classify(V,{kind:'strided',tile:[1,4],trav:[1,2],idx:[0,3],exec:true}).why.includes('split'),'access containing element 8 UB');
+  ok(classify(D([null,1],[9,1]),{kind:'partition',tile:[4,8],idx:[0,0],exec:true}).v==='ub','first stride 9 UB');
+  ok(classify(V,{kind:'strided',tile:[4,8],trav:[4,2],idx:[0,0],exec:true}).v==='ok','traversal [4,2] ok');
+  ok(classify(V,{kind:'strided',tile:[4,8],trav:[4,1],idx:[0,0],exec:true}).v==='ub','traversal 1 UB');
+  ok(classify(V,{kind:'gather',sparse:0,tile:[4,2],origin:[0,2],exec:true}).v==='ok','gather origin 2 ok');
+  ok(classify(V,{kind:'gather',sparse:0,tile:[4,2],origin:[0,1],exec:true}).v==='ub','gather origin 1 UB');
+  ok(classify(V,{kind:'gather',sparse:1,tile:[4,2],origin:[0,0],exec:true}).v==='reject','gather sparse = packing dim rejected');
+  ok(classify(D([null,null],[10,1]),{kind:'partition',tile:[4,8],idx:[0,0],exec:true}).v==='reject','[?,?] rejected');
+  ok(classify(D([1,1],[1,1]),{kind:'partition',tile:[4,8],idx:[0,0],exec:false}).v==='reject','[1,1] rejected even unexecuted');
+  ok(classify(D([null,null],[10,1]),{kind:'construct'}).v==='ok','construction permitted');
+  ok(classify(null,{kind:'offset',n:5,exec:true}).v==='ub'&&classify(null,{kind:'offset',n:6,exec:true}).v==='ok','odd offset UB');
+  ok(classify(null,{kind:'ptrload'}).v==='reject'&&classify(null,{kind:'ptrtile',rank:1}).v==='reject','direct ptr / ranked ptr tile invalid');
+  // random views: verdict 'ok' on an executed access => physically clean bytes; reject <=> no unique packing dim
+  let cleanChecks=0;
+  for(let t=0;t<6000;t++){
+    const pdim=ri(2), shape=[1+ri(5),1+ri(12)], sRun=[0,0]; sRun[pdim]=1; sRun[1-pdim]=1+ri(16);
+    const pat=ri(4), sStat=pat===0?[null,null]:pat===1?[1,1]:sRun.map((s,m)=>m===pdim?1:(ri(2)?null:s));
+    if(pat===1){ sRun[0]=1; sRun[1]=1; }
+    const view=mkView({shape,sStat,sRun,base:0,vals:[]});
+    const P2=[1,2,4,8], tile=[P2[ri(4)],P2[ri(4)]], kind=ri(2)?'partition':'strided';
+    const acc={kind,tile,exec:ri(5)>0}; if(kind==='strided') acc.trav=[1+ri(5),1+ri(5)];
+    const step=kind==='strided'?acc.trav:tile; acc.idx=shape.map((n,m)=>ri(Math.ceil(n/step[m])));
+    const r=classify(view,acc), pd=packingDim(view);
+    ok((r.v==='reject')===(pd.d===null),'reject iff no unique packing dim');
+    if(r.v==='ok'&&acc.exec) cleanChecks++;
+    if(r.v==='ok'&&acc.exec) ok(physicallyClean(view,acc),'defined access tears no byte '+JSON.stringify([view.sStat,view.sRun,shape,acc]));
+  }
+  ok(cleanChecks>300,'byte-clean property exercised only '+cleanChecks+' times');
+  selfTest.cleanChecks=cleanChecks;
+  // every number quoted in the prose / questions
+  const ans=id=>presetQuestions(id).map(q=>{ const a=answerOf(q); return q.q==='where'?hex(a.byte,q.view.base>=256?3:2)+(a.hi?'hi':'lo'):q.q==='verdict'?a.v:a.opt; }).join(' ');
+  ok(ans(0)==='0x102hi 0x106hi ok ub ub ok','default answers: '+ans(0));
+  ok(ans(1)==='0011 0001 [4, −2]','exp1 answers: '+ans(1));
+  ok(ans(2)==='0x43lo ub reject 0x42hi','exp2 answers: '+ans(2));
+  ok(ans(3)==='0x104hi ub ok','exp3 answers: '+ans(3));
+  ok(ans(4)==='ok reject ok reject','exp4 answers: '+ans(4));
+  ok(presetQuestions(3)[1].acc&&classify(presetQuestions(3)[0].view,presetQuestions(3)[1].acc).why.join()==='nonpack','exp3 row-0 UB is only the odd stride');
+  ok(physicallyClean(presetQuestions(3)[0].view,{kind:'partition',tile:[1,8],idx:[0,0]}),'exp3 row-0 access is byte-clean');
+  ok(classify(presetQuestions(0)[0].view,{kind:'strided',tile:[2,2],trav:[2,1],idx:[0,0],exec:true}).why.join()==='trav'&&physicallyClean(presetQuestions(0)[0].view,{kind:'strided',tile:[2,2],trav:[2,1],idx:[0,0]}),'traversal-1 case is byte-clean but UB');
+  ok(classify(presetQuestions(0)[0].view,{kind:'partition',tile:[2,8],idx:[0,1],exec:true}).why.join()==='split','default [0,1] is split pair');
+  // verdicts that depend on the 6.2.1-vs-6.7.6 reading: exactly default questions 3 and 6 (1-based)
+  { const contested=[]; for(let id=0;id<5;id++) presetQuestions(id).forEach((q,j)=>{ if(q.q!=='verdict') return; const a=answerOf(q);
+      const n=q.acc.kind==='partition'||q.acc.kind==='strided'?q.view.shape[packingDim(q.view).d??0]:2;
+      const alt=(a.v==='ok'&&q.acc.exec&&(q.acc.kind==='partition'||q.acc.kind==='strided')&&n%2)?'ub':a.v;
+      if(alt!==a.v){ contested.push(id+':'+(j+1)); ok(a.why.includes('oddext'),'contested verdict labelled '+id+':'+(j+1)); }
+      else ok(!a.why.includes('oddext'),'uncontested verdict not labelled '+id+':'+(j+1)); });
+    ok(contested.join()==='0:3,0:6','contested set: '+contested.join()); }
+  { const V0=presetQuestions(0)[0].view; ok(linIndex(V0,[1,0])===10&&locate(10).byte===5&&!locate(10).hi,'stride 10: (1,0) at 0x105 lo'); }
+  { const V3=presetQuestions(3)[0].view; ok(linIndex(V3,[0,8])===8&&locate(8).byte===4&&!locate(8).hi,'stride 9: (0,8) shares byte 0x104'); }
+  ok(6/2===3&&0x40+3===0x43&&locate(5).byte===2,'offset 6 -> +3 bytes; unpack j=5 -> byte 2');
+  ok(memory(presetQuestions(0)[0].view).nb===10&&memory(presetQuestions(3)[0].view).nb===9,'byte counts');
+  { const W=presetQuestions(4)[2].view; ok(packingDim(W).d===0&&locate(linIndex(W,[2,1])).byte===6,'[1,?] packs columns: (2,1) e=12'); }
+  // no state before a where-question's reveal shows its target slot; choice steps hide what they ask
+  for(let id=0;id<5;id++){ const Q=presetQuestions(id);
+    Q.forEach((q,j)=>{ if(q.q!=='where') return; const key=slotKey(q.view,linIndex(q.view,q.target));
+      for(let i=0;i<=j;i++) for(const ph of (i<j?['ask','rev']:['ask'])){ const v=memVisibility(Q,i,ph,true); ok(v.mode==='none'&&!v.open.has(key),`preset ${id}: where ${j} target visible at ${i}/${ph}`); }
+      ok(memVisibility(Q,j,'rev',true).open.has(key)||memVisibility(Q,j,'rev',true).mode==='all','where target shown on its own reveal'); });
+    Q.forEach((q,j)=>{ if(q.hideMem) ok(memVisibility(Q,j,'ask',true).mode==='none','hideMem'); if(q.q==='choice'&&q.hideLabels) ok(memVisibility(Q,j,'ask',true).mode==='bits','unpack step hides decoded values'); }); }
+  // other prose numbers
+  for(let t=0;t<200;t++){ const n=2*(1+ri(6)), codes=Array.from({length:n},()=>ri(16)); const bytes=packCodes(codes);
+    const X1=bytes.reduce((a,b,j)=>a+BigInt(b)*256n**BigInt(j),0n), X2=codes.reduce((a,c,i)=>a+BigInt(c)*16n**BigInt(i),0n); ok(X1===X2,'little-endian identity'); }
+  { const V3=presetQuestions(3)[0].view, acc={kind:'partition',tile:[1,8],idx:[0,0]}; ok(new Set(tileCoords(acc).map(c=>Math.floor(linIndex(V3,c)/2))).size===4,'exp3 row-0 tile touches 4 bytes'); }
+  ok(E2M1_POS[3]-E2M1_POS[2]===0.5&&E2M1_POS[5]-E2M1_POS[4]===1&&E2M1_POS[7]-E2M1_POS[6]===2,'spacing 0.5/1/2');
+  { const V0=presetQuestions(0)[0].view; ok(!memory(V0).slots[9].length&&locate(9).byte===4&&locate(9).hi,'gap e=9 at 0x104 hi'); }
+  { const A=presetQuestions(4)[3].view, M=memory(A); ok(M.slots.every(cs=>new Set(cs.map(c=>valAt(A,c))).size<=1),'[1,1] aliased slots agree'); }
+  // custom parser
+  const cq=customQuestions(parseInput('[?,1]=[10,1] 2x9 / partition 2x8 @0,1'));
+  ok(answerOf(cq[0]).v==='ub','custom parse');
+  for(const bad of ['', '[?,1]=[10,1] 2x9 / partition 3x8 @0,0', '[2,1]=[10,1] 2x9 / partition 2x8 @0,0', '[?,1]=[10,1] 2x9 / strided 2x2 @0,0']){ let threw=false; try{ parseInput(bad); }catch(e){ threw=true; } ok(threw,'parser rejects: '+bad); }
+  return fails;
+}
+if(typeof module!=='undefined'&&!globalThis.document){ const f=selfTest(); console.log(f.length?'FAIL\n'+f.join('\n'):'self-test ok: E2M1 table, packing vs bit-string oracle (300 random), 14 doc fixtures, 6000 random view accesses, all quoted answers, contested-reading set');
+  for(let id=0;id<5;id++) console.log('preset',id,presetQuestions(id).map(q=>{ const a=answerOf(q); return q.q==='where'?hex(a.byte)+(a.hi?' hi':' lo')+' (e='+a.e+')':q.q==='verdict'?a.v+'['+a.why+']':a.opt; }).join(' | ')); }
+</script>
+<script>
+const $=s=>document.querySelector(s);
+const TEXCOL={'#000001':'var(--blue)','#000002':'var(--yellow)','#000003':'var(--teal)','#000004':'var(--red)'};
+function renderTex(){
+  document.querySelectorAll('.tex').forEach(el=>{
+    const tex=el.dataset.src||el.textContent; el.dataset.src=tex;
+    if(window.katex){ try{ katex.render(tex,el,{output:'mathml',colorIsTextColor:true,displayMode:el.classList.contains('display'),throwOnError:false});
+      el.querySelectorAll('[mathcolor]').forEach(n=>{const c=TEXCOL[n.getAttribute('mathcolor').toLowerCase()]; if(c){n.removeAttribute('mathcolor'); n.style.color=c;}}); return; }catch(e){} }
+    el.textContent=tex;
+  });
+}
+$('#openAll').addEventListener('click',()=>document.querySelectorAll('details.more').forEach(d=>d.open=true));
+$('#closeAll').addEventListener('click',()=>document.querySelectorAll('details.more').forEach(d=>d.open=false));
+
+const PRESETS=[{name:'默认 · strides (10, 1)'},{name:'[0.5, 1.5]'},{name:'奇数 offset'},{name:'stride 9'},{name:'动态 stride'}];
+const DEFAULT_CUSTOM='[?,1]=[10,1] 2x9 / strided 2x2 步 2,2 @0,4';
+let T,k=0,score={ok:0,n:0},flash=null,cur=0;
+const presetBox=$('#presets');
+PRESETS.forEach((p,j)=>{const b=document.createElement('button');b.className='chip';b.textContent=p.name;b.dataset.p=j;b.addEventListener('click',()=>loadPreset(j));presetBox.append(b)});
+document.querySelectorAll('[data-load]').forEach(b=>b.addEventListener('click',()=>{loadPreset(+b.dataset.load);$('#lab').scrollIntoView({behavior:'smooth',block:'start'})}));
+$('#custom').addEventListener('submit',e=>{e.preventDefault();loadCustom($('#customInput').value)});
+
+function start(Q,which){ T=trace(Q); cur=which; k=0; score={ok:0,n:0}; flash=null;
+  presetBox.querySelectorAll('.chip').forEach(b=>b.setAttribute('aria-pressed',String(+b.dataset.p===which))); render(); }
+function loadPreset(j){ $('#err').hidden=true; start(presetQuestions(j),j); }
+function loadCustom(src){ let c; try{ c=parseInput(src); }catch(err){ const e=$('#err'); e.textContent=err.message; e.hidden=false; return; }
+  $('#err').hidden=true; start(customQuestions(c),-1); }
+const last=()=>T.states.length-1;
+const predicting=()=>$('#predict').checked&&T.states[k].phase==='ask';
+const esc=s=>String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+
+function codeHtml(lines,hl){ return lines.map((l,i)=>{ const m=/^(.*?)(\s*\/\/.*)?$/.exec(l); return `<div class="ln${i===hl?' hl':''}">${esc(m[1])}${m[2]?`<span class="cm">${esc(m[2])}</span>`:''}</div>`; }).join(''); }
+
+function gridHtml(q,s,reveal){
+  const V=q.view, acc=q.acc&&(q.acc.kind==='partition'||q.acc.kind==='strided')?q.acc:null;
+  const pd=packingDim(V).d, tileSet=new Set(acc?tileCoords(acc).map(c=>c.join()):[]);
+  const R=V.rank===1?1:V.shape[0], Cn=V.rank===1?V.shape[0]:V.shape[1];
+  let rows=R, cols=Cn; if(acc){ tileCoords(acc).forEach(c=>{ rows=Math.max(rows,c[0]+1); cols=Math.max(cols,c[1]+1); }); }
+  const ub=reveal&&q.q==='verdict'&&s.a.v!=='ok';
+  const tgt=q.target?q.target.join():null;
+  const cellH=(c)=>{ const ib=inBounds(V,c), key=c.join(); let cl='cell'; if(!ib) cl+=' oob'; if(tileSet.has(key)) cl+=' tile'; if(key===tgt) cl+=' tgt';
+    const txt=ib?(q.hideLabels&&!reveal?'?':fmt(valAt(V,c))):''; return `<div class="${cl}" title="${ib?label(V,c):'越界'}">${esc(txt)}</div>`; };
+  const pairBars=(n,len,vertical)=>{ let h=''; for(let k2=0;2*k2<len;k2++){ const inb=(2*k2<n?1:0)+(2*k2+1<n?1:0); if(inb===0) continue; const split=inb===1&&reveal&&q.q==='verdict'&&s.a.why.includes('split');
+      h+=vertical?`<div class="pairbar vert${split?' split':''}" style="grid-column:${cols+2};grid-row:${2*k2+2}/span 2"></div>`:`<div class="pairbar${split?' split':''}" style="grid-column:${2*k2+2}/span 2;grid-row:${rows+2}"></div>`; } return h; };
+  if(V.rank===1){
+    let h=`<div class="lgrid" style="grid-template-columns:auto repeat(${cols},40px)"><div class="hd"></div>`;
+    for(let c=0;c<cols;c++) h+=`<div class="hd${pd===0?' pd':''}">${esc((V.lab||'')+c)}</div>`;
+    h+=`<div class="hd"></div>`; for(let c=0;c<cols;c++) h+=cellH([c]);
+    h+=`<div class="hd" style="grid-column:1;grid-row:3"></div>`+pairBars(Cn,cols,false).replace(/grid-row:\d+/g,'grid-row:3');
+    return h+'</div>';
+  }
+  let h=`<div class="lgrid" style="grid-template-columns:auto repeat(${cols},40px) auto"><div class="hd"></div>`;
+  for(let c=0;c<cols;c++) h+=`<div class="hd${pd===1?' pd':''}">${c}</div>`; h+='<div class="hd"></div>';
+  for(let r=0;r<rows;r++){ h+=`<div class="hd${pd===0?' pd':''}" style="align-self:center;padding-right:4px">${r}</div>`; for(let c=0;c<cols;c++) h+=cellH([r,c]); if(pd!==0) h+='<div></div>'; }
+  if(pd===1) h+=pairBars(Cn,cols,false); else if(pd===0) h+=pairBars(R,rows,true);
+  return h+'</div>';
+}
+
+function memHtml(q,s,reveal,pred,vis){
+  const V=q.view, M=memory(V);
+  const acc=q.acc&&(q.acc.kind==='partition'||q.acc.kind==='strided')?q.acc:null;
+  const touched=new Set(); if(acc&&reveal) tileCoords(acc).filter(c=>inBounds(V,c)).forEach(c=>touched.add(Math.floor(linIndex(V,c)/2)));
+  const ubT=reveal&&q.q==='verdict'&&s.a.v!=='ok';
+  let h='';
+  for(let b=0;b<M.nb;b++){
+    const half=(e,hi)=>{ const els=M.slots[e]||[], gap=!els.length; let cl='nib'+(gap?' gap':'');
+      if(pred&&q.q==='where') cl+=' pick';
+      const isAns=q.q==='where'&&reveal&&s.a.byte===V.base+b&&s.a.hi===hi;
+      if(isAns) cl+=' good'; if(flash&&flash.where&&flash.g.byte===V.base+b&&flash.g.hi===hi&&!flash.ok) cl+=' bad';
+      const full=vis.mode==='all'||vis.open.has(slotKey(V,e)), showBits=full||vis.mode==='bits', code=gap?null:enc(valAt(V,els[0]));
+      return `<button type="button" class="${cl}" data-byte="${V.base+b}" data-hi="${hi?1:0}" ${pred&&q.q==='where'?'':'tabindex="-1"'} aria-label="字节 ${hex(V.base+b)} ${hi?'高半':'低半'}">`+
+        `<span class="pos">${hi?'7..4':'3..0'}</span><span class="b">${showBits?(gap?'????':bits4(code)):'····'}</span><span class="v">${full?(gap?'?':fmt(e2m1(code))):'&nbsp;'}</span>`+
+        `<span class="l">${!full||gap?'&nbsp;':esc(els.map(c=>label(V,c)).join('/'))}</span></button>`; };
+    h+=`<div class="byte${touched.has(b)?' touch'+(ubT?' ubt':''):''}"><div class="addr">${hex(V.base+b,V.base>=256?3:2)}</div><div class="halves">${half(2*b+1,true)}${half(2*b,false)}</div></div>`;
+  }
+  return h;
+}
+
+function resultTile(q,s){
+  const V=q.view, acc=q.acc; if(!acc||!(acc.kind==='partition'||acc.kind==='strided')) return '';
+  if(s.a.v==='reject') return '<div>没有可执行的程序，也就没有结果。</div>';
+  if(!acc.exec) return '<div>这条 load 不执行，%t 不会被求值。</div>';
+  const ub=s.a.v==='ub', cs=tileCoords(acc);
+  return `<div>${ub?'整个程序是 UB，%t 没有可依赖的值：':'加载出的 %t'+(cs.some(c=>!inBounds(V,c))?'（清单没设填充值，越界格的值未指定，记作 ?）':'')+'：'}</div><div class="mtile${ub?' ub':''}" style="grid-template-columns:repeat(${acc.tile[1]},auto)">`+
+    cs.map(c=>`<span>${ub||!inBounds(V,c)?'?':esc(fmt(valAt(V,c)))}</span>`).join('')+'</div>';
+}
+
+function render(){
+  const s=T.states[k], pred=predicting();
+  $('#lab').classList.toggle('predicting',pred);
+  if(s.phase==='done'){
+    const qn=T.Q.length;
+    $('#side').innerHTML=`<div class="sec"><h3>本组结束</h3>共 ${qn} 题。${score.n?`预测对了 ${score.ok}/${score.n}。`:''}</div>`;
+    const lq=T.Q[qn-1]; $('#listing').innerHTML=codeHtml(lq.code,-1); $('#grid').innerHTML=gridHtml(lq,T.states[k-1],true); $('#mem').innerHTML=memHtml(lq,T.states[k-1],true,false,{mode:'all',open:new Set()});
+  } else {
+    const q=s.q, reveal=s.phase==='rev';
+    $('#listing').innerHTML=codeHtml(q.code,q.hl);
+    $('#grid').innerHTML=gridHtml(q,s,reveal);
+    $('#mem').innerHTML=memHtml(q,s,reveal,pred,memVisibility(T.Q,s.qi,s.phase,$('#predict').checked));
+    let h=`<div class="sec"><h3>第 ${s.qi+1} / ${T.Q.length} 题</h3>${esc(q.text)}`;
+    if(q.bitsHeader) h+='<div class="bitsbox">'+[7,6,5,4,3,2,1,0].map(i=>`<span class="ph">${i}</span>`).join('')+'</div>';
+    h+='</div>';
+    if(q.q==='verdict'||q.q==='choice'){
+      const opts=q.q==='verdict'?VERDICTS:q.opts.map(o=>({id:o,label:o})), ans=q.q==='verdict'?s.a.v:s.a.opt;
+      h+='<div class="sec"><div class="choices">'+opts.map(o=>{ let cl='choice'+(q.q==='choice'?' mono':'');
+        if(reveal){ if(o.id===ans) cl+=' good'; if(flash&&!flash.where&&flash.g===o.id&&!flash.ok) cl+=' bad'; }
+        return `<button type="button" class="${cl}" data-c="${esc(o.id)}" ${pred?'':'tabindex="-1"'}>${esc(o.label)}</button>`; }).join('')+'</div></div>';
+    } else if(pred) h+='<div class="sec" style="color:var(--muted)">字节条里的内容在作答前隐藏。</div>';
+    if(reveal){
+      let ex='';
+      if(q.q==='where'){ ex=`<span class="tex">e = ${s.a.e}</span>：字节 <b class="k-blue">${hex(s.a.byte,q.view.base>=256?3:2)}</b> 的${s.a.hi?'<b>高半</b>（bits 7..4，e 为奇）':'<b>低半</b>（bits 3..0，e 为偶）'}。`;
+        const V=q.view; if(V.rank===2) ex+=` <span class="mono">e = ${q.target[0]}·${V.sRun[0]} + ${q.target[1]}·${V.sRun[1]}</span>，<span class="mono">⌊e/2⌋ = ${Math.floor(s.a.e/2)}</span>。`+(V.sRun.some((x,m)=>m!==packingDim(V).d&&x%2)?'（非打包 stride 为奇数时的这张布局图是本课的推断；规范只规定在这个视图上访问是 UB。）':''); }
+      else if(q.q==='verdict') ex=`<span class="tag" style="color:var(--${s.a.v==='ok'?'green':'red'})">${VERDICTS.find(v=>v.id===s.a.v).label}</span><ul>`+s.a.why.map(w=>`<li>${esc(WHY[w])}</li>`).join('')+'</ul>'+resultTile(q,s);
+      else ex=q.hideMem?'1.5（元素 1）占 bits 7..4，0.5（元素 0）占 bits 3..0。':'低半 0110 是元素 0，等于 4；高半 1100 是元素 1，等于 −2。';
+      h+=`<div class="sec"><h3>${flash?(flash.ok?'<span class="good">✓ 对了</span>':'<span class="bad">✗ 绿框才是答案</span>'):'答案'}</h3>${ex}</div>`;
+    }
+    $('#side').innerHTML=h;
+    $('#side').querySelectorAll('.tex').forEach(el=>{ el.dataset.src=''; }); renderTex();
+  }
+  $('#bBack').disabled=k===0; $('#bNext').disabled=k>=last(); $('#bEnd').disabled=k>=last();
+  $('#bNext').textContent=pred?'看答案 →':'下一步 →';
+  $('#status').textContent=`第 ${k}/${last()} 步`;
+  $('#score').textContent=score.n?`预测 ${score.ok}/${score.n}`:'';
+}
+function answer(g,where){
+  if(!predicting()) return; const s=T.states[k];
+  const ok=where?(g.byte===s.a.byte&&g.hi===s.a.hi):(g===(s.q.q==='verdict'?s.a.v:s.a.opt));
+  score.n++; if(ok) score.ok++; flash={g,ok,where}; k++; render();
+}
+$('#mem').addEventListener('click',e=>{ const b=e.target.closest('.nib'); if(!b||!predicting()||T.states[k].q.q!=='where') return; answer({byte:+b.dataset.byte,hi:b.dataset.hi==='1'},true); });
+$('#side').addEventListener('click',e=>{ const b=e.target.closest('[data-c]'); if(!b||!predicting()) return; answer(b.dataset.c,false); });
+function step(d){ flash=null; k=Math.max(0,Math.min(last(),k+d)); render(); }
+$('#bNext').addEventListener('click',()=>step(1));
+$('#bBack').addEventListener('click',()=>step(-1));
+$('#bReset').addEventListener('click',()=>{k=0;flash=null;score={ok:0,n:0};render()});
+$('#bEnd').addEventListener('click',()=>{flash=null;k=last();render()});
+$('#predict').addEventListener('change',()=>{flash=null;render()});
+document.addEventListener('keydown',e=>{ if(e.target.closest('input,textarea'))return; if(e.key==='ArrowRight')step(1); if(e.key==='ArrowLeft')step(-1); });
+$('#customInput').value=DEFAULT_CUSTOM;
+renderTex();
+loadPreset(0);
+</script>

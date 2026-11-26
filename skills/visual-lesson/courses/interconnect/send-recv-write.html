@@ -1,0 +1,973 @@
+<meta charset="utf-8">
+<title>单边与双边</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Noto+Sans+SC:wght@400;500;700&family=Noto+Serif+SC:wght@600;900&display=swap">
+<style>
+/* Layout: one reading column (≤720px) interleaved with wide "stage" widgets (≤1080px); sticky top bar */
+:root{
+  --bg:#f3f5f6; --panel:#ffffff; --stage:#e9eef1; --ink:#1a1e23; --muted:#5a6570; --line:#d3dae0;
+  --blue:#1b7aa0; --yellow:#a07400; --teal:#0d7c66; --red:#c0392b; --green:#3b8226; --brown:#985a1c;
+  --f-body:"Noto Sans SC", -apple-system, "PingFang SC", system-ui, sans-serif;
+  --f-head:"Noto Serif SC", "Songti SC", serif;
+  --f-mono:"JetBrains Mono", ui-monospace, Menlo, monospace;
+}
+@media (prefers-color-scheme: dark){ :root:not([data-theme="light"]){
+  --bg:#101317; --panel:#171b21; --stage:#0b0e11; --ink:#e7e5e0; --muted:#97a1ab; --line:#29303a;
+  --blue:#58c4dd; --yellow:#f0d25a; --teal:#5cd0b3; --red:#fc6255; --green:#83c167; --brown:#d1955b; color-scheme:dark } }
+:root[data-theme="dark"]{
+  --bg:#101317; --panel:#171b21; --stage:#0b0e11; --ink:#e7e5e0; --muted:#97a1ab; --line:#29303a;
+  --blue:#58c4dd; --yellow:#f0d25a; --teal:#5cd0b3; --red:#fc6255; --green:#83c167; --brown:#d1955b; color-scheme:dark }
+
+body{background:var(--bg);color:var(--ink);font-family:var(--f-body);font-size:16px;line-height:1.75;
+  padding-left:max(16px, env(safe-area-inset-left, 0px));padding-right:max(16px, env(safe-area-inset-right, 0px))}
+body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top, 0px);z-index:10;background:var(--bg)}
+.top{position:sticky;top:env(safe-area-inset-top, 0px);z-index:5;background:var(--bg);border-bottom:1px solid var(--line);
+  display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;justify-content:space-between;padding-block:10px;max-width:1080px;margin:0 auto}
+.crumb{font-size:13px;color:var(--muted);letter-spacing:.04em}
+.crumb b{color:var(--ink);font-weight:500}
+main{max-width:1080px;margin:0 auto;padding-block:8px 80px}
+.col{max-width:720px;margin:0 auto}
+.kicker{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--blue);margin:40px 0 4px}
+h1{font-family:var(--f-head);font-weight:900;font-size:clamp(30px,5vw,44px);line-height:1.2;margin:0 0 12px;text-wrap:balance}
+h2{font-family:var(--f-head);font-weight:600;font-size:22px;margin:48px 0 8px;text-wrap:balance}
+h3{font-size:12px;font-weight:500;letter-spacing:.1em;color:var(--muted);margin:0 0 8px}
+p{margin:10px 0}
+.lede{font-size:18px;color:var(--muted)}
+code,.mono{font-family:var(--f-mono);font-size:.9em}
+.tex.display{display:block;overflow-x:auto;padding:6px 0;margin:6px 0;font-size:1.12em}
+math{font-family:"STIX Two Math","Cambria Math","Latin Modern Math",math}
+.k-blue{color:var(--blue)} .k-yellow{color:var(--yellow)} .k-teal{color:var(--teal)} .k-red{color:var(--red)}
+.takeaway{border-top:2px solid var(--ink);border-bottom:1px solid var(--line);padding:10px 0;margin:24px 0;font-weight:500}
+pre.code{font-family:var(--f-mono);font-size:13px;line-height:1.6;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 12px;overflow-x:auto}
+ul.plain{padding-left:1.2em;margin:8px 0} ul.plain li{margin:4px 0}
+.loadrow{margin:12px 0 4px}
+
+/* content tree: expandable nodes sit right under the paragraph they deepen; nesting draws the tree */
+details.more{margin:10px 0;border-left:1px solid var(--line);padding-left:14px}
+details.more>summary{cursor:pointer;list-style:none;color:var(--blue);font-weight:500;font-size:15px;padding:2px 0;display:flex;gap:8px;align-items:baseline}
+details.more>summary::-webkit-details-marker{display:none}
+details.more>summary::before{content:"+";font-family:var(--f-mono);color:var(--muted);width:1ch;flex:none}
+details.more[open]>summary::before{content:"−"}
+details.more>summary:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+details.more>.body{padding:2px 0 6px}
+details.more>.body>p:first-child{margin-top:4px}
+details.more details.more>summary{font-size:14.5px}
+.treebtns{display:flex;gap:6px}
+
+/* stage widget (stepper) */
+.stage{background:var(--stage);border:1px solid var(--line);border-radius:14px;padding:18px;margin:24px 0;position:relative}
+.stage-head{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:14px}
+.chip{font:inherit;font-size:13px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:4px 10px;cursor:pointer}
+.chip[aria-pressed="true"]{border-color:var(--blue);color:var(--blue)}
+.chip:focus-visible,.btn:focus-visible,.choice:focus-visible,input:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+#custom{display:flex;gap:6px;flex:1 1 260px;min-width:0}
+#custom input{flex:1;min-width:0;font-family:var(--f-mono);font-size:13px;padding:4px 8px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--ink)}
+.err{color:var(--red);font-size:13px;margin:0 0 10px}
+.pane{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px;min-width:0}
+.lab{display:grid;grid-template-columns:minmax(0,1fr) 260px;gap:14px;align-items:start}
+@media (max-width:760px){.lab{grid-template-columns:minmax(0,1fr)}}
+.choices{display:grid;gap:6px}
+.choice{font:inherit;text-align:left;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:6px 10px;cursor:default}
+.predicting .choice{cursor:pointer}
+.choice.fired{border-color:var(--ink);box-shadow:0 0 0 1px var(--ink)}
+.choice.good{border-color:var(--green);box-shadow:0 0 0 2px var(--green)}
+.choice.bad{border-color:var(--red);box-shadow:0 0 0 2px var(--red)}
+.controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:16px}
+.btn{font:inherit;font-size:14px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:5px 12px;cursor:pointer}
+.btn.primary{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.btn:disabled{opacity:.4;cursor:default}
+.toggle{display:flex;gap:6px;align-items:center;font-size:14px;margin-left:4px}
+.status{flex:1 1 220px;font-size:14px;color:var(--muted);min-width:0}
+.status .good{color:var(--green)} .status .bad{color:var(--red)}
+.score{font-family:var(--f-mono);font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
+.prereq{font-size:13px;color:var(--muted);margin:-2px 0 0}
+.prereq:empty{display:none}
+.prereq a,.dag a{color:var(--blue)}
+.dag{margin-top:56px;border-top:1px solid var(--line);padding-top:14px;display:grid;gap:6px;font-size:13px;color:var(--muted)}
+.dag .row{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline}
+.dag .lbl{min-width:3.5em}
+.dag .none{opacity:.7}
+@media (prefers-reduced-motion: reduce){*{animation:none!important;transition:none!important}}
+/* ---- send-recv-write: RQ cards, memory bars, two CQs, wire log ----
+   lesson colors: blue (#000001) = message path: SEND data, RECV WQE and its SGE buffers;
+   yellow (#000002) = memory path: (VA, rkey), the window W, WRITE / READ data;
+   teal (#000003) = completions (CQE); red (#000004) = RNR NAK and errors; ink = current focus */
+.syntax{font-size:12px;color:var(--muted);margin:-4px 0 10px;font-family:var(--f-mono);overflow-wrap:anywhere}
+.ops{display:flex;flex-wrap:wrap;gap:4px;margin:0 0 12px}
+.op{font-family:var(--f-mono);font-size:12px;line-height:1.4;padding:2px 6px;border:1px solid var(--line);border-radius:6px;background:var(--panel);color:var(--muted)}
+.op.S{color:var(--blue)} .op.W,.op.I,.op.G{color:var(--yellow)} .op.R{color:var(--blue);border-style:dotted}
+.op.past{opacity:.5}
+.op.cur{border-color:var(--ink);box-shadow:0 0 0 2px var(--ink);opacity:1}
+.op.rnr{border-color:var(--red);border-style:dashed;opacity:1}
+.op.held{border-style:dashed;opacity:1}
+.op.flush{text-decoration:line-through;text-decoration-color:var(--red)}
+.nextop{font-family:var(--f-mono);font-size:13px;margin:0 0 10px;padding:6px 8px;border:1px dashed var(--muted);border-radius:8px;overflow-wrap:anywhere}
+.predicting .choice{cursor:pointer}
+.predicting .choice:hover{border-color:var(--ink)}
+.choice{font-size:13.5px;line-height:1.5}
+.mem{overflow-x:auto}
+.memrow{display:flex;flex-wrap:wrap;gap:10px 14px;align-items:flex-start;margin:4px 0 12px}
+.memlbl{font-size:12px;color:var(--muted);margin:2px 0}
+.rcard{border:1.5px solid var(--blue);border-radius:8px;padding:4px 6px 6px;background:color-mix(in oklab,var(--blue) 8%,var(--panel))}
+.rcard .nm{font-family:var(--f-mono);font-size:12px;font-weight:600;color:var(--blue)}
+.rcard .st{font-size:11px;color:var(--muted);margin-left:6px}
+.rcard.used,.rcard.imm{opacity:.55;border-style:dashed}
+.rcard.err,.rcard.flush{border-color:var(--red);background:color-mix(in oklab,var(--red) 8%,var(--panel))}
+.rcard.flush{border-style:dashed}
+.rcard.chg{box-shadow:0 0 0 2px var(--ink);opacity:1}
+.sges{display:flex;gap:4px;margin-top:3px}
+.sge{display:flex;flex-direction:column;gap:1px}
+.sge .cap{font-family:var(--f-mono);font-size:10px;color:var(--muted)}
+.bar{position:relative;height:20px;border:1px solid var(--line);border-radius:4px;background:var(--panel);overflow:hidden;flex:none}
+.bar .run{position:absolute;top:0;bottom:0;font-family:var(--f-mono);font-size:10px;line-height:20px;text-align:center;color:var(--ink);overflow:hidden;white-space:nowrap}
+.run.k-S{background:color-mix(in oklab,var(--blue) 35%,var(--panel));border-right:1px solid var(--blue)}
+.run.k-W,.run.k-I{background:color-mix(in oklab,var(--yellow) 35%,var(--panel));border-right:1px solid var(--yellow)}
+.bar.err{background:repeating-linear-gradient(45deg,var(--panel) 0 5px,color-mix(in oklab,var(--red) 22%,var(--panel)) 5px 10px)}
+.bar.win{border-color:var(--yellow)}
+.bar.chg{box-shadow:0 0 0 2px var(--ink)}
+.ticks{position:relative;height:13px;font-family:var(--f-mono);font-size:10px;color:var(--muted)}
+.ticks span{position:absolute;top:0;transform:translateX(-50%)}
+.rq-empty{font-size:12px;color:var(--muted);font-family:var(--f-mono)}
+.sub{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) minmax(0,1.3fr);gap:14px;margin-top:14px}
+@media (max-width:860px){.sub{grid-template-columns:minmax(0,1fr) minmax(0,1fr)} .sub .logp{grid-column:1/-1}}
+@media (max-width:520px){.sub{grid-template-columns:minmax(0,1fr)}}
+.cq{display:flex;flex-wrap:wrap;gap:6px;min-height:28px}
+.cqe{font-family:var(--f-mono);font-size:11.5px;padding:2px 7px;border-radius:6px;border:1.5px solid var(--teal);background:color-mix(in oklab,var(--teal) 14%,var(--panel))}
+.cqe.err{border-color:var(--red);background:color-mix(in oklab,var(--red) 12%,var(--panel))}
+.cqe.new{box-shadow:0 0 0 2px var(--ink)}
+.none{font-size:12px;color:var(--muted)}
+.log{list-style:none;margin:0;padding:0;font-family:var(--f-mono);font-size:12px;line-height:1.6}
+.log li{display:grid;grid-template-columns:6.4em minmax(0,1fr);gap:6px;padding:1px 0;border-bottom:1px dotted var(--line)}
+.log .dir{color:var(--muted)}
+.log .wire{color:var(--ink)} .log .dw,.log .dr{color:var(--yellow)} .log .lmsg{color:var(--blue)} .log .lcqe{color:var(--teal)} .log .err{color:var(--red)} .log .none{color:var(--muted);font-size:12px}
+.legend{display:flex;flex-wrap:wrap;gap:4px 12px;font-size:12px;color:var(--muted);margin-top:4px}
+.legend i{display:inline-block;width:11px;height:11px;border-radius:3px;margin-right:4px;vertical-align:-1px;border:1.5px solid}
+.lg-s{background:color-mix(in oklab,var(--blue) 35%,var(--panel));border-color:var(--blue)!important}
+.lg-w{background:color-mix(in oklab,var(--yellow) 35%,var(--panel));border-color:var(--yellow)!important}
+.lg-c{background:color-mix(in oklab,var(--teal) 14%,var(--panel));border-color:var(--teal)!important}
+.lg-e{background:color-mix(in oklab,var(--red) 12%,var(--panel));border-color:var(--red)!important}
+table.cmp{border-collapse:collapse;font-size:14px;margin:8px 0;min-width:520px}
+table.cmp th,table.cmp td{border-bottom:1px solid var(--line);padding:4px 10px;text-align:left;vertical-align:top}
+.tscroll{overflow-x:auto}
+.slots{display:grid;gap:8px}
+.slot{display:grid;gap:3px}
+.slotlbl{font-size:12px;color:var(--muted);margin:0}
+.opts{display:flex;flex-wrap:wrap;gap:5px}
+.opts .choice{padding:4px 9px}
+.choice.sel{border-color:var(--blue);box-shadow:0 0 0 2px var(--blue)}
+.choice:disabled{opacity:.35}
+.choice.ro{cursor:default}
+.scrow input{font-family:var(--f-mono);font-size:13px;padding:4px 8px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--ink);max-width:12em}
+.detail{font-size:13px;margin:2px 0 0;color:var(--ink)}
+.k-good{color:var(--green);font-weight:600} .k-bad{color:var(--red);font-weight:600}
+#bSubmit{justify-self:start;margin-top:4px}
+.choices #bSubmit{margin-top:10px}
+</style>
+
+<div class="top">
+  <div class="crumb">高性能网络与互联课程 · <b>单边与双边</b></div>
+  <div class="treebtns"><button class="chip" id="openAll">全部展开</button><button class="chip" id="closeAll">全部收起</button></div>
+</div>
+
+<main>
+<div class="col">
+  <p class="kicker">RDMA Verbs</p>
+  <h1>同样搬 100 字节，对端留下的痕迹完全不同</h1>
+  <p class="lede">请求端发出的每个 RDMA 操作都带一个操作码。到了对端网卡，操作码决定三件事：数据落在哪里，要不要消耗对端预先准备的接收请求，对端 CPU 会不会收到一条完成记录。SEND 是“消息”，RDMA WRITE / READ 是“直接读写内存”，WRITE_WITH_IMM 介于两者之间。</p>
+  <p class="prereq"><!--PREREQ-->前置：<a href="https://claude.ai/artifact/35wswfBdYCQa1oPGtqD55g">内存注册：lkey、rkey 与地址翻译</a><!--/PREREQ--></p>
+
+  <h2>问题：对端 CPU 要不要知道数据来了？</h2>
+  <p>节点 0 算完一段 100 字节的结果，要交给节点 1。用 verbs（libibverbs 提供的网卡编程接口）有两种写法，差别只在操作码：</p>
+<pre class="code">// 写法一：消息语义。节点 1 必须事先 post 一个接收请求
+// 节点 1：
+ibv_post_recv(qp, &amp;recv_wr, &amp;bad);            // “我准备好了，数据放进这些缓冲”
+// 节点 0：
+wr.opcode = IBV_WR_SEND;                         // 只说发什么，不说放哪
+ibv_post_send(qp, &amp;wr, &amp;bad);
+
+// 写法二：内存语义。节点 1 只需事先注册内存、把 (地址, rkey) 告诉节点 0
+wr.opcode = IBV_WR_RDMA_WRITE;
+wr.wr.rdma.remote_addr = peer_va;                // 节点 0 决定放在对端哪里
+wr.wr.rdma.rkey        = peer_rkey;
+ibv_post_send(qp, &amp;wr, &amp;bad);</pre>
+  <p>两种写法搬的字节一样多，但节点 1 的处境完全不同。写法一里，节点 1 的 CPU 决定数据落在哪里，并且会在自己的完成队列里看到一条“收到 100 字节”的记录。写法二里，节点 1 的 CPU 什么都没做，也什么都不知道：数据由它的网卡直接写进内存（DMA，网卡不经 CPU 直接读写内存），没有任何通知。</p>
+  <p>前者叫<b>双边</b>（two-sided）操作，两端的 CPU 都参与；后者叫<b>单边</b>（one-sided）操作，只有发起方的 CPU 参与。选哪种，取决于对端需不需要知道、由谁决定地址、能不能承受“对端没准备好”的后果。</p>
+
+  <h2>出处：消息传递与远程内存访问</h2>
+  <p>这两种语义比 RDMA 更早。消息传递（send/receive，接收方指定缓冲）是 MPI（Message Passing Interface，高性能计算里的标准消息传递库）等通信库的基本模型；远程内存访问（put/get，发起方指定远端地址）来自共享地址空间一派，例如 Cray T3D 上的 SHMEM 库。1997 年的 VIA（Virtual Interface Architecture）把两者放进同一个队列模型：发送和接收都通过工作队列提交，远程写读也只是发送队列里另一种工作请求。InfiniBand（IB，为高性能计算设计的网络，自带传输层和 RDMA）规范继承了这套设计，verbs 里的操作码就是它的直接体现。</p>
+  <p>这里用到前面两块。来自“Verbs 数据通路：队列与门铃”：应用提交的工作请求 WR（work request）进入 QP（Queue Pair，一个发送队列 SQ 加一个接收队列）；网卡看到的那条记录叫 WQE（work queue element）；应用写门铃寄存器通知网卡有新 WQE；操作完成后网卡往完成队列 CQ 写一条完成记录 CQE，请求端只为标了 signaled 的 WR 写 CQE。来自“内存注册：lkey、rkey 与地址翻译”：一段内存注册后得到两把钥匙，本地网卡访问它用 lkey，远端访问用 rkey；远端用 (VA, rkey)（虚拟地址加 rkey）指明要读写哪里。那里讲的是网卡怎样校验并翻译一个远端地址，这里假设校验总能通过，只关心操作码带来的差别。</p>
+  <details class="more"><summary>单边语义与 PGAS 编程模型</summary><div class="body">
+    <p>PGAS（Partitioned Global Address Space，分区全局地址空间）编程模型把所有节点的内存看作一个分区的全局地址空间，每个进程可以直接 put / get 别人的分区，不需要对方配合。OpenSHMEM 和 GPU 上的 NVSHMEM 都属于这一派。</p>
+    <p>在 InfiniBand / RoCE 网络上，这种 put / get 天然对应 RDMA WRITE / READ：对端不需要 post 接收请求，对端 CPU 也不参与。具体的实现方式（由 CPU 代理发出，还是 GPU 线程直接发出）是分布式通信课程和“IBGDA：GPU 线程自己发 RDMA”的话题。</p>
+  </div></details>
+
+  <h2>定义：请求端、响应端与四个操作码</h2>
+  <p>一条 RC（Reliable Connected，可靠连接）QP 的两端，发起操作的一方叫<b>请求端</b>（requester），执行操作的一方叫<b>响应端</b>（responder）。同一个 QP 两端都可以发起，这里只看一个方向。</p>
+  <p>响应端除了 SQ，还有一个<b>接收队列 RQ</b>（Receive Queue）。应用用 <code>ibv_post_recv</code> 往 RQ 里放<b>接收请求</b>，下文简称 <b>RECV</b>。每个 RECV 带一个 <b>SGE</b> 列表（Scatter/Gather Element，一段本地缓冲：起始地址、长度、lkey），说明“下一条消息放进这几段内存”。</p>
+  <p>请求端在 SQ 里可以放四种数据操作（还有原子操作：网卡在对端内存上做一次不可分割的读-改-写，例如 fetch-and-add、compare-and-swap；这里不讲）。其中 WRITE_WITH_IMM 多带一个 <b>imm</b>（immediate data）：请求端随 WRITE 附带的一个 32 位数，响应端在 CQE 里读到它。</p>
+  <div class="tscroll"><table class="cmp">
+    <tr><th>操作码</th><th>请求里带什么</th><th>数据去向</th><th>消耗 RECV</th><th>响应端 CQE</th></tr>
+    <tr><td><code>IBV_WR_SEND</code></td><td>数据</td><td class="k-blue">队头 RECV 的 SGE</td><td class="k-blue">是</td><td class="k-teal">有（<code>IBV_WC_RECV</code>）</td></tr>
+    <tr><td><code>IBV_WR_RDMA_WRITE</code></td><td>数据 + <span class="k-yellow">(VA, rkey)</span></td><td class="k-yellow">VA 指定的内存</td><td>否</td><td>无</td></tr>
+    <tr><td><code>IBV_WR_RDMA_WRITE_WITH_IMM</code></td><td>数据 + <span class="k-yellow">(VA, rkey)</span> + 32 位 imm</td><td class="k-yellow">VA 指定的内存</td><td class="k-blue">是（缓冲不写）</td><td class="k-teal">有（<code>IBV_WC_RECV_RDMA_WITH_IMM</code>，带 imm）</td></tr>
+    <tr><td><code>IBV_WR_RDMA_READ</code></td><td><span class="k-yellow">(VA, rkey)</span>，不带数据</td><td class="k-yellow">从响应端内存读回请求端</td><td>否</td><td>无</td></tr>
+  </table></div>
+  <p>SEND 也有带 imm 的版本 <code>IBV_WR_SEND_WITH_IMM</code>，行为和 SEND 相同，只是 CQE 里多一个数，下文不单独列出。</p>
+  <p>表里其实只有两个独立的选择：数据由谁定位置（<span class="k-blue">RECV 的 SGE</span> 还是 <span class="k-yellow">(VA, rkey)</span>），以及<span class="k-blue">是否消耗 RECV</span>。响应端 CQE 这一列由后者决定：消耗 RECV 的操作（SEND、WRITE_WITH_IMM）才会产生 CQE，因为响应端的接收完成本来就是“某个 RECV 完成了”。</p>
+  <details class="more"><summary>哪些 QP 类型支持哪些操作</summary><div class="body">
+    <p>按 <code>ibv_post_send</code> 的 man page：SEND 在 UD、UC、RC 上都可用；RDMA WRITE 和 WRITE_WITH_IMM 只在 UC、RC 上可用；RDMA READ 和原子操作只在 RC 上可用（XRC，eXtended Reliable Connected，也都支持）。UD（Unreliable Datagram）没有连接，不能做 RDMA；UC（Unreliable Connected）没有确认，所以要等回复的 READ 也做不了。下文只讨论 RC。</p>
+  </div></details>
+
+  <h2>机制：响应端按操作码分派</h2>
+  <p>一个请求到达响应端，网卡按操作码走两条路之一。<span class="k-blue">消息路径</span>（SEND）：取 RQ 队头的 RECV，把数据按它的 SGE 顺序依次填进去。第 <span class="tex">i</span> 个 SGE 长 <span class="tex">\color{#000001}{\ell_i}</span>，前面各段长度之和是 <span class="tex">\color{#000001}{P_i}</span>，长 <span class="tex">\color{#000001}{L}</span> 的消息落进它的字节数是</p>
+  <div class="tex display">\color{#000001}{n_i} = \min\!\big(\color{#000001}{\ell_i},\ \max(0,\ \color{#000001}{L} - P_i)\big),\qquad \color{#000001}{P_i} = \sum_{j&lt;i} \color{#000001}{\ell_j}</div>
+  <p>前面的段填满了才轮到后面的段。这个公式只在 <span class="tex">\color{#000001}{L} \le \sum_i \color{#000001}{\ell_i}</span> 时成立；消息比 RECV 的总容量长是一个<span class="k-red">错误</span>，不会截断，也不会接着用下一个 RECV。出错时两端 QP 都进入错误状态，此后所有还没执行的 WR 和还留在 RQ 里的 RECV 都以错误完成（称为 <b>flush</b>），每一个都在自己那一端的 CQ 里留下一条<span class="k-red">错误</span> <span class="k-teal">CQE</span>。</p>
+  <p><span class="k-yellow">内存路径</span>（WRITE、READ）：请求里自带 <span class="tex">\color{#000002}{(\mathit{VA}, \mathit{rkey})}</span>，网卡校验 rkey 后直接写或读那段内存，RQ 完全不参与。WRITE_WITH_IMM 两条路都走：数据走内存路径，同时从 RQ 取走一个 RECV，只为了产生一条带 imm 的 CQE，RECV 的缓冲一个字节也不写。</p>
+  <p>归纳成一个三元组，每个操作在响应端的效果是</p>
+  <div class="tex display">\text{效果} = \big(\ \text{数据去向},\ \ \color{#000001}{\text{是否消耗 RECV}},\ \ \color{#000003}{\text{响应端 CQE}}\ \big),\qquad N_{\color{#000003}{\text{CQE}}} = N_{\text{SEND}} + N_{\text{WRITE\_WITH\_IMM}}</div>
+  <p>其中的计数公式（<span class="tex">N</span> 表示个数，<span class="tex">N_{\color{#000003}{\text{CQE}}}</span> 是响应端 CQE 的条数）只在全部操作都成功执行时成立。</p>
+  <p>RQ 为空时，需要 RECV 的操作没法执行。RC 不会丢掉它，而是回一个 <b class="k-red">RNR NAK</b>（Receiver Not Ready 的 Negative AcKnowledgement，“接收方未就绪”否定确认）：数据不落地，请求端过一会儿重发同一个请求，重发次数的上限由 QP 属性 rnr_retry 设定；请求成功时响应端回的是 <b>ACK</b>（确认）。WRITE 和 READ 不需要 RECV，RQ 空不空与它们无关。</p>
+  <p>RC 按发出顺序执行同一 QP 上的请求，所以被 RNR 的请求重发成功之前，排在它后面的请求（包括不需要 RECV 的 WRITE / READ）在响应端都不执行。这靠包序号和重传实现，见“可靠连接：PSN 与 Go-back-N 重传”。</p>
+  <details class="more"><summary>RNR NAK 与 rnr_retry</summary><div class="body">
+    <p>RNR NAK 里带着响应端 QP 的 <code>min_rnr_timer</code>，告诉请求端至少等多久再重发；请求端最多重发 <code>rnr_retry</code> 次，两者都在 <code>ibv_modify_qp</code> 里设置。<code>rnr_retry</code> 是一个 3 位字段，值 7 表示无限重试。重试次数用完时，请求端的这个 WR 以 <code>IBV_WC_RNR_RETRY_EXC_ERR</code> 完成，QP 进入错误状态。</p>
+    <p>无限重试看上去安全，代价是对端永远不 post RECV 时请求端会一直卡住，而不是报错。不少通信库靠应用层的信用（credit）机制保证“对端一定有 RECV”，RNR 只作为兜底。</p>
+  </div></details>
+  <details class="more"><summary>长度错误：两端 QP 都进入错误状态</summary><div class="body">
+    <p>SEND 比队头 RECV 的总容量长时，这个 RECV 以错误状态完成，响应端回一个 NAK，请求端的 WR 也以错误完成，两端 QP 都进入错误状态，之后的 WR 和 RECV 全部以 flush 错误完成。回哪一类 NAK、两端各报哪个状态码，不同实现的做法不一样，这里不列出。这个 RECV 缓冲里已经写进去多少也不能依赖。</p>
+  </div></details>
+  <details class="more"><summary>在 Linux 的软件实现 rxe 里看操作码怎样分派</summary><div class="body">
+    <p>rxe（Linux 内核里的软件 RoCE 实现，又叫 Soft-RoCE）的操作码表给每个操作码一组属性位。<code>RC_SEND_ONLY</code> 和 <code>RC_RDMA_WRITE_ONLY_WITH_IMMEDIATE</code> 都带 <code>RXE_RWR_MASK</code>（需要接收 WQE）和 <code>RXE_COMP_MASK</code>（产生响应端完成）；<code>RC_RDMA_WRITE_ONLY</code> 和 <code>RC_RDMA_READ_REQUEST</code> 两个都不带。响应端在 <code>check_resource()</code> 里只对带 <code>RXE_RWR_MASK</code> 的包去取 RQ 队头，取不到就走 RNR 分支，对 RC 回 RNR NAK。上面那张表的“消耗 RECV”和“响应端 CQE”两列，在源码里就是这两个位。</p>
+    <p>散布用的 <code>copy_data()</code> 按 SGE 顺序推进一个游标（当前 SGE 下标和段内偏移），当前段写满才跳到下一段；当前这个包要写的数据超过 RECV 剩余的容量时直接返回错误，这个包一个字节也不写（多包消息里前面的包已经写进去的部分不会撤回）。这正是上面 <span class="tex">\color{#000001}{n_i}</span> 公式和“不截断”在一个实现里的样子。</p>
+  </div></details>
+  <details class="more"><summary>SRQ：多个 QP 共享一个接收队列</summary><div class="body">
+    <p>每个 QP 一个 RQ 时，<span class="tex">Q</span> 个连接要预备 <span class="tex">Q</span> 份接收缓冲，其中大部分时间闲着。SRQ（Shared Receive Queue，共享接收队列）让多个 QP 从同一个队列取 RECV，用 <code>ibv_post_srq_recv</code> 投放。规则不变：SEND 和 WRITE_WITH_IMM 取 SRQ 的队头，只是队头可能被任何一个 QP 的消息取走。SRQ 低于设定的水位时，网卡可以发一个异步事件（<code>IBV_EVENT_SRQ_LIMIT_REACHED</code>）提醒应用补货。</p>
+  </div></details>
+
+  <h2>实验台</h2>
+  <p>默认脚本：响应端事先 post 了两个 RECV，#A 有两个 64 B 的 SGE，#B 是一段 256 B。#A.0、#A.1 指 #A 的第 0、1 个 SGE（下标从 0 开始，与公式里的 <span class="tex">i</span> 一致）。另外有一块注册过的 256 B 内存 W，它的 (VA, rkey) 请求端已经知道，W[a,b) 指 W 里偏移 a 到 b−1 的字节；请求端自己有一块 256 B 的本地缓冲 M，READ 读回的数据放在那里。</p>
+  <p>请求端依次发 SEND 100 B、WRITE 64 B、WRITE_WITH_IMM 32 B、SEND 40 B 和 WRITE 16 B，按发出顺序叫操作 1 到操作 5；之后响应端补 post 一个 64 B 的 RECV #C。模型里所有请求端 WR 都是 signaled，每个成功的 WR 在请求端产生一条 CQE；rkey 校验总是通过。模型里请求端重发的时机是：响应端每 post 一个 RECV，等待中的请求立刻重发一次。</p>
+  <p>每个操作到达响应端时，数据落在哪里？会不会消耗一个 RECV？响应端有没有 CQE？操作 4（SEND 40 B）的数据最后落在哪个 RECV 里，还是根本不落地？</p>
+</div>
+
+<section class="stage" id="lab" aria-label="单边与双边操作实验台">
+  <div class="stage-head">
+    <div role="group" aria-label="预设" id="presets"></div>
+    <form id="custom"><input id="customInput" aria-label="自定义脚本" placeholder="RQ 64+64, 256 | S100 W64@0 I32@64" spellcheck="false"><button class="chip" type="submit">载入</button></form>
+  </div>
+  <p class="syntax">RQ 初始 RECV（SGE 长度用 + 连，RECV 之间用逗号，- 表示空）| S100 SEND · W64@0 WRITE 到 W[0,64) · I32@64 WRITE_WITH_IMM（可加 #imm）· G64@0 READ W[0,64) 到 M[0,64) · R64+64 响应端 post RECV</p>
+  <p class="err" id="err" hidden></p>
+  <div class="ops" id="ops" aria-label="操作脚本"></div>
+  <div class="lab">
+    <div class="pane mem"><h3>响应端 · RQ（左边是队头）与内存</h3><div id="view"></div>
+      <div class="legend"><span><i class="lg-s"></i>SEND 散布的数据</span><span><i class="lg-w"></i>WRITE 写入的数据</span><span><i class="lg-e"></i>出错（内容不可依赖）</span></div>
+    </div>
+    <div class="pane"><h3 id="choicesTitle">下一步</h3><p class="nextop" id="nextop"></p><div class="choices" id="choices"></div></div>
+  </div>
+  <div class="sub">
+    <div class="pane"><h3>响应端 CQ</h3><div class="cq" id="rcq"></div></div>
+    <div class="pane mem"><h3>请求端 CQ 与本地缓冲 M</h3><div class="cq" id="scq"></div><div id="lbuf"></div></div>
+    <div class="pane logp"><h3>这一步在线上和网卡里发生什么（模型）</h3><ul class="log" id="log"></ul></div>
+  </div>
+  <div class="controls">
+    <button class="btn" id="bReset" title="重置">⟲</button>
+    <button class="btn" id="bBack" title="上一步 (←)">← 上一步</button>
+    <button class="btn primary" id="bNext" title="下一步 (→)">下一步 →</button>
+    <button class="btn" id="bEnd">跳到结尾</button>
+    <label class="toggle"><input type="checkbox" id="predict" checked> 先预测</label>
+    <span class="status" id="status" aria-live="polite"></span>
+    <span class="score" id="score"></span>
+  </div>
+</section>
+
+<div class="col">
+    <h2>默认脚本走一遍</h2>
+  <p>第 1 步 SEND 100 B 取队头 #A。代入公式，<span class="tex">\color{#000001}{n_0} = \min(\color{#000001}{64}, \color{#000001}{100}) = 64</span>，<span class="tex">\color{#000001}{n_1} = \min(\color{#000001}{64}, \color{#000001}{100} - 64) = 36</span>：数据跨两个 SGE，#A 被消耗，响应端得到一条“RECV 100B”的 CQE。RQ 是先进先出的：后 post 的 #B 不会先被用；网卡也不会只填第一个 SGE 再丢掉其余 36 B。</p>
+  <p>第 2 步 WRITE 64 B 落进 W[0,64)。RQ 里还有 #B，但 WRITE 不碰它，响应端也没有 CQE。</p>
+  <p>第 3 步 WRITE_WITH_IMM 32 B：数据落进 W[64,96)，同时取走 #B，产生一条 imm=1 的 CQE。#B 有 256 B 的缓冲，一个字节都没写；把数据画进 #B 是这一步最常见的误解。</p>
+  <p>第 4 步 SEND 40 B 到达时 RQ 已经空了：回 RNR NAK，数据不落地。它不会被悄悄丢掉，也不会覆盖已经用过的 #B。第 5 步的 WRITE 16 B 本身不需要 RECV，却排在被 RNR 的 SEND 后面，响应端暂不执行。第 6 步响应端 post #C，请求端重发的 SEND 落进 #C.0；第 7 步那个 WRITE 才写进 W[128,144)。</p>
+  <p>结束时响应端 CQ 有 3 条，正好对应消耗掉的 3 个 RECV（两次 SEND 一次 WRITE_WITH_IMM）；请求端 CQ 有 5 条，每个操作一条。两次 WRITE 留下的 80 B 数据，响应端 CPU 无从得知。</p>
+
+  <h2>实验一：消息语义与内存语义</h2>
+  <p><code>RQ - | W64@0 S64 R64</code>：RQ 一开始是空的。请求端先 WRITE 64 B 到 W[0,64)，再 SEND 同样的 64 B，最后响应端 post 一个 64 B 的 RECV。同样的 64 B，两种操作码遇到空 RQ 各会怎样？两个操作里，有几个第一次到达响应端就执行了？</p>
+  <div class="loadrow"><button class="chip" data-load="1">在实验台载入：消息语义与内存语义</button></div>
+  <p>第 1 步的 WRITE 照常落进 W，因为它要的只是 rkey；第 2 步的 SEND 被 RNR，第 3 步响应端 post 了 RECV 之后，重发才成功。两个操作里只有 1 个（WRITE）第一次到达就执行了；响应端 CQ 最后只有 1 条 CQE，来自那次 SEND。</p>
+  <p>同样的字节数，SEND 需要对端事先准备好缓冲并且付出一次 CQE 的处理，换来的是对端知道“来了一条消息”；WRITE 什么都不需要，代价是对端不知道。</p>
+
+  <h2>实验二：WRITE_WITH_IMM 遇到空 RQ</h2>
+  <p><code>RQ 64 | I32@0 I32@32 R64</code>：两次 WRITE_WITH_IMM，数据都写进 W；RQ 里只有一个 64 B 的 RECV，之后响应端再 post 一个 64 B 的 RECV。第二次 WRITE_WITH_IMM 到达时 RQ 已经空了：它的 32 B 会像 WRITE 一样一到达就写进 W，还是像 SEND 一样被挡住？两个 RECV 的缓冲最后各有多少字节？</p>
+  <div class="loadrow"><button class="chip" data-load="2">在实验台载入：WRITE_WITH_IMM 遇到空 RQ</button></div>
+  <p>第 1 步取走 #A，第 2 步 RQ 空了，被 RNR，尽管它的数据本来是要写进 W 而不是 RECV 缓冲。第 3 步补上 #B 后重发成功，这时它的 32 B 才写进 W[32,64)；响应端 CQ 最后有 2 条 CQE。两个 RECV 的 64 B 缓冲始终是空的。</p>
+  <p>所以用 WRITE_WITH_IMM 做通知时，响应端要像收 SEND 一样持续补充 RECV，只是缓冲可以很小。它的好处在于数据直接落在最终位置，CQE 里的 imm 可以编码“哪一块写完了”。</p>
+
+  <h2>实验三：先 WRITE 数据，再 SEND 通知</h2>
+  <p><code>RQ - | W200@0 S8 W16@200 R8</code>：先用 WRITE 把 200 B 写进 W，再发一个 8 B 的 SEND 当通知，接着再 WRITE 16 B 到 W[200,216)；RQ 起初是空的，最后响应端 post 一个 8 B 的 RECV。响应端看到通知的 CQE 那一刻，W 里哪些字节已经落地？</p>
+  <div class="loadrow"><button class="chip" data-load="3">在实验台载入：WRITE 后跟 SEND 通知</button></div>
+  <p>第 1 步用 WRITE 把 200 B 写进 W，第 2 步的通知遇到空 RQ，被 RNR。第 3 步的 WRITE 16 B 只能排在它后面；第 4 步响应端补上 RECV，重发的通知先完成，这时 W 里落地的是 W[0,200)；第 5 步 W[200,216) 才写入。按序执行保证了：响应端看到通知的 CQE 时，通知之前的 WRITE 一定已经落地；排在通知之后的 WRITE 不会先于通知执行。</p>
+  <p>这不是实验台的巧合。InfiniBand 规范要求，应用在下列事件之一发生之前，不能依赖 RDMA WRITE 写入的内容：带 imm 的最后一个 WRITE 包到达并完成；同一 QP 上后续的一个 SEND 到达并完成；后续的一个原子操作更新了内存。这就是“数据用 WRITE、通知用 SEND（或者干脆用 WRITE_WITH_IMM）”这一常见模式的依据。</p>
+  <details class="more"><summary>为什么跨 QP 没有这个保证，以及“轮询最后一个字节”</summary><div class="body">
+    <p>上面的保证建立在 RC 的按序执行上：同一个 QP 的请求在响应端按发出顺序执行。两个 QP 是两条独立的连接，各走各的路径、各自重传，WRITE 走 QP 1、通知走 QP 2 时，通知完全可能先到。</p>
+    <p>另一个常见做法是不发通知，让响应端 CPU 轮询缓冲的最后一个字节，看到它变了就认为整段写完。这依赖网卡按地址递增的顺序把数据写进内存，而规范并不保证这一点；它在一些硬件上能用，但属于实现行为。</p>
+  </div></details>
+
+  <h2>实验四：RDMA READ</h2>
+  <p><code>RQ - | W32@0 G128@0</code>：先 WRITE 32 B 到 W[0,32)，再 READ W[0,128) 到请求端的本地缓冲 M，RQ 是空的。READ 需不需要 RECV？哪一端会得到 CQE？M 里的 128 B 各来自哪里？</p>
+  <div class="loadrow"><button class="chip" data-load="4">在实验台载入：READ</button></div>
+  <p>RQ 是空的，READ 照样执行，不会 RNR；响应端 CQ 是空的，它的 CPU 完全不知道自己的内存被读过。请求端拿到 READ 的 CQE 时，128 B 已经在 M 里：前 32 B 是刚才 WRITE 的数据，后 96 B 是 W 里原来的内容。</p>
+  <p>READ 的请求不带数据，数据在响应里回来，所以它至少要一个完整的来回才能完成；WRITE 的数据随请求出发，单向就到。不惊动对端 CPU 的拉取只能用 READ；推送用 WRITE。</p>
+  <details class="more"><summary>READ 的并发上限，以及让后续请求等 READ 完成</summary><div class="body">
+    <p>响应端要为每个进行中的 READ 记住“还要回传哪段数据”，这类资源有限。<code>ibv_modify_qp</code> 里的 <code>max_dest_rd_atomic</code> 是响应端为进入的 READ 和原子操作准备的资源数，<code>max_rd_atomic</code> 是请求端同时在途的 READ 和原子操作数，两端要配得上。请求端到了上限就只能等，在途 READ 的个数因此也限制了 READ 的吞吐。</p>
+    <p>READ 的数据回到请求端需要时间。如果后面一个 WR 要发送刚读到的数据，就给它设 <code>IBV_SEND_FENCE</code>：在同一 SQ 上之前的 RDMA READ 和原子操作全部完成之前不开始这个 WR（fence 只等 READ 和原子操作，不等之前的 SEND / WRITE）。</p>
+  </div></details>
+
+  <h2>实验五：消息比 RECV 长</h2>
+  <p><code>RQ 64+64, 256 | S200 W8@0</code>：SEND 200 B，队头 #A 的两个 SGE 一共 <span class="tex">\color{#000001}{64 + 64 = 128}</span> B，排在后面的 #B 有 256 B；之后还有一个 WRITE 8 B。这 200 B 会落在哪里？后面的 WRITE 还会执行吗？结束时响应端 CQ 里有几条 CQE？</p>
+  <div class="loadrow"><button class="chip" data-load="5">在实验台载入：消息比 RECV 长</button></div>
+  <p>RQ 里的 #B 完全装得下，但规则只看队头：第 1 步就是<span class="k-red">长度错误</span>。网卡不会跳到 #B，不会把多出的 72 B 接着写进 #B，也不会截断成 128 B。两端 QP 进入错误状态，后面的 WRITE 8 B 不再执行；还没执行的 WR 和 RECV 全部以错误完成（flush），每个都产生一条 CQE：响应端 CQ 里有 2 条，#A 的长度错误和 #B 的 flush 错误；请求端 CQ 里也有 2 条，操作 1 的错误和操作 2 的 flush 错误。计数公式 <span class="tex">N_{\color{#000003}{\text{CQE}}} = N_{\text{SEND}} + N_{\text{WRITE\_WITH\_IMM}}</span> 在这里给出 1，因为它只描述全部成功的情形。</p>
+  <p>所以 RECV 的大小要按对端可能发来的最大消息准备。</p>
+
+  <h2>小结</h2>
+  <p class="takeaway">响应端只看操作码：<span class="k-blue">SEND</span> 取队头 RECV、按 SGE 顺序散布、产生 <span class="k-teal">CQE</span>；<span class="k-yellow">WRITE / READ</span> 按 (VA, rkey) 直接访问内存，不碰 RQ、对端无 <span class="k-teal">CQE</span>；WRITE_WITH_IMM 数据走内存路径，但也要取一个 RECV 才能产生带 imm 的 <span class="k-teal">CQE</span>。</p>
+  <ul class="plain">
+    <li>需要 RECV 的操作遇到空 RQ 会被 RNR NAK，并挡住同一 QP 上排在它后面的所有请求。</li>
+    <li>消息比队头 RECV 长是致命错误，不截断、不跨 RECV。</li>
+    <li>单边操作对端无感知；要让对端知道，用同一 QP 上的 SEND 或 WRITE_WITH_IMM 作通知。</li>
+  </ul>
+
+  <h2>接下来</h2>
+  <p>这里的请求都由 CPU 填 WQE、敲门铃。在 GPU 上，计算 kernel（在 GPU 上并行执行的函数）自己就知道哪块数据什么时候写完，最自然的做法是让 GPU 线程直接发 RDMA WRITE，不经过 CPU。WQE 和门铃怎样交给成千上万个并发线程，是“IBGDA：GPU 线程自己发 RDMA”的问题。</p>
+  <p>W 这块内存如果在显存里，网卡就要越过 PCIe（主机里连接网卡和 GPU 的总线）直接 DMA 到 GPU，见“GPUDirect RDMA：让网卡直接 DMA 到显存”。另外，实验台把“按序执行”和“RNR 后重发”当成了已知事实，它们怎样靠包序号、确认和重传实现，是“可靠连接：PSN 与 Go-back-N 重传”的内容。</p>
+
+  <!-- generated by courses/build_nav.py from the course manifest; do not hand-edit -->
+  <nav class="dag" aria-label="课程图"><!--DAGNAV--><div class="row"><span class="lbl">前置</span><a href="https://claude.ai/artifact/35wswfBdYCQa1oPGtqD55g">内存注册：lkey、rkey 与地址翻译</a></div><div class="row"><span class="lbl">后续</span><a href="https://claude.ai/artifact/Sazp6gDo9qFBDDB46XPyzi">IBGDA：GPU 线程自己发 RDMA</a></div><div class="row"><span class="lbl">课程图</span><a href="https://claude.ai/artifact/189ok5G174EYoZ7TNtBHQY">高性能网络与互联课程</a></div><!--/DAGNAV--></nav>
+</div>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
+<script id="logic">
+// ---- pure logic: no DOM. Responder-side model of one RC QP: RQ of RECV WQEs, memory window W (rkey), requester buffer M, two CQs. ----
+const WSIZE=256, LSIZE=256, MAXSGE=256;
+const NAMES='ABCDEFGHIJ';
+function parseInput(src){
+  const m=/^\s*RQ\s*([^|｜]*)[|｜](.*)$/i.exec(src);
+  if(!m) throw new Error('格式是“RQ 初始 RECV 列表 | 操作串”，例如 RQ 64+64, 256 | S100 W64@0');
+  const rqSrc=m[1].trim(), opSrc=m[2].trim();
+  const sgeList=(t,where)=>{ if(!/^\d+(\+\d+)*$/.test(t)) throw new Error(where+' “'+t+'” 应写成 SGE 长度用 + 连接，例如 64+64');
+    const xs=t.split('+').map(Number);
+    if(xs.length>3) throw new Error(where+' “'+t+'” 有 '+xs.length+' 个 SGE，最多 3 个');
+    if(xs.some(x=>x<1||x>MAXSGE)) throw new Error(where+' “'+t+'” 里每个 SGE 要在 1 到 '+MAXSGE+' 字节之间');
+    return xs; };
+  const rq0=(rqSrc===''||rqSrc==='-'||rqSrc==='无')?[]:rqSrc.split(/[,，]\s*/).map(t=>sgeList(t.trim(),'初始 RECV'));
+  const toks=opSrc.split(/[\s,，]+/).filter(Boolean);
+  if(!toks.length) throw new Error('操作串是空的，例如 RQ 64 | S40');
+  if(toks.length>14) throw new Error('操作串最多 14 个操作，现在有 '+toks.length+' 个');
+  let nImm=0;
+  const ops=toks.map(t=>{
+    let r;
+    if((r=/^S(\d+)$/i.exec(t))){ const len=+r[1]; if(len<1||len>1024) throw new Error('SEND “'+t+'” 的长度要在 1 到 1024 字节之间'); return {k:'S',len}; }
+    if((r=/^([WIG])(\d+)@(\d+)(?:#(\d+))?$/i.exec(t))){ const k=r[1].toUpperCase(), len=+r[2], off=+r[3];
+      if(r[4]!==undefined&&k!=='I') throw new Error('“'+t+'”：只有 WRITE_WITH_IMM（I）能带 #imm');
+      if(len<1) throw new Error('“'+t+'” 的长度至少 1 字节');
+      if(off+len>WSIZE) throw new Error('“'+t+'” 越出了 W：偏移 '+off+' + 长度 '+len+' > '+WSIZE+'（越界检查是“内存注册：lkey、rkey 与地址翻译”的内容）');
+      const o={k,len,off}; if(k==='I'){ nImm++; o.imm=r[4]!==undefined?+r[4]:nImm; } return o; }
+    if((r=/^R(.+)$/i.exec(t))) return {k:'R',sges:sgeList(r[1],'RECV')};
+    throw new Error('不认识的操作 “'+t+'”：可用 S100（SEND）、W64@0（WRITE）、I32@64（WRITE_WITH_IMM，可加 #imm）、G64@0（READ）、R64+64（响应端 post RECV）');
+  });
+  const nRecv=rq0.length+ops.filter(o=>o.k==='R').length;
+  if(nRecv>NAMES.length) throw new Error('RECV 一共最多 '+NAMES.length+' 个，现在有 '+nRecv+' 个');
+  return {rq0,ops};
+}
+const OPNAME={S:'SEND',W:'RDMA WRITE',I:'WRITE_WITH_IMM',G:'RDMA READ'};
+const tagOf=(op,j)=>op.k+(j+1);          // internal byte tag (the oracle builds the same form)
+const nameOf=j=>'操作 '+(j+1);            // what the page shows: the op's number in issue order
+function opDesc(op){ if(op.k==='S') return `SEND ${op.len}B`; if(op.k==='W') return `RDMA WRITE ${op.len}B → W[${op.off},${op.off+op.len})`;
+  if(op.k==='I') return `WRITE_WITH_IMM ${op.len}B → W[${op.off},${op.off+op.len})，imm=${op.imm}`; return `RDMA READ ${op.len}B：W[${op.off},${op.off+op.len}) → M[${op.off},${op.off+op.len})`; }
+const capOf=r=>r.sges.reduce((a,b)=>a+b,0);
+// scatter rule: n_i = min(l_i, max(0, L - P_i))
+function scatter(sges,len){ let P=0; return sges.map(l=>{ const n=Math.min(l,Math.max(0,len-P)); P+=l; return n; }); }
+
+// ---- the prediction: four slots with the SAME options at every step (nothing about the step's answer is in the option set) ----
+const SLOTS=[
+  {key:'res', title:'结果', opts:[['exec','执行'],['rnr','回 RNR NAK'],['held','暂不执行，数据暂不落地'],['len','长度错误']]},
+  {key:'data',title:'数据去向',opts:[['sge','队头 RECV 的 SGE'],['W','W 中 VA 指定的位置'],['read','从 W 读回请求端缓冲 M']]},
+  {key:'recv',title:'RECV',opts:[['yes','消耗队头 RECV'],['no','不消耗']]},
+  {key:'cqe', title:'响应端 CQE',opts:[['yes','有'],['no','无']]}];
+// the other three slots are asked only when the learner's own 结果 pick is 执行; they are not part of the answer otherwise
+function answerOf(t){
+  switch(t.kind){
+    case 'send': { const p=t.data.parts[0].pieces; return {res:'exec',data:'sge',recv:'yes',cqe:'yes',sc:p.length>1?p.join('+'):null}; }
+    case 'write': return {res:'exec',data:'W',recv:'no',cqe:'no',sc:null};
+    case 'wimm': return {res:'exec',data:'W',recv:'yes',cqe:'yes',sc:null};
+    case 'read': return {res:'exec',data:'read',recv:'no',cqe:'no',sc:null};
+    default: return {res:t.kind,data:null,recv:null,cqe:null,sc:null};   // rnr, held, len
+  }
+}
+const ansKey=a=>[a.res,a.data,a.recv,a.cqe,a.sc].join('|');
+// typed scatter answer: byte counts per SGE, "64+36" (trailing empty SGEs may be left out)
+function normSc(t){ if(t==null) return null; const xs=String(t).trim().split(/[\s+,，、]+/).filter(Boolean);
+  if(!xs.length||xs.some(x=>!/^\d+$/.test(x))) return null; const n=xs.map(Number); while(n.length>1&&n[n.length-1]===0) n.pop(); return n.join('+'); }
+function grade(ans,pick){
+  if(!pick||pick.res!==ans.res) return false;
+  if(ans.res!=='exec') return true;
+  if(pick.data!==ans.data||pick.recv!==ans.recv||pick.cqe!==ans.cqe) return false;
+  return ans.sc===null||normSc(pick.sc)===normSc(ans.sc);
+}
+// first-attempt-only score record: k -> {pick, ok} or {skipped:true}; 'pre' -> the opening question
+function makeRecord(){
+  const m=new Map(); let preShown=false;
+  return {
+    has:k=>m.has(k), get:k=>m.get(k), clear:()=>{ m.clear(); preShown=false; },
+    answer:(k,ok,pick)=>{ if(!m.has(k)) m.set(k,{ok,pick}); return m.get(k); },   // a second answer never replaces the first
+    skip:k=>{ if(!m.has(k)) m.set(k,{skipped:true}); },
+    revealPre:()=>{ preShown=true; },
+    score:(states)=>{ let ok=0,n=0; m.forEach((r,kk)=>{ if(r.skipped) return; if(kk==='pre'){ if(!preShown) return; } else if(states[kk].auto) return; n++; if(r.ok) ok++; }); return {ok,n}; }
+  };
+}
+
+// ---- the true rule for one requester op arriving at the responder ----
+function truth(op,s){
+  const head=s.rq.length?s.recvs[s.rq[0]]:null;
+  if(op.k==='S'){
+    if(!head) return {kind:'rnr'};
+    if(op.len>capOf(head)) return {kind:'len',cap:capOf(head)};
+    return {data:{parts:[{name:head.name,pieces:scatter(head.sges,op.len)}]},kind:'send'};
+  }
+  if(op.k==='W') return {kind:'write'};
+  if(op.k==='I') return head?{kind:'wimm'}:{kind:'rnr'};
+  return {kind:'read'};
+}
+function cloneS(s){ return {rq:s.rq.slice(), recvs:Object.fromEntries(Object.entries(s.recvs).map(([k,v])=>[k,{...v,fill:v.fill.map(f=>f.slice())}])),
+  W:s.W.slice(), L:s.L.slice(), rcq:s.rcq.slice(), scq:s.scq.slice(), pend:s.pend, queue:s.queue.slice(), lastUsed:s.lastUsed, err:s.err, ev:[], changed:[], nRecv:s.nRecv, lastRnr:s.lastRnr}; }
+function postRecv(s,sges){ const name='#'+NAMES[s.nRecv++]; s.recvs[name]={name,sges:sges.slice(),fill:sges.map(()=>[]),st:'posted'}; s.rq.push(name); return name; }
+// apply the true rule; returns result summary (detail = the concrete outcome shown once the step is revealed)
+function apply(op,j,s,t){
+  const tag=tagOf(op,j), nm0=nameOf(j);
+  if(t.kind==='rnr'){ s.pend=j; s.lastRnr=j; s.ev.push({c:'wire',d:'请求端→',t:`${OPNAME[op.k]} ${op.len}B`},{c:'err',d:'←响应端',t:'RNR NAK（RQ 为空，附带最短等待时间）'});
+    return {kind:'rnr',j,detail:`RQ 为空：回 RNR NAK，数据不落地；${nm0} 等 RECV 出现后重发`}; }
+  if(t.kind==='len'){ const nm=s.rq.shift(); s.recvs[nm].st='err'; s.lastUsed=nm; s.changed.push(nm); s.err=true;
+    s.rcq.push({t:`${nm} 错误`,err:true,j}); s.scq.push({t:`${nm0} 错误`,err:true,j});
+    s.ev.push({c:'wire',d:'请求端→',t:`SEND ${op.len}B`},{c:'err',d:'←响应端',t:`NAK：${op.len}B > ${nm} 容量 ${t.cap}B`},{c:'err',d:'两端',t:'QP 进入错误状态'});
+    // flush: every RECV still in the RQ completes with an error CQE
+    s.rq.splice(0).forEach(nm2=>{ s.recvs[nm2].st='flush'; s.changed.push(nm2); s.rcq.push({t:`${nm2} flush 错误`,err:true,flush:true,j});
+      s.ev.push({c:'err',d:'响应端网卡',t:`${nm2} 以 flush 错误完成，写一条错误 CQE`}); });
+    return {kind:'len',j,recv:nm,cap:t.cap,detail:`${op.len}B > 队头 ${nm} 的容量 ${t.cap}B：${nm} 以错误完成，两端 QP 进入错误状态`}; }
+  if(t.kind==='send'){ const nm=s.rq.shift(), r=s.recvs[nm], p=t.data.parts[0].pieces; r.st='used'; s.lastUsed=nm; s.changed.push(nm);
+    p.forEach((n,i)=>{ if(n>0) r.fill[i].push({off:0,len:n,tag,src:0}); });
+    s.rcq.push({t:`RECV ${nm} ${op.len}B`,j}); s.scq.push({t:`${nm0} SEND`,j});
+    s.ev.push({c:'wire',d:'请求端→',t:`SEND ${op.len}B`},{c:'lmsg',d:'响应端网卡',t:`按 ${nm} 的 SGE 依次散布：${p.join(' + ')}`},{c:'lcqe',d:'响应端网卡',t:'写接收 CQE'},{c:'wire',d:'←响应端',t:'ACK'});
+    return {kind:'send',j,recv:nm,pieces:p,detail:p.map((n,i)=>`${nm}.${i} ← ${n}B`).join('，')+`；消耗 ${nm}；响应端 CQE：RECV ${op.len}B`}; }
+  if(t.kind==='write'||t.kind==='wimm'){ s.W.push({off:op.off,len:op.len,tag}); s.changed.push('W');
+    s.ev.push({c:'wire',d:'请求端→',t:`${OPNAME[op.k]} ${op.len}B，带 (VA, rkey)`},{c:'dw',d:'响应端网卡',t:`DMA 写 W[${op.off},${op.off+op.len})`});
+    let recv=null, detail=`W[${op.off},${op.off+op.len}) ← ${op.len}B；不碰 RQ，响应端无 CQE`;
+    if(t.kind==='wimm'){ recv=s.rq.shift(); s.recvs[recv].st='imm'; s.lastUsed=recv; s.changed.push(recv); s.rcq.push({t:`RECV_RDMA_WITH_IMM ${recv} imm=${op.imm}`,j});
+      s.ev.push({c:'lcqe',d:'响应端网卡',t:`消耗 ${recv}（不写它的缓冲），写 CQE imm=${op.imm}`});
+      detail=`W[${op.off},${op.off+op.len}) ← ${op.len}B；消耗 ${recv}（缓冲一个字节也不写）；响应端 CQE：imm=${op.imm}`; }
+    s.scq.push({t:`${nm0} ${op.k==='I'?'WRITE_WITH_IMM':'WRITE'}`,j}); s.ev.push({c:'wire',d:'←响应端',t:'ACK'});
+    return {kind:t.kind,j,off:op.off,len:op.len,recv,detail}; }
+  // read: M[off,off+len) takes the bytes of W[off,off+len) (unwritten bytes copy the blank)
+  s.L.push({off:op.off,len:op.len,tag:null});
+  for(const g of s.W){ const a=Math.max(g.off,op.off), b=Math.min(g.off+g.len,op.off+op.len); if(a<b) s.L.push({off:a,len:b-a,tag:g.tag}); }
+  s.changed.push('L'); s.scq.push({t:`${nm0} READ`,j});
+  s.ev.push({c:'wire',d:'请求端→',t:`READ 请求，带 (VA, rkey)，无数据`},{c:'dr',d:'响应端网卡',t:`DMA 读 W[${op.off},${op.off+op.len})`},{c:'wire',d:'←响应端',t:`READ 响应 ${op.len}B`},{c:'dw',d:'请求端网卡',t:`DMA 写 M[${op.off},${op.off+op.len})，再写请求端 CQE`});
+  return {kind:'read',j,off:op.off,len:op.len,detail:`W[${op.off},${op.off+op.len}) → M[${op.off},${op.off+op.len})；不碰 RQ，响应端无 CQE`};
+}
+// states[k] = what is shown before step k+1; states[k].ans moves k -> k+1.
+// auto: shown but not asked (a near-repeat of a prediction already made): every held op after the first one behind the same RNR,
+// and every replayed WRITE / READ once the RNR'd op got through (they cannot depend on the RQ).
+function trace(inp){
+  const ops=inp.ops;
+  let s={rq:[],recvs:{},W:[],L:[],rcq:[],scq:[],pend:null,queue:[],lastUsed:null,err:false,ev:[],changed:[],nRecv:0,lastRnr:null};
+  inp.rq0.forEach(sg=>postRecv(s,sg));
+  const states=[], checkpoints={};
+  let heldAsked=false;
+  const pushStep=(snapBase,desc,opIdx,t,result,info)=>{
+    const snap=cloneS(snapBase); snap.ev=snapBase.ev; snap.changed=snapBase.changed; snap.desc=desc; snap.opIdx=opIdx;
+    snap.ans=answerOf(t); snap.rule=ansKey(snap.ans); snap.result=result; snap.detail=result.detail;
+    snap.auto=!!info.auto; snap.scN=info.scN||0; snap.emptyAtArrival=!!info.empty; snap.op=info.op; states.push(snap); };
+  // op j arrives at the responder. s = state shown before the step (unchanged); pre = s plus anything that happens first in the same step (RECV posts)
+  const exec=(j,pre,descPrefix,isRetry,opIdx,replay)=>{
+    const op=ops[j], n=cloneS(pre); n.ev=pre.ev.slice(); n.changed=pre.changed.slice();
+    const head=pre.rq.length?pre.recvs[pre.rq[0]]:null;
+    const t=truth(op,pre);
+    const r=apply(op,j,n,t); r.retry=isRetry; r.replay=!!replay;
+    if(r.kind==='rnr') heldAsked=false;
+    const auto=!!replay&&(op.k==='W'||op.k==='G');
+    pushStep(s,descPrefix+(isRetry?`请求端重发被 RNR 的 ${nameOf(j)}：`:replay?`之前排队的 ${nameOf(j)}：`:`${nameOf(j)}：`)+opDesc(op),opIdx,t,r,
+      {auto,scN:op.k==='S'&&head?head.sges.length:0,empty:!head,op:op.k});
+    s=n; };
+  // after a fatal error: every WR not yet executed (queued behind, or not yet issued) and every RECV posted later completes with a flush error
+  const flushRest=from=>{
+    s.queue.splice(0).forEach(q=>{ s.scq.push({t:`${nameOf(q)} flush 错误`,err:true,flush:true,j:q}); s.ev.push({c:'err',d:'请求端网卡',t:`${nameOf(q)} 以 flush 错误完成`}); });
+    for(let q=from;q<ops.length;q++){
+      if(ops[q].k==='R'){ const nm='#'+NAMES[s.nRecv++]; s.rcq.push({t:`${nm} flush 错误`,err:true,flush:true,j:q});   // never enters the RQ
+        s.ev.push({c:'err',d:'响应端应用',t:`ibv_post_recv：${nm}，立即以 flush 错误完成`}); }
+      else { s.scq.push({t:`${nameOf(q)} flush 错误`,err:true,flush:true,j:q}); s.ev.push({c:'err',d:'请求端网卡',t:`${nameOf(q)} 以 flush 错误完成，不再发出`}); }
+    } };
+  let i=0;
+  while(true){
+    if(s.err){ flushRest(i); break; }
+    if(s.pend===null&&s.queue.length){ const pre=cloneS(s); const j=pre.queue.shift(); exec(j,pre,'',false,[j],true); continue; }
+    checkpoints[i]=cloneS(s);
+    if(i>=ops.length) break;
+    const op=ops[i];
+    if(op.k==='R'){
+      const pre=cloneS(s); const posted=[], idx=[]; let q=i;
+      while(q<ops.length&&ops[q].k==='R'&&(s.pend===null||q===i)){ posted.push(postRecv(pre,ops[q].sges)+'('+ops[q].sges.join('+')+')'); idx.push(q); q++; }
+      pre.ev=posted.map(p=>({c:'none',d:'响应端应用',t:`ibv_post_recv：${p}（无网络事务）`})); pre.changed=posted.map(p=>p.split('(')[0]);
+      const prefix=`响应端 post RECV ${posted.join('、')}；然后 `;
+      if(s.pend!==null){ const j=s.pend; i=q; pre.pend=null; exec(j,pre,prefix,true,idx.concat([j]),false); continue; }
+      if(q>=ops.length) throw new Error('脚本末尾的 RECV 后面没有操作会用到它：在它后面加一个操作，或者删掉它');
+      i=q+1; exec(q,pre,prefix,false,idx.concat([q]),false); continue;
+    }
+    i++;
+    if(s.pend!==null){ // held behind the RNR'd op (RC executes in order): model
+      const j=i-1, n=cloneS(s); n.queue.push(j);
+      n.ev=[{c:'wire',d:'请求端→',t:`${OPNAME[op.k]}：排在 ${nameOf(s.pend)} 之后，响应端不执行（模型）`}];
+      pushStep(s,`${nameOf(j)}：`+opDesc(op),[j],{kind:'held'},{kind:'held',j,detail:`排在被 RNR 的 ${nameOf(s.pend)} 后面：响应端暂不执行，数据不落地`},
+        {auto:heldAsked,scN:0,empty:s.rq.length===0,op:op.k});
+      heldAsked=true; s=n; continue;
+    }
+    const pre=cloneS(s); exec(i-1,pre,'',false,[i-1],false);
+  }
+  const fin=cloneS(s); fin.done=true; fin.opIdx=[]; fin.ev=s.ev; fin.changed=s.changed; states.push(fin);
+  return {states,checkpoints,ops};
+}
+// ---- presets: the default plus one per experiment. auto = steps that repeat a prediction the default already asks.
+// pre = the aggregate question asked before step 1 (scored only at the end). Each preset asks its own; a preset without one
+// (and any custom script) asks the responder-CQE count. Choice questions return the answer's LABEL; build() shuffles the choices.
+const firstArrival=(T,j)=>T.states.find(x=>!x.done&&x.result&&x.result.j===j&&!x.result.retry&&!x.result.replay);
+const DEF_PRE_CH=['#A（接在操作 1 的数据后面）','#B','#C','不落地，被丢弃'];
+const EXP2_PRE_CH=['到达时立即写入，它只写 W，用不着 RECV','响应端补 post RECV 之后才写入','永远不写入，请求端的 WR 以错误完成'];
+const EXP3_PRE_CH=['什么都还没落地','W[0,200)','W[200,216)','W[0,216)'];
+const PRESET_CFG=[
+  {name:'默认脚本',src:'RQ 64+64, 256 | S100 W64@0 I32@64 S40 W16@128 R64',
+    pre:{q:'操作 4（SEND 40 B）的数据最后落在哪里？',choices:DEF_PRE_CH,
+      ansOf:T=>{ const f=T.states.at(-1); const hit=Object.keys(f.recvs).filter(nm=>f.recvs[nm].fill.some(fl=>fl.some(g=>g.tag==='S4')));
+        if(!hit.length) return DEF_PRE_CH[3]; if(hit.length>1) return null; return hit[0]==='#A'?DEF_PRE_CH[0]:hit[0]; },
+      reveal:'#B 已被操作 3 的 WRITE_WITH_IMM 取走（缓冲没写），操作 4 到达时 RQ 为空、被 RNR；响应端 post #C 之后它重发成功，40 B 落进 #C.0。'}},
+  {name:'消息与内存语义',src:'RQ - | W64@0 S64 R64',auto:[1,2],
+    pre:{kind:'num',q:'操作 1（WRITE）和操作 2（SEND）里，有几个在第一次到达响应端时就执行了？',
+      ansOf:T=>[0,1].filter(j=>['send','write','wimm','read'].includes(firstArrival(T,j).result.kind)).length,
+      reveal:'只有 WRITE。SEND 第一次到达时 RQ 为空，被 RNR，等响应端 post RECV 之后才成功。'}},
+  {name:'IMM 遇到空 RQ',src:'RQ 64 | I32@0 I32@32 R64',auto:[0,2],
+    pre:{q:'操作 2（第二次 WRITE_WITH_IMM）的 32 B 什么时候写进 W？',choices:EXP2_PRE_CH,
+      ansOf:T=>{ const k=T.states.findIndex((x,q)=>q+1<T.states.length&&!flat(x.W,WSIZE).includes('I2')&&flat(T.states[q+1].W,WSIZE).includes('I2'));
+        if(k<0) return EXP2_PRE_CH[2]; if(firstArrival(T,1)===T.states[k]) return EXP2_PRE_CH[0];
+        return T.states[k].opIdx.some(q=>T.inp.ops[q].k==='R')?EXP2_PRE_CH[1]:null; },
+      reveal:'它第一次到达时 RQ 已空，被 RNR，数据也不落地；响应端 post 第二个 RECV 之后重发，才写进 W。'}},
+  {name:'WRITE 后 SEND 通知',src:'RQ - | W200@0 S8 W16@200 R8',auto:[0,1,2,3],
+    pre:{q:'响应端读到通知（操作 2 的 SEND）的 CQE 那一刻，W 中已经落地的字节是？',choices:EXP3_PRE_CH,
+      ansOf:T=>{ const st=T.states.find(x=>x.rcq.length>0); const a=flat(st.W,WSIZE); const idx=[]; a.forEach((x,i)=>{ if(x!=='.') idx.push(i); });
+        if(idx.length&&idx.at(-1)+1-idx[0]!==idx.length) return null; return idx.length?`W[${idx[0]},${idx.at(-1)+1})`:EXP3_PRE_CH[0]; },
+      reveal:'第 4 步通知的 CQE 出现时，W[0,200) 已经落地，W[200,216) 要到第 5 步才写入。'}},
+  {name:'READ',src:'RQ - | W32@0 G128@0',auto:[0]},
+  {name:'消息比 RECV 长',src:'RQ 64+64, 256 | S200 W8@0'}];
+const PRESET_SRC=PRESET_CFG.map(p=>p.src);
+// seeded Fisher-Yates keyed on the script text: the answer's position in a choice question is not fixed
+function seededPerm(n,key){ let h=2166136261>>>0; for(const ch of String(key)){ h^=ch.codePointAt(0); h=Math.imul(h,16777619)>>>0; }
+  const p=[...Array(n).keys()]; for(let i=n-1;i>0;i--){ h=(Math.imul(h,1103515245)+12345)>>>0; const j=(h>>>16)%(i+1); [p[i],p[j]]=[p[j],p[i]]; } return p; }
+// build a playable trace: trace + preset overrides + the opening question
+function build(src,cfg){
+  const inp=parseInput(src), T=trace(inp); T.inp=inp;
+  (cfg&&cfg.auto||[]).forEach(k=>{ T.states[k].auto=true; });
+  const fin=T.states.at(-1);
+  if(cfg&&cfg.pre&&cfg.pre.kind==='num') T.pre={q:cfg.pre.q,kind:'num',ans:cfg.pre.ansOf(T),reveal:cfg.pre.reveal};
+  else if(cfg&&cfg.pre){ const perm=seededPerm(cfg.pre.choices.length,src.trim()), ch=perm.map(q=>cfg.pre.choices[q]);
+    T.pre={q:cfg.pre.q,kind:'choice',choices:ch,ans:ch.indexOf(cfg.pre.ansOf(T)),reveal:cfg.pre.reveal}; }
+  else T.pre={q:'整个脚本结束时，响应端 CQ 里一共有几条 CQE？',kind:'num',ans:fin.rcq.length,reveal:`结束时响应端 CQ 有 ${fin.rcq.length} 条 CQE。`,cqeCount:true};
+  return T;
+}
+function gradePre(pre,val){ if(pre.kind==='num'){ const t=String(val).trim(); return /^\d+$/.test(t)&&+t===pre.ans; } return +val===pre.ans; }
+
+// ---- independent oracle: byte arrays + a requester SQ drained in order ----
+function oracle(inp){
+  const recv={}, rq=[]; let nr=0;
+  const W=Array(WSIZE).fill('.'), L=Array(LSIZE).fill('.'); const rcq=[], scq=[]; const sq=[]; let dead=false;
+  const post=sg=>{ const nm='#'+NAMES[nr++]; recv[nm]={buf:sg.map(l=>Array(l).fill('.')),st:'posted'}; rq.push(nm); };
+  inp.rq0.forEach(post);
+  const snaps={};
+  const snap=()=>({rq:rq.slice(),W:W.join(),L:L.join(),bufs:Object.keys(recv).sort().map(k=>k+':'+recv[k].st+':'+recv[k].buf.map(b=>b.join('')).join('/')).join(';'),rcq:rcq.join(';'),scq:scq.join(';'),dead,stuck:sq.length?sq[0]:null});
+  const drain=()=>{ while(sq.length&&!dead){ const j=sq[0], op=inp.ops[j], tag=op.k+(j+1);
+      if((op.k==='S'||op.k==='I')&&!rq.length) return;          // RNR: stays at the head, everything behind waits
+      sq.shift();
+      if(op.k==='S'){ const nm=rq.shift(), r=recv[nm]; const tot=r.buf.reduce((a,b)=>a+b.length,0);
+        if(op.len>tot){ r.st='err'; rcq.push(nm+'!'); scq.push(tag+'!'); dead=true;
+          while(rq.length){ const n2=rq.shift(); recv[n2].st='flush'; rcq.push(n2+'!'); }          // flush the RQ
+          while(sq.length){ const q=sq.shift(); scq.push(inp.ops[q].k+(q+1)+'!'); }              // flush the SQ
+          return; }
+        let b=0,o=0; for(let x=0;x<op.len;x++){ while(o>=r.buf[b].length){ b++; o=0; } r.buf[b][o++]=tag; } r.st='used'; rcq.push('recv:'+nm+':'+op.len); scq.push(tag); }
+      else if(op.k==='W'||op.k==='I'){ for(let x=op.off;x<op.off+op.len;x++) W[x]=tag; if(op.k==='I'){ const nm=rq.shift(); recv[nm].st='imm'; rcq.push('imm:'+nm+':'+op.imm); } scq.push(tag); }
+      else { for(let x=op.off;x<op.off+op.len;x++) L[x]=W[x]; scq.push(tag); } } };
+  snaps[0]=snap();
+  inp.ops.forEach((op,j)=>{ if(dead){ if(op.k==='R') rcq.push('#'+NAMES[nr++]+'!'); else scq.push(op.k+(j+1)+'!');
+      snaps[j+1]=snap(); return; } if(op.k==='R') post(op.sges); else sq.push(j); drain(); snaps[j+1]=snap(); });
+  return snaps;
+}
+// flatten the trace's segment lists to the same byte form as the oracle
+function flat(segs,size){ const a=Array(size).fill('.'); for(const g of segs) for(let x=g.off;x<g.off+g.len;x++) a[x]=g.tag===null?'.':g.tag; return a; }
+function view(s,ops){
+  const bufs=Object.keys(s.recvs).sort().map(k=>{ const r=s.recvs[k]; return k+':'+(r.st)+':'+r.sges.map((l,i)=>flat(r.fill[i],l).join('')).join('/'); }).join(';');
+  const rcq=s.rcq.map(e=>{ const op=ops[e.j]; if(e.err) return e.t.split(' ')[0]+'!'; return op.k==='S'?'recv:'+e.t.split(' ')[1]+':'+op.len:'imm:'+e.t.split(' ')[1]+':'+op.imm; }).join(';');
+  const scq=s.scq.map(e=>e.err?tagOf(ops[e.j],e.j)+'!':tagOf(ops[e.j],e.j)).join(';');
+  const stuck=s.pend!==null?s.pend:(s.queue.length?s.queue[0]:null);
+  return {rq:s.rq.slice(),W:flat(s.W,WSIZE).join(),L:flat(s.L,LSIZE).join(),bufs,rcq,scq,dead:s.err,stuck};
+}
+// answer key re-derived from what changed between states[k] and states[k+1] (independent of truth()/answerOf())
+function keyFromDelta(st,nx){
+  if(nx.err&&!st.err) return 'len';
+  if(nx.pend!==null&&st.pend===null) return 'rnr';
+  if(nx.queue.length>st.queue.length&&nx.pend!==null) return 'held';
+  const used=x=>Object.values(x.recvs).filter(r=>r.st!=='posted').length;
+  const recv=used(nx)>used(st)?'yes':'no';
+  const cqe=nx.rcq.length>st.rcq.length?'yes':'no';
+  const filled=x=>Object.values(x.recvs).reduce((a,r)=>a+r.fill.reduce((b,f)=>b+f.length,0),0);
+  const data=nx.L.length>st.L.length?'read':nx.W.length>st.W.length?'W':filled(nx)>filled(st)?'sge':'?';
+  return ['exec',data,recv,cqe].join('|');
+}
+// learner policies used to check that the prediction cannot be answered from the UI alone
+const ALL_TUPLES=(()=>{ const out=[{res:'rnr'},{res:'held'},{res:'len'}];
+  for(const d of SLOTS[1].opts) for(const r of SLOTS[2].opts) for(const c of SLOTS[3].opts) out.push({res:'exec',data:d[0],recv:r[0],cqe:c[0]}); return out; })();
+function guesserStats(steps){ // steps: [{ans, op, empty}] of scored steps in order
+  const n=steps.length, acc=f=>steps.filter((x,i)=>grade(x.ans,f(x,i))).length/n;
+  const constant=ALL_TUPLES.map(t=>({t,a:acc(()=>t)})).sort((a,b)=>b.a-a.a);
+  const prevAns=(x,i)=>i?{...steps[i-1].ans}:ALL_TUPLES[0];
+  // the mechanism itself, minus the scatter numbers: opcode + whether the RQ is empty + whether an RNR is pending
+  // named fixed-option guessers (each is one fixed tuple, so each is ≤ bestConst; reported for the record)
+  const per=f=>Object.fromEntries(SLOTS.map(sl=>[sl.key,f(sl)]));
+  const longest=per(sl=>sl.opts.reduce((a,b)=>b[1].length>a[1].length?b:a)[0]);
+  const chars=t=>new Set([...t.replace(/\s/g,'')]);
+  const shared=per(sl=>{ const sc=sl.opts.map(o=>{ const c=chars(o[1]); return sl.opts.reduce((a,p)=>p===o?a:a+[...chars(p[1])].filter(x=>c.has(x)).length,0); }); return sl.opts[sc.indexOf(Math.max(...sc))][0]; });
+  const major=per(sl=>{ const h={}; steps.forEach(x=>{ const v=x.ans[sl.key]; if(v!=null) h[v]=(h[v]||0)+1; }); return Object.keys(h).sort((a,b)=>h[b]-h[a])[0]||sl.opts[0][0]; });
+  return {n,bestConst:constant[0].a,bestConstTuple:ansKey({...constant[0].t,sc:null}),firstOpts:acc(()=>per(sl=>sl.opts[0][0])),lastOpts:acc(()=>per(sl=>sl.opts.at(-1)[0])),
+    longest:acc(()=>longest),longestTuple:ansKey({...longest,sc:null}),mostShared:acc(()=>shared),sharedTuple:ansKey({...shared,sc:null}),majority:acc(()=>major),majorityTuple:ansKey({...major,sc:null}),repeatPrev:acc(prevAns)};
+}
+function selfTest(log){
+  const fails=[]; const scoredPre=[], scoredRnd=[]; let inPresets=true;
+  const check=(src,cfg)=>{ let T; try{ T=build(src,cfg); }catch(e){ return null; } const inp=T.inp; const O=oracle(inp);
+    for(const i in T.checkpoints){ const c=T.checkpoints[i]; if(!c) continue; const a=JSON.stringify(view(c,inp.ops)), b=JSON.stringify(O[i]);
+      if(a!==b) fails.push(`${src} @${i}: trace/oracle differ`); }
+    const fv=JSON.stringify(view(T.states.at(-1),inp.ops)), fo=JSON.stringify(O[inp.ops.length]); if(fv!==fo) fails.push(`${src} final: trace/oracle differ`);
+    let prevHeldScored=false;
+    T.states.slice(0,-1).forEach((st,k)=>{
+      const nx=T.states[k+1], nR=st.opIdx.filter(q=>inp.ops[q].k==='R').length;
+      if(Object.keys(nx.recvs).length-Object.keys(st.recvs).length!==nR) fails.push(`${src} #${k}: RECV posted outside its own step`);
+      if(st.result.kind==='rnr'&&!(nx.pend===st.result.j&&(nx.rq.length===0))) fails.push(`${src} #${k}: RNR not visible in the next state`);
+      // answer key vs the state delta
+      const dk=keyFromDelta(st,nx), ak=st.ans.res==='exec'?[st.ans.res,st.ans.data,st.ans.recv,st.ans.cqe].join('|'):st.ans.res;
+      if(dk!==ak) fails.push(`${src} #${k}: answer ${ak} but the state changed as ${dk}`);
+      if(st.ans.sc!==null){ const nm=st.result.recv, got=nx.recvs[nm].fill.map(f=>f.reduce((a,g)=>a+g.len,0)).join('+'); if(got!==st.ans.sc) fails.push(`${src} #${k}: scatter key ${st.ans.sc} vs buffer ${got}`); }
+      if((st.ans.sc!==null)!==(st.ans.data==='sge'&&st.scN>1)) fails.push(`${src} #${k}: scatter question shown iff the head has >1 SGE`);
+      if(!grade(st.ans,{...st.ans})) fails.push(`${src} #${k}: the answer does not grade as correct`);
+      if(!st.auto){
+        (inPresets?scoredPre:scoredRnd).push({ans:st.ans,op:st.op,empty:st.emptyAtArrival});
+        if(st.ans.res==='held'&&prevHeldScored) fails.push(`${src} #${k}: two scored held steps in a row`);
+        prevHeldScored=st.ans.res==='held';
+      }
+    });
+    if(T.pre.cqeCount&&T.pre.ans!==T.states.at(-1).rcq.length) fails.push(`${src}: opening answer`);
+    { const f=T.states.at(-1); if(!f.err&&f.pend===null&&!f.queue.length&&f.rcq.length!==inp.ops.filter(o=>o.k==='S'||o.k==='I').length) fails.push(`${src}: N_CQE = N_SEND + N_WRITE_WITH_IMM fails on an all-success run`);
+      if(f.err&&f.rcq.length+f.scq.length<=1) fails.push(`${src}: fatal error without its completions`); }
+    if(T.pre.kind==='num'&&!(Number.isInteger(T.pre.ans)&&T.pre.ans>=0)) fails.push(`${src}: opening number missing`);
+    if(T.pre.kind==='choice'&&!(T.pre.ans>=0&&T.pre.ans<T.pre.choices.length)) fails.push(`${src}: opening choice answer missing`);
+    return T; };
+  const TP=PRESET_CFG.map(p=>{ const T=check(p.src,p); if(!T) fails.push('preset failed to trace: '+p.src); return T; });
+  inPresets=false;
+  let seed=11; const rnd=()=>{ seed=(seed*1103515245+12345)%2147483648; return seed/2147483648; };
+  const pick=a=>a[Math.floor(rnd()*a.length)];
+  let ran=0;
+  for(let t=0;t<400;t++){
+    const nr0=Math.floor(rnd()*3); const rq0=[]; for(let q=0;q<nr0;q++){ const k=1+Math.floor(rnd()*2); rq0.push(Array.from({length:k},()=>pick([8,16,32,64,100]))); }
+    const L=2+Math.floor(rnd()*9); const toks=[]; let nR=nr0;
+    for(let q=0;q<L;q++){ const k=pick('SSWWIIGRR'); const off=pick([0,8,16,32,64,100]), len=pick([8,16,24,40,64,100,130]);
+      if(k==='S') toks.push('S'+pick([8,16,40,64,100,150]));
+      else if(k==='R'){ if(nR>=NAMES.length) continue; nR++; toks.push('R'+Array.from({length:1+Math.floor(rnd()*2)},()=>pick([8,32,64])).join('+')); }
+      else toks.push(k+Math.min(len,WSIZE-off)+'@'+off); }
+    if(!toks.length) continue;
+    const src='RQ '+(rq0.length?rq0.map(r=>r.join('+')).join(', '):'-')+' | '+toks.join(' ');
+    if(check(src,null)) ran++;
+  }
+  if(ran<200) fails.push('only '+ran+' random scripts traced');
+  // ---- leak checks. Every step shows the same four option sets, so option count / length / centroid / shared-token guessers
+  // all reduce to picking one fixed tuple. No fixed tuple (= no fixed answer position per slot) and no "repeat the last answer"
+  // policy may get more than 35% of the scored steps, on the presets or on the random scripts.
+  const gP=guesserStats(scoredPre), gR=guesserStats(scoredRnd);
+  for(const [nm,g] of [['presets',gP],['random',gR]]){
+    if(g.bestConst>0.35) fails.push(`${nm}: fixed-tuple guesser ${g.bestConstTuple} gets ${(100*g.bestConst).toFixed(1)}%`);
+    for(const gn of ['firstOpts','lastOpts','longest','mostShared','majority','repeatPrev'])
+      if(g[gn]>0.35) fails.push(`${nm}: ${gn} guesser gets ${(100*g[gn]).toFixed(1)}%`);
+  }
+  // no option text states its own trigger (e.g. "behind the RNR'd request")
+  SLOTS[0].opts.forEach(([v,txt])=>{ if(v!=='rnr'&&/RNR/.test(txt)) fails.push(`option ${v} names RNR in its text`); });
+  // ---- opening questions: answer position is shuffled and balanced; position / length guessers stay near chance
+  { const hist=[0,0,0,0]; let nS=0; seed=23;
+    for(let t=0;t<400;t++){ const key='RQ '+Math.floor(rnd()*1e6)+' | S'+(1+Math.floor(rnd()*999)); hist[seededPerm(4,key).indexOf(2)]++; nS++; }
+    hist.forEach((c,p)=>{ if(c/nS<0.17||c/nS>0.33) fails.push(`choice shuffle: answer at position ${p} in ${(100*c/nS).toFixed(1)}% of 400 keys`); });
+    const ch=TP.map(T=>T.pre).filter(P=>P.kind==='choice');
+    const posP=ch.map(P=>P.ans); if(ch.length>1&&new Set(posP).size===1) fails.push('opening choice questions: answer always at position '+posP[0]);
+    const firstHits=ch.filter(P=>P.ans===0).length, lastHits=ch.filter(P=>P.ans===P.choices.length-1).length;
+    const longHits=ch.filter(P=>{ const L=P.choices.map(c=>c.length); return L.indexOf(Math.max(...L))===P.ans; }).length;
+    const chance=ch.reduce((a,P)=>a+1/P.choices.length,0);
+    for(const [gn,h] of [['always-first',firstHits],['always-last',lastHits],['longest',longHits]]) if(h>Math.ceil(chance)) fails.push(`opening questions: ${gn} gets ${h}/${ch.length} (chance ${chance.toFixed(2)})`);
+    // no two presets ask the same opening question, and the plain token-count formula answers at most one num question
+    const qs=TP.map(T=>T.pre.q); if(new Set(qs).size<qs.length-1) fails.push('opening questions: the same question in more than two presets');
+    const tokHits=TP.filter(T=>T.pre.cqeCount&&T.pre.ans===T.inp.ops.filter(o=>o.k==='S'||o.k==='I').length).length; if(tokHits>1) fails.push(`opening questions: S+I token count answers ${tokHits} presets`);
+    if(log) log({openingPositions:posP,shuffleHist:hist,openingFirst:firstHits,openingLongest:longHits,openingChance:chance,tokenCountHits:tokHits}); }
+  if(scoredRnd.length<600) fails.push('only '+scoredRnd.length+' scored random steps');
+  const posDist=key=>{ const h={}; scoredRnd.forEach(x=>{ const v=x.ans[key]; if(v!=null) h[v]=(h[v]||0)+1; }); return h; };
+  // every option of every slot is the right answer somewhere (nothing can be struck out as "never correct")
+  SLOTS.forEach(sl=>sl.opts.forEach(([v])=>{ if(!scoredRnd.some(x=>x.ans[sl.key]===v)) fails.push(`slot ${sl.key}: option ${v} is never the answer`); }));
+  if(log) log({presets:gP,random:gR,posRes:posDist('res'),posData:posDist('data'),posRecv:posDist('recv'),posCqe:posDist('cqe')});
+  // ---- near-duplicate scored steps: unique within a preset, and no experiment re-asks a prediction the default already asks
+  const sig=st=>[st.op,st.ans.res,st.ans.data,st.ans.recv,st.ans.cqe,st.emptyAtArrival?'empty':'',st.result.retry?'retry':''].join('|');
+  const sigs=TP.map(T=>T.states.slice(0,-1).filter(st=>!st.auto).map(sig));
+  sigs.forEach((ss,p)=>{ if(new Set(ss).size!==ss.length) fails.push(`preset ${p}: two scored steps ask the same prediction`);
+    if(p>0&&ss.some(x=>sigs[0].includes(x))) fails.push(`preset ${p}: re-asks a default prediction`);
+    if(p>0&&!ss.length&&PRESET_CFG[p].pre===undefined) fails.push(`preset ${p}: no interaction of its own`); });
+  // ---- first-attempt scoring
+  { const T=TP[0], R=makeRecord(); const st=T.states;
+    R.answer(0,grade(st[0].ans,{res:'rnr'}),{res:'rnr'});              // wrong first
+    R.answer(0,grade(st[0].ans,{...st[0].ans}),{...st[0].ans});        // back + right second time: ignored
+    R.answer(1,true,{}); R.skip(2); R.answer(2,true,{});               // skipped then answered: still skipped
+    R.answer(6,true,{});                                               // auto-played step: never scored
+    let sc=R.score(st); if(!(sc.ok===1&&sc.n===2)) fails.push(`scoring: expected 1/2, got ${sc.ok}/${sc.n}`);
+    R.answer('pre',true); sc=R.score(st); if(sc.n!==2) fails.push('scoring: opening question counted before the end');
+    R.revealPre(); sc=R.score(st); if(!(sc.ok===2&&sc.n===3)) fails.push(`scoring: expected 2/3 after reveal, got ${sc.ok}/${sc.n}`);
+    R.clear(); sc=R.score(st); if(sc.n!==0) fails.push('scoring: clear() keeps answers'); }
+  // grading of the typed scatter answer
+  { const a=TP[0].states[0].ans, p={res:'exec',data:'sge',recv:'yes',cqe:'yes'};
+    if(!(grade(a,{...p,sc:'64+36'})&&grade(a,{...p,sc:' 64 + 36 '})&&grade(a,{...p,sc:'64,36'})&&!grade(a,{...p,sc:'64+0'})&&!grade(a,{...p,sc:'100'})&&!grade(a,{...p,sc:''})&&!grade(a,{...p,data:'W',sc:'64+36'})))
+      fails.push('grade(): scatter answers'); }
+  // ---- every number / step quoted in the prose
+  const want=(c,m)=>{ if(!c) fails.push('prose: '+m); };
+  const T0=TP[0], S0=T0.states, R0=S0.map(x=>x.result);
+  want(S0.length===8,'default has 7 steps');
+  want(WSIZE===256&&LSIZE===256,'W and M are 256B');
+  want(T0.inp.ops.filter(o=>o.k!=='R').length===5&&T0.inp.ops.filter(o=>o.k==='R').length===1,'default: 操作 1 到操作 5, then one RECV post');
+  want(TP[1].inp.ops[2].sges.join()==='64'&&TP[3].inp.ops[3].sges.join()==='8'&&TP[2].inp.ops[2].sges.join()==='64','posted RECV: 64B (exp1), 64B (exp2), 8B (exp3)');
+  want(T0.pre.kind==='choice'&&T0.pre.choices[T0.pre.ans]==='#C'&&S0.at(-1).recvs['#C'].fill[0].some(g=>g.tag==='S4'),'default opening question: 操作 4 lands in #C (#C.0)');
+  want(S0[0].recvs['#A'].sges.join()==='64,64'&&S0[0].recvs['#B'].sges.join()==='256','default RQ: #A 64+64, #B 256');
+  want(R0[0].kind==='send'&&R0[0].recv==='#A'&&R0[0].pieces.join()==='64,36'&&S0[0].ans.sc==='64+36','step 1: #A.0 64 + #A.1 36');
+  want(R0[1].kind==='write'&&R0[1].off===0&&R0[1].len===64&&S0[2].rq.join()==='#B','step 2: W[0,64), #B still queued');
+  want(R0[2].kind==='wimm'&&R0[2].recv==='#B'&&R0[2].off===64&&R0[2].len===32&&S0[3].recvs['#B'].fill[0].length===0&&S0[3].rcq.at(-1).t.endsWith('imm=1'),'step 3: W[64,96), consumes #B, imm=1, #B buffer empty');
+  want(R0[3].kind==='rnr'&&S0[3].rq.length===0&&!S0[3].auto,'step 4: RNR with empty RQ');
+  want(flat(S0.at(-1).W,WSIZE).filter(x=>x[0]==='W').length===80,'two plain WRITEs leave 80B');
+  want(R0[4].kind==='held'&&!S0[4].auto,'step 5: W16 held (asked)');
+  want(R0[5].kind==='send'&&R0[5].retry&&R0[5].recv==='#C'&&R0[5].pieces.join()==='40'&&S0.at(-1).recvs['#C'].sges.join()==='64','step 6: R64 then retry fills #C.0 with 40B, #C is 64B');
+  want(R0[6].kind==='write'&&R0[6].off===128&&R0[6].len===16&&S0[6].auto,'step 7: W[128,144), auto-played');
+  want(S0[4].pend===3&&S0[4].rq.length===0&&S0[5].pend===3&&S0[5].queue.join()==='4'&&S0[5].rq.length===0&&S0[6].rq.length===0&&S0[6].pend===null&&S0[6].queue.join()==='4','RNR and held state visible until the RECV-post step');
+  want(S0.at(-1).rcq.length===3&&S0.at(-1).scq.length===5,'default: 3 responder CQEs, 5 requester CQEs');
+  const T1=TP[1], S1=T1.states, R1=S1.map(x=>x.result);
+  want(R1[0].kind==='write'&&R1[0].off===0&&R1[0].len===64&&S1[0].rq.length===0&&!S1[0].auto,'exp1 step 1: WRITE 64B into W[0,64) with an empty RQ (asked)');
+  want(R1[1].kind==='rnr'&&R1[2].kind==='send'&&R1[2].retry&&R1[2].pieces.join()==='64'&&S1.length===4,'exp1: SEND RNR at step 2, retry at step 3');
+  want(S1[2].pend===1&&S1[2].rq.length===0,'exp1: RQ stays empty in the state shown before the R step');
+  want(T1.pre.kind==='num'&&T1.pre.ans===1&&S1.at(-1).rcq.length===1,'exp1: only 1 of the 2 ops executes on first arrival; 1 responder CQE');
+  const T2=TP[2], S2=T2.states, R2=S2.map(x=>x.result);
+  want(R2[0].kind==='wimm'&&R2[0].recv==='#A'&&R2[1].kind==='rnr'&&!S2[1].auto&&R2[2].kind==='wimm'&&R2[2].retry&&R2[2].recv==='#B'&&S2.at(-1).recvs['#A'].fill[0].length===0&&S2.at(-1).recvs['#B'].fill[0].length===0&&S2.at(-1).recvs['#A'].sges.join()==='64'&&S2.at(-1).recvs['#B'].sges.join()==='64','exp2: #A then RNR then #B, both 64B buffers empty');
+  want(T2.pre.kind==='choice'&&T2.pre.choices[T2.pre.ans]===EXP2_PRE_CH[1]&&R2[2].off===32&&R2[2].len===32&&!flat(S2[2].W,WSIZE).includes('I2')&&flat(S2[3].W,WSIZE).filter(x=>x==='I2').length===32&&S2.at(-1).rcq.length===2,'exp2: 操作 2 written to W only at step 3 (after the post); 2 responder CQEs');
+  const T3=TP[3], S3=T3.states, R3=S3.map(x=>x.result);
+  const wIn=(st,tag)=>flat(st.W,WSIZE).filter(x=>x===tag).length;
+  want(S3.length===6&&R3[0].kind==='write'&&R3[0].off===0&&R3[0].len===200&&R3[1].kind==='rnr'&&R3[2].kind==='held'&&R3[3].kind==='send'&&R3[3].retry&&R3[3].recv==='#A'&&R3[3].pieces.join()==='8'&&R3[4].kind==='write'&&R3[4].off===200&&R3[4].len===16,'exp3: write, RNR at 2, held at 3, post + retry at 4, W[200,216) at 5');
+  want(wIn(S3[4],'W1')===200&&wIn(S3[4],'W3')===0&&S3[4].rcq.length===1&&S3[3].rcq.length===0&&wIn(S3[5],'W3')===16,'exp3: notification CQE (step 4) with W[0,200) in place and W[200,216) not yet written');
+  want(T3.pre.kind==='choice'&&T3.pre.choices[T3.pre.ans]==='W[0,200)','exp3: opening answer W[0,200)');
+  const T4=TP[4], S4=T4.states, R4=S4.map(x=>x.result), f4=S4.at(-1);
+  want(R4[0].kind==='write'&&R4[0].len===32&&R4[1].kind==='read'&&R4[1].off===0&&R4[1].len===128&&!S4[1].auto&&f4.rcq.length===0&&flat(f4.L,LSIZE).filter(x=>x==='W1').length===32&&flat(f4.L,LSIZE).slice(0,32).every(x=>x==='W1')&&flat(f4.L,LSIZE).slice(32,128).every(x=>x==='.'),'exp4: READ W[0,128), no responder CQE, M: 32B from the WRITE + 96B old content');
+  want(T4.pre.ans===0,'exp4: 0 responder CQEs');
+  const T5=TP[5], S5=T5.states, R5=S5.map(x=>x.result);
+  want(R5[0].kind==='len'&&R5[0].recv==='#A'&&R5[0].cap===128&&S5[0].recvs['#B'].sges.join()==='256'&&200-128===72&&S5.length===2&&S5.at(-1).err&&!S5[0].auto,'exp5: 200B > #A 64+64=128, #B 256, 72B over, length error at step 1, trace ends');
+  const f5=S5.at(-1);
+  want(T5.pre.cqeCount&&T5.pre.ans===2&&f5.rcq.length===2&&f5.rcq[0].t.startsWith('#A')&&f5.rcq[1].t.startsWith('#B')&&f5.rcq.every(e=>e.err)&&f5.recvs['#B'].st==='flush'
+    &&f5.scq.length===2&&f5.scq[0].j===0&&f5.scq[1].j===1&&f5.scq[1].flush&&flat(f5.W,WSIZE).every(x=>x==='.'),'exp5: 2 responder CQEs (#A error + #B flush), 2 requester CQEs (操作 1 error + 操作 2 flush), W8 never written');
+  want(T5.inp.ops.filter(o=>o.k==='S').length+T5.inp.ops.filter(o=>o.k==='I').length===1&&T5.pre.ans!==1,'exp5: the success-only formula N_SEND + N_WRITE_WITH_IMM gives 1, not the answer');
+  return fails;
+}
+if(typeof window==='undefined'){ const f=selfTest(typeof process!=='undefined'&&process.env.GUESS?x=>console.log(JSON.stringify(x,null,1)):null); console.log(f.length?'FAIL\n'+f.join('\n'):'self-test ok'); if(f.length) process.exitCode=1; }
+</script>
+<script>
+const $=s=>document.querySelector(s);
+const TEXCOL={'#000001':'var(--blue)','#000002':'var(--yellow)','#000003':'var(--teal)','#000004':'var(--red)'};
+function renderTex(){
+  document.querySelectorAll('.tex').forEach(el=>{
+    const tex=el.dataset.src||el.textContent; el.dataset.src=tex;
+    if(window.katex){ try{ katex.render(tex,el,{output:'mathml',displayMode:el.classList.contains('display'),throwOnError:false,colorIsTextColor:true});
+      el.querySelectorAll('[mathcolor]').forEach(n=>{const c=TEXCOL[n.getAttribute('mathcolor').toLowerCase()]; if(c){n.removeAttribute('mathcolor'); n.style.color=c;}}); return; }catch(e){} }
+    el.textContent=tex;
+  });
+}
+$('#openAll').addEventListener('click',()=>document.querySelectorAll('details.more').forEach(d=>d.open=true));
+$('#closeAll').addEventListener('click',()=>document.querySelectorAll('details.more').forEach(d=>d.open=false));
+
+const PRESETS=PRESET_CFG;
+let T,INP,k=0,flash=null,picks={};
+const REC=makeRecord();
+const presetBox=$('#presets'), choiceBox=$('#choices');
+PRESETS.forEach((p,j)=>{const b=document.createElement('button');b.className='chip';b.textContent=p.name;b.dataset.p=j;b.addEventListener('click',()=>load(p.src,p));presetBox.append(b,' ')});
+document.querySelectorAll('[data-load]').forEach(b=>b.addEventListener('click',()=>{const p=PRESETS[+b.dataset.load];load(p.src,p);$('#lab').scrollIntoView({behavior:'smooth',block:'start'})}));
+$('#custom').addEventListener('submit',e=>{e.preventDefault();const v=$('#customInput').value;load(v,PRESETS.find(p=>p.src===v.trim())||null)});
+
+function load(src,cfg){
+  let tr; try{ tr=build(src,cfg); }catch(err){ const e=$('#err'); e.textContent=err.message; e.hidden=false; return; }
+  $('#err').hidden=true; $('#customInput').value=src; INP=tr.inp; T=tr; k=0; flash=null; picks={}; REC.clear();
+  presetBox.querySelectorAll('.chip').forEach(b=>b.setAttribute('aria-pressed',String(PRESETS[+b.dataset.p].src===src.trim())));
+  render();
+}
+const last=()=>T.states.length-1;
+const predOn=()=>$('#predict').checked;
+const preOpen=()=>predOn()&&k===0&&!REC.has('pre')&&!flash;
+const predicting=()=>predOn()&&!flash&&!preOpen()&&k<last()&&!T.states[k].auto&&!REC.has(k);
+const esc=t=>String(t).replace(/&/g,'&amp;').replace(/</g,'&lt;');
+// a byte strip: runs of equal source tags, 1px per byte; a run is labelled with its operation number
+function bar(len,segs,extra){
+  const a=flat(segs,len), runs=[]; let i=0;
+  while(i<len){ let j=i; while(j+1<len&&a[j+1]===a[i]) j++; if(a[i]!=='.') runs.push([i,j+1,a[i]]); i=j+1; }
+  const w=Math.max(len,14);
+  return `<div class="bar ${extra||''}" style="width:${w}px">`+runs.map(([x,y,t])=>`<span class="run k-${t[0]}" style="left:${x}px;width:${y-x}px" title="操作 ${t.slice(1)} · [${x},${y})">${y-x>=14?t.slice(1):''}</span>`).join('')+`</div>`;
+}
+function ticks(len,step){ let h=''; for(let x=0;x<=len;x+=step) h+=`<span style="left:${x}px">${x}</span>`; return `<div class="ticks" style="width:${len}px;margin:0 8px">${h}</div>`; }
+const ST={posted:'等待中',used:'已消耗',imm:'已消耗 · 缓冲未写',err:'错误完成',flush:'flush 错误完成'};
+function card(s,nm){
+  const r=s.recvs[nm], chg=(s.changed||[]).includes(nm)?' chg':'';
+  return `<div class="rcard ${r.st}${chg}"><span class="nm">${nm}</span><span class="st">${ST[r.st]}</span><div class="sges">`+
+    r.sges.map((l,i)=>`<div class="sge"><span class="cap">${nm}.${i} · ${l}B</span>${bar(l,r.fill[i],r.st==='err'?'err':'')}</div>`).join('')+`</div></div>`;
+}
+function memView(s){
+  const used=Object.keys(s.recvs).filter(n=>!s.rq.includes(n));
+  let h=`<p class="memlbl">RQ</p><div class="memrow">`+(s.rq.length?s.rq.map(n=>card(s,n)).join(''):'<span class="rq-empty">（空）</span>')+`</div>`;
+  if(used.length) h+=`<p class="memlbl">已出队的 RECV</p><div class="memrow">`+used.map(n=>card(s,n)).join('')+`</div>`;
+  h+=`<p class="memlbl">W · 256B · 请求端持有它的 (VA, rkey)</p>${ticks(WSIZE,64)}<div style="padding:0 8px">${bar(WSIZE,s.W,'win'+((s.changed||[]).includes('W')?' chg':''))}</div>`;
+  return h;
+}
+// the four slot pickers. mode: 'ask' (pick), 'show' (answer marked), 'fb' (the learner's first answer against the answer)
+function drawSlots(st,mode,pick){
+  const box=document.createElement('div'); box.className='slots'; const ans=st.ans;
+  SLOTS.forEach(sl=>{
+    const row=document.createElement('div'); row.className='slot';
+    const lab=document.createElement('p'); lab.className='slotlbl'; lab.textContent=sl.title; row.append(lab);
+    const grp=document.createElement('div'); grp.className='opts'; grp.setAttribute('role','group'); grp.setAttribute('aria-label',sl.title);
+    const off=sl.key!=='res'&&(mode==='ask'?(pick.res!==undefined&&pick.res!=='exec'):ans.res!=='exec');
+    sl.opts.forEach(([v,txt])=>{
+      const b=document.createElement('button'); b.type='button'; b.className='choice'; b.textContent=txt;
+      if(mode==='ask'){ b.disabled=off; if(pick[sl.key]===v) b.classList.add('sel');
+        b.addEventListener('click',()=>{ picks[sl.key]=v; renderPanel(); }); }
+      else { b.tabIndex=-1; b.classList.add('ro'); if(off) b.disabled=true;
+        else if(mode==='show'){ if(ans[sl.key]===v) b.classList.add('fired'); }
+        else { const mine=pick&&pick[sl.key]===v, right=ans[sl.key]===v, slotAsked=sl.key==='res'||(pick&&pick.res==='exec');
+          if(mine&&slotAsked) b.classList.add(right?'good':'bad'); else if(right) b.classList.add('good'); } }
+      grp.append(b); });
+    row.append(grp); box.append(row);
+  });
+  // typed scatter question: offered on the learner's own picks (执行 + 队头 RECV 的 SGE) when the head RECV has more than one SGE
+  if(mode==='ask'&&pick.res==='exec'&&pick.data==='sge'&&st.scN>1){
+    const row=document.createElement('div'); row.className='slot scrow';
+    row.innerHTML=`<label class="slotlbl" for="scIn">队头 RECV 的 ${st.scN} 个 SGE 依次各落几字节</label>`;
+    const inp=document.createElement('input'); inp.id='scIn'; inp.autocomplete='off'; inp.placeholder='各段字节数用 + 连接'; inp.value=pick.sc||'';
+    inp.addEventListener('input',()=>{ picks.sc=inp.value; $('#bSubmit').disabled=!ready(st); });
+    inp.addEventListener('keydown',e=>{ if(e.key==='Enter'&&ready(st)) submit(); });
+    row.append(inp); box.append(row);
+  }
+  if(mode!=='ask'&&ans.sc!==null){
+    const p=document.createElement('p'); p.className='detail';
+    const mine=mode==='fb'&&pick&&pick.sc!=null?normSc(pick.sc):null;
+    p.innerHTML=`各 SGE 落：<b>${esc(ans.sc)}</b>`+(mine!==null?`（你填 <span class="${mine===normSc(ans.sc)?'k-good':'k-bad'}">${esc(pick.sc)}</span>）`:'');
+    box.append(p);
+  }
+  if(mode!=='ask'){ const p=document.createElement('p'); p.className='detail'; p.textContent=st.detail; box.append(p); }
+  return box;
+}
+const ready=st=>picks.res!==undefined&&(picks.res!=='exec'||(picks.data&&picks.recv&&picks.cqe&&(!(picks.data==='sge'&&st.scN>1)||normSc(picks.sc)!==null)));
+function submit(){ if(!predicting()) return; const st=T.states[k]; if(!ready(st)) return;
+  REC.answer(k,grade(st.ans,picks),{...picks}); flash={kk:k}; k++; picks={}; render(); }
+function drawPre(){
+  const box=document.createElement('div'); box.className='slots'; const P=T.pre;
+  if(P.kind==='num'){
+    const row=document.createElement('div'); row.className='slot scrow';
+    const inp=document.createElement('input'); inp.id='preIn'; inp.inputMode='numeric'; inp.autocomplete='off'; inp.placeholder='条数'; inp.setAttribute('aria-label','条数');
+    inp.addEventListener('input',()=>{ $('#bSubmit').disabled=!/^\d+$/.test(inp.value.trim()); });
+    inp.addEventListener('keydown',e=>{ if(e.key==='Enter'&&/^\d+$/.test(inp.value.trim())) submitPre(inp.value.trim()); });
+    row.append(inp); box.append(row);
+  } else {
+    const grp=document.createElement('div'); grp.className='opts'; grp.setAttribute('role','group');
+    P.choices.forEach((c,i)=>{ const b=document.createElement('button'); b.type='button'; b.className='choice'; b.textContent=c; if(picks.pre===i) b.classList.add('sel');
+      b.addEventListener('click',()=>{ picks.pre=i; renderPanel(); }); grp.append(b); });
+    box.append(grp);
+  }
+  return box;
+}
+function submitPre(val){ if(!preOpen()) return; REC.answer('pre',gradePre(T.pre,val),{val}); picks={}; render(); }
+function preReveal(){
+  const r=REC.get('pre'), P=T.pre, p=document.createElement('p'); p.className='detail';
+  const a=P.kind==='num'?P.ans:P.choices[P.ans];
+  let you=''; if(r&&!r.skipped){ const v=P.kind==='num'?r.pick.val:P.choices[r.pick.val]; you=`（你的估计：<span class="${r.ok?'k-good':'k-bad'}">${esc(v)}</span>）`; }
+  p.innerHTML=`开头的问题：${esc(P.q)} 答案：<b>${esc(a)}</b>${you}。${esc(P.reveal)}`; return p;
+}
+// the right-hand pane only (so typing in an input keeps focus)
+function renderPanel(){
+  const s=T.states[k], prev=k>0?T.states[k-1]:null;
+  choiceBox.innerHTML=''; let title, next='', sub=null;
+  if(preOpen()){ title='开始之前先估计'; next=T.pre.q; choiceBox.append(drawPre()); sub='pre'; }
+  else if(flash){ const st=T.states[flash.kk]; title='刚才这一步'; next=`第 ${flash.kk+1} 步：${st.desc}`; choiceBox.append(drawSlots(st,'fb',REC.get(flash.kk).pick)); }
+  else if(k<last()&&predOn()&&predicting()){ title='到达响应端后会怎样？'; next=`第 ${k+1} 步：${s.desc}`; choiceBox.append(drawSlots(s,'ask',picks)); sub='step'; }
+  else if(k<last()&&predOn()){ const r=REC.get(k);
+    if(s.auto){ title='自动播放（不计分）'; choiceBox.append(drawSlots(s,'show')); }
+    else if(r&&!r.skipped){ title='这一步已经预测过（只计第一次）'; choiceBox.append(drawSlots(s,'fb',r.pick)); }
+    else { title='这一步已看过答案（不计分）'; choiceBox.append(drawSlots(s,'show')); }
+    next=`第 ${k+1} 步：${s.desc}`; }
+  else if(prev){ title='刚才这一步的结果'; next=`第 ${k} 步：${prev.desc}`; choiceBox.append(drawSlots(prev,'show')); }
+  else { title='下一步'; next=''; }
+  if(s.done&&REC.has('pre')) choiceBox.append(preReveal());
+  if(sub){ const b=document.createElement('button'); b.type='button'; b.id='bSubmit'; b.className='btn primary'; b.textContent='提交预测';
+    if(sub==='pre'){ b.disabled=T.pre.kind==='num'?true:picks.pre===undefined; b.addEventListener('click',()=>submitPre(T.pre.kind==='num'?$('#preIn').value.trim():picks.pre)); }
+    else { b.disabled=!ready(s); b.addEventListener('click',submit); }
+    choiceBox.append(b); }
+  $('#choicesTitle').textContent=title; $('#nextop').textContent=next; $('#nextop').hidden=!next;
+  $('#lab').classList.toggle('predicting',!!sub);
+}
+function render(){
+  const s=T.states[k], prev=k>0?T.states[k-1]:null;
+  if(s.done&&REC.has('pre')) REC.revealPre();
+  const doneOps=new Set(s.scq.filter(e=>!e.flush).map(e=>e.j)), flushOps=new Set(s.scq.filter(e=>e.flush).map(e=>e.j)); let nPostedR=Object.keys(s.recvs).length-INP.rq0.length;
+  const cls=INP.ops.map((o,j)=>{ let c='op '+o.k, done=false;
+    if(o.k==='R'){ if(nPostedR>0){ done=true; nPostedR--; } } else done=doneOps.has(j);
+    if(done) c+=' past';
+    if(!s.done&&s.opIdx.includes(j)) c+=' cur';
+    if(s.pend===j) c+=' rnr'; else if(s.queue.includes(j)) c+=' held';
+    if(flushOps.has(j)||(s.err&&o.k==='R'&&s.rcq.some(e=>e.flush&&e.j===j))) c+=' flush';
+    return c; });
+  const tok=o=>o.k==='S'?`S${o.len}`:o.k==='R'?`R${o.sges.join('+')}`:`${o.k}${o.len}@${o.off}${o.k==='I'?'#'+o.imm:''}`;
+  $('#ops').innerHTML=INP.ops.map((o,j)=>`<span class="${cls[j]}" title="${o.k==='R'?'响应端 post RECV':nameOf(j)}">${o.k==='R'?'':`<b>${j+1}</b> `}${tok(o)}</span>`).join('');
+  $('#view').innerHTML=memView(s);
+  const fresh=(arr,parr)=>arr.map((e,i)=>({...e,isNew:!!prev&&i>=parr.length}));
+  $('#rcq').innerHTML=s.rcq.length?fresh(s.rcq,prev?prev.rcq:[]).map(e=>`<span class="cqe${e.err?' err':''}${e.isNew?' new':''}">${esc(e.t)}</span>`).join(''):'<span class="none">（空：响应端 CPU 什么也没看到）</span>';
+  $('#scq').innerHTML=s.scq.length?fresh(s.scq,prev?prev.scq:[]).map(e=>`<span class="cqe${e.err?' err':''}${e.isNew?' new':''}">${esc(e.t)}</span>`).join(''):'<span class="none">（空）</span>';
+  $('#lbuf').innerHTML=`<p class="memlbl">M · 256B · READ 的目的地</p>${ticks(LSIZE,64)}<div style="padding:0 8px">${bar(LSIZE,s.L,(s.changed||[]).includes('L')?'chg':'')}</div>`;
+  let ev=s.ev.length?s.ev:[{c:'none',d:'',t:'（尚未开始）'}];
+  if(s.done&&s.err) ev=ev.concat([{c:'err',d:'之后',t:'QP 处于错误状态：之后再 post 的 WR 和 RECV 也会立刻以 flush 错误完成'}]);
+  if(s.done&&s.pend!==null) ev=ev.concat([{c:'err',d:'之后',t:`${nameOf(s.pend)} 仍在等 RECV：请求端在重试次数上限内继续重发`}]);
+  $('#log').innerHTML=ev.map(e=>`<li><span class="dir">${esc(e.d)}</span><span class="${e.c}">${esc(e.t)}</span></li>`).join('');
+  renderPanel();
+  const pred=predicting(), pre=preOpen();
+  $('#bBack').disabled=k===0; $('#bEnd').disabled=k>=last();
+  $('#bNext').disabled=k>=last()&&!flash;
+  $('#bNext').textContent=flash?'继续 →':pre?'不估计，开始逐步预测 →':pred?'不猜，直接看答案 →':'下一步 →';
+  // no step total while stepping: the length of the trace would give away RNR / held / fatal steps
+  const st=$('#status'), where=`已走 ${k} 步`;
+  if(flash){ const r=REC.get(flash.kk); st.innerHTML=(r.ok?`<span class="good">✓ 正确</span>`:`<span class="bad">✗ 不对</span>，绿色的是正确结果`)+` · ${where}`; }
+  else if(s.done) st.textContent=`结束 · 共 ${k} 步 · 响应端 CQE ${s.rcq.length} 条 · 请求端 CQE ${s.scq.length} 条`+(s.err?' · QP 已进入错误状态':'')+(s.pend!==null?' · 仍有请求在 RNR 重试':'');
+  else st.textContent=where;
+  const sc=REC.score(T.states); $('#score').textContent=sc.n?`预测 ${sc.ok}/${sc.n}`:'';
+}
+// moving forward without a guess counts as having seen the answer: that step can no longer be scored
+function step(d){
+  if(flash&&d>0){ flash=null; picks={}; render(); return; }
+  if(d>0&&preOpen()){ REC.skip('pre'); picks={}; render(); return; }
+  if(d>0&&k<last()){ if(k===0) REC.skip('pre'); REC.skip(k); }
+  flash=null; picks={}; k=Math.max(0,Math.min(last(),k+d)); render(); }
+$('#bNext').addEventListener('click',()=>step(1));
+$('#bBack').addEventListener('click',()=>step(-1));
+$('#bReset').addEventListener('click',()=>{k=0;flash=null;picks={};REC.clear();render()});
+$('#bEnd').addEventListener('click',()=>{ REC.skip('pre'); for(let q=k;q<last();q++) REC.skip(q); flash=null; picks={}; k=last(); render(); });
+$('#predict').addEventListener('change',()=>{flash=null;picks={};render()});
+document.addEventListener('keydown',e=>{ if(e.target.closest('input,textarea'))return; if(e.key==='ArrowRight')step(1); if(e.key==='ArrowLeft')step(-1); });
+renderTex();
+load(PRESETS[0].src,PRESETS[0]);
+</script>

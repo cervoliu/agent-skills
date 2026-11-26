@@ -1,0 +1,860 @@
+<meta charset="utf-8">
+<title>NVSHMEM 对称堆</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Noto+Sans+SC:wght@400;500;700&family=Noto+Serif+SC:wght@600;900&display=swap">
+<style>
+/* Layout: one reading column (≤720px) interleaved with wide "stage" widgets (≤1080px); sticky top bar */
+/* Semantic colors: blue = symmetric offset, yellow = per-PE heap base (own VA), teal = mapped peer base / direct ld-st path,
+   brown = network path (remote base + rkey), red = misaligned / out of heap / wrong, green = correct */
+:root{
+  --bg:#f3f5f6; --panel:#ffffff; --stage:#e9eef1; --ink:#1a1e23; --muted:#5a6570; --line:#d3dae0;
+  --blue:#1b7aa0; --yellow:#a07400; --teal:#0d7c66; --red:#c0392b; --green:#3b8226; --brown:#985a1c;
+  --f-body:"Noto Sans SC", -apple-system, "PingFang SC", system-ui, sans-serif;
+  --f-head:"Noto Serif SC", "Songti SC", serif;
+  --f-mono:"JetBrains Mono", ui-monospace, Menlo, monospace;
+}
+@media (prefers-color-scheme: dark){ :root:not([data-theme="light"]){
+  --bg:#101317; --panel:#171b21; --stage:#0b0e11; --ink:#e7e5e0; --muted:#97a1ab; --line:#29303a;
+  --blue:#58c4dd; --yellow:#f0d25a; --teal:#5cd0b3; --red:#fc6255; --green:#83c167; --brown:#d1955b; color-scheme:dark } }
+:root[data-theme="dark"]{
+  --bg:#101317; --panel:#171b21; --stage:#0b0e11; --ink:#e7e5e0; --muted:#97a1ab; --line:#29303a;
+  --blue:#58c4dd; --yellow:#f0d25a; --teal:#5cd0b3; --red:#fc6255; --green:#83c167; --brown:#d1955b; color-scheme:dark }
+
+body{background:var(--bg);color:var(--ink);font-family:var(--f-body);font-size:16px;line-height:1.75;
+  padding-left:max(16px, env(safe-area-inset-left, 0px));padding-right:max(16px, env(safe-area-inset-right, 0px))}
+body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top, 0px);z-index:10;background:var(--bg)}
+.top{position:sticky;top:env(safe-area-inset-top, 0px);z-index:5;background:var(--bg);border-bottom:1px solid var(--line);
+  display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;justify-content:space-between;padding-block:10px;max-width:1080px;margin:0 auto}
+.crumb{font-size:13px;color:var(--muted);letter-spacing:.04em}
+.crumb b{color:var(--ink);font-weight:500}
+main{max-width:1080px;margin:0 auto;padding-block:8px 80px}
+.col{max-width:720px;margin:0 auto}
+.kicker{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--blue);margin:40px 0 4px}
+h1{font-family:var(--f-head);font-weight:900;font-size:clamp(30px,5vw,44px);line-height:1.2;margin:0 0 12px;text-wrap:balance}
+h2{font-family:var(--f-head);font-weight:600;font-size:22px;margin:48px 0 8px;text-wrap:balance}
+h3{font-size:12px;font-weight:500;letter-spacing:.1em;color:var(--muted);margin:0 0 8px}
+p{margin:10px 0}
+.lede{font-size:18px;color:var(--muted)}
+code,.mono{font-family:var(--f-mono);font-size:.9em}
+p code,li code,.body code{overflow-wrap:anywhere}
+.tex.display{display:block;overflow-x:auto;padding:6px 0;margin:6px 0;font-size:1.12em}
+math{font-family:"STIX Two Math","Cambria Math","Latin Modern Math",math}
+.k-blue{color:var(--blue)} .k-yellow{color:var(--yellow)} .k-teal{color:var(--teal)} .k-red{color:var(--red)}
+.takeaway{border-top:2px solid var(--ink);border-bottom:1px solid var(--line);padding:10px 0;margin:24px 0;font-weight:500}
+pre.code{font-family:var(--f-mono);font-size:13px;line-height:1.6;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 12px;overflow-x:auto}
+ul.plain{padding-left:1.2em;margin:8px 0} ul.plain li{margin:4px 0}
+.loadrow{margin:12px 0 4px}
+
+/* content tree: expandable nodes sit right under the paragraph they deepen; nesting draws the tree */
+details.more{margin:10px 0;border-left:1px solid var(--line);padding-left:14px}
+details.more>summary{cursor:pointer;list-style:none;color:var(--blue);font-weight:500;font-size:15px;padding:2px 0;display:flex;gap:8px;align-items:baseline}
+details.more>summary::-webkit-details-marker{display:none}
+details.more>summary::before{content:"+";font-family:var(--f-mono);color:var(--muted);width:1ch;flex:none}
+details.more[open]>summary::before{content:"−"}
+details.more>summary:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+details.more>.body{padding:2px 0 6px}
+details.more>.body>p:first-child{margin-top:4px}
+details.more details.more>summary{font-size:14.5px}
+.treebtns{display:flex;gap:6px}
+
+/* stage widget (stepper) */
+.stage{background:var(--stage);border:1px solid var(--line);border-radius:14px;padding:18px;margin:24px 0;position:relative}
+.stage-head{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:14px}
+.chip{font:inherit;font-size:13px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:4px 10px;cursor:pointer}
+.chip[aria-pressed="true"]{border-color:var(--blue);color:var(--blue)}
+.chip:focus-visible,.btn:focus-visible,.choice:focus-visible,input:focus-visible,.slot:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+#presets{display:flex;flex-wrap:wrap;gap:6px}
+#custom{display:flex;gap:6px;flex:1 1 260px;min-width:0}
+#custom input{flex:1;min-width:0;font-family:var(--f-mono);font-size:13px;padding:4px 8px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--ink)}
+.err{color:var(--red);font-size:13px;margin:0 0 10px}
+.pane{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px;min-width:0}
+.lab{display:grid;grid-template-columns:minmax(0,1fr) 280px;gap:14px;align-items:start}
+@media (max-width:760px){.lab{grid-template-columns:minmax(0,1fr)}}
+.choices{display:grid;gap:6px}
+.choice{font:inherit;font-size:14px;text-align:left;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:6px 10px;cursor:default}
+.predicting .choice{cursor:pointer}
+.predicting .choice:hover{border-color:var(--yellow)}
+.choice.good{border-color:var(--green);box-shadow:0 0 0 2px var(--green)}
+.choice.bad{border-color:var(--red);box-shadow:0 0 0 2px var(--red)}
+.choice.fired{border-color:var(--ink);box-shadow:0 0 0 1px var(--ink)}
+.controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:16px}
+.btn{font:inherit;font-size:14px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:5px 12px;cursor:pointer}
+.btn.primary{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.btn:disabled{opacity:.4;cursor:default}
+.toggle{display:flex;gap:6px;align-items:center;font-size:14px;margin-left:4px}
+.status{flex:1 1 220px;font-size:14px;color:var(--muted);min-width:0}
+.status .good{color:var(--green)} .status .bad{color:var(--red)}
+.score{font-family:var(--f-mono);font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
+.prereq{font-size:13px;color:var(--muted);margin:-2px 0 0}
+.prereq:empty{display:none}
+.prereq a,.dag a{color:var(--blue)}
+.dag{margin-top:56px;border-top:1px solid var(--line);padding-top:14px;display:grid;gap:6px;font-size:13px;color:var(--muted)}
+.dag .row{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline}
+.dag .lbl{min-width:3.5em}
+.dag .none{opacity:.7}
+@media (prefers-reduced-motion: reduce){*{animation:none!important;transition:none!important}}
+
+/* lesson widget: four symmetric-heap strips */
+.k-brown{color:var(--brown)}
+.scroll{overflow-x:auto;padding-bottom:2px}
+.heaps{width:min-content}
+.node{font-size:11.5px;color:var(--muted);letter-spacing:.08em;margin:10px 0 2px;border-top:1px dashed var(--line);padding-top:4px}
+.node:first-of-type{border-top:0;margin-top:0;padding-top:0}
+.pe{margin:2px 0 8px}
+.pehead{display:flex;flex-wrap:wrap;gap:2px 10px;align-items:baseline;font-family:var(--f-mono);font-size:12px;line-height:1.5}
+.pehead .nm{font-family:var(--f-body);font-weight:600;font-size:13px;color:var(--ink);padding:0 5px;border-radius:5px;border:1px solid transparent}
+.pehead .nm.src{border-color:var(--ink)}
+.pehead .bs{color:var(--yellow)}
+.pehead .sy{color:var(--muted)} .pehead .sy b{color:var(--blue);font-weight:600}
+.cells,.idx{display:grid;grid-template-columns:repeat(16,30px);gap:3px}
+.cells{margin-top:3px}
+.cell{font:inherit;font-family:var(--f-mono);font-size:12px;height:30px;padding:0;border:1px solid var(--line);border-radius:5px;background:var(--panel);color:var(--ink);cursor:default;position:relative}
+.cell.obj{background:color-mix(in oklab, var(--blue) 20%, var(--panel));border-color:color-mix(in oklab, var(--blue) 55%, var(--line))}
+.cell.obj.head{font-weight:600}
+.cell.cont{color:transparent}
+.cell.fresh{box-shadow:0 0 0 2px var(--ink)}
+.cell.freed{border:2px dashed var(--muted)}
+.cell.tgt{box-shadow:0 0 0 3px var(--green)}
+.cell.tgt.miss{box-shadow:0 0 0 3px var(--red)}
+.cell.srcp{outline:2px dashed var(--ink);outline-offset:1px}
+.cell.good{box-shadow:0 0 0 3px var(--green)}
+.cell.bad{box-shadow:0 0 0 3px var(--red)}
+.predicting .cell.live{cursor:pointer}
+.predicting .cell.live:hover{border-color:var(--ink)}
+.dim .cell{opacity:.45}
+.idx{font-family:var(--f-mono);font-size:10px;color:var(--muted);text-align:center;margin-bottom:4px}
+.idx span{white-space:nowrap}
+.choices.ptr .choice{font-family:var(--f-mono)}
+.calc{font-family:var(--f-mono);font-size:12.5px;line-height:1.75;overflow-wrap:anywhere;margin-top:12px;border-top:1px solid var(--line);padding-top:8px}
+.calc .row{display:flex;gap:8px;flex-wrap:wrap}
+.calc .lbl{color:var(--muted);font-family:var(--f-body);font-size:12.5px;min-width:4.5em}
+.calc .no{color:var(--red)} .calc .yes{color:var(--green)}
+.who{font-size:14px;margin:0 0 8px}
+.who code{font-size:13px}
+table.va{border-collapse:collapse;font-family:var(--f-mono);font-size:12px;margin-top:6px}
+table.va td,table.va th{border:1px solid var(--line);padding:2px 6px;text-align:left}
+table.va th{font-family:var(--f-body);font-weight:500;color:var(--muted)}
+svg.wire{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:visible}
+svg.wire path{fill:none;stroke:var(--teal);stroke-width:2;stroke-dasharray:5 4}
+svg.wire path.net{stroke:var(--brown)}
+svg.wire circle{fill:var(--teal)}
+svg.wire circle.net{fill:var(--brown)}
+</style>
+
+<div class="top">
+  <div class="crumb">分布式通信课程 · <b>对称堆</b></div>
+  <div class="treebtns"><button class="chip" id="openAll">全部展开</button><button class="chip" id="closeAll">全部收起</button></div>
+</div>
+
+<main>
+<div class="col">
+  <p class="kicker">NVSHMEM · 内存模型</p>
+  <h1>NVSHMEM 对称堆：一个指针，所有 PE</h1>
+  <p class="lede">GPU kernel 想直接写另一块 GPU 上的缓冲区，先得知道那个缓冲区在哪。NVSHMEM 的回答是：让每个 PE（processing element，通常是一块 GPU）用同样的顺序、同样的大小分配，于是同一个对象在每个 PE 的堆里落在同一个偏移上，本地指针减去本地基址就是全局通用的名字。</p>
+  <p class="prereq"><!--PREREQ--><!--/PREREQ--></p>
+
+  <h2>问题：kernel 里怎么写“PE 3 上的 recv_buf”</h2>
+  <p>MoE（mixture of experts）的 token 分发里，每块 GPU 要把 token 写进目标 GPU 的接收缓冲区。用 NVSHMEM 写，kernel 里是这样的：</p>
+<pre class="code">// host：所有 PE 执行同一行
+int *recv_buf = (int *) nvshmem_malloc(N * sizeof(int));
+
+// device：把 v 写进 PE dst 上的 recv_buf[slot]
+nvshmem_int_p(recv_buf + slot, v, dst);</pre>
+  <p><code>recv_buf</code> 是本 PE 自己的指针，它指向本地那一份。可 <code>nvshmem_int_p</code> 写的是 PE <code>dst</code> 上的那一份，而那一份在另一个进程、另一块 GPU 上，地址一般和本地不同。问题是：只凭一个本地指针加一个 PE 号，库怎么知道远端该写哪里？</p>
+  <p>不靠约定的话，就得给每个缓冲区、每个对端各交换一次地址（或者 IPC 句柄、网络 key），kernel 里查一张“对象 × PE”的表。缓冲区一多，这张表本身就成了负担。对称堆把这张二维表压成一维：每个 PE 只记一个基址，对象用偏移来标识。</p>
+  <details class="more"><summary>NCCL 怎样处理同一个问题</summary><div class="body">
+    <p>“连接 FIFO：step 计数与 8 槽信用”里的缓冲区是每条连接建连时分配、交换一次的，kernel 只往这几个固定的槽里写。默认情况下用户缓冲区不直接暴露给对端，数据先拷进槽里（注册过的用户缓冲区可以走 DirectRead / DirectWrite，那是例外）。NVSHMEM 走另一条路：用户自己的数据结构就是远端可写的，代价是这些数据结构必须按对称的规矩分配。较新的 NCCL 也提供集体的 window 注册（<code>ncclCommWindowRegister</code>，可选 <code>NCCL_WIN_COLL_SYMMETRIC</code>），各 rank 注册同样大小的缓冲，思路与对称堆一致。</p>
+  </div></details>
+
+  <h2>来历：SHMEM、OpenSHMEM 与 PGAS</h2>
+  <p>SHMEM 由 Cray Research 在 1993 年为 Cray T3D 引入，用来在节点之间搬数据；OpenSHMEM 是 2010 年启动、2012 年 1 月发布 1.0 规范的开放标准。它属于 PGAS（partitioned global address space）一族：每个进程（PE，processing element）拥有全局地址空间的一个分区，可以单边地读写别人的分区，对方不参与。</p>
+  <p>OpenSHMEM 1.5 规范把远端可访问的对象叫作<b>对称数据对象</b>（symmetric data object）：每个对称对象在所有 PE 上都有一个同名、同类型、同大小的对应对象。它们由集体的分配例程在一块叫<b>对称堆</b>（symmetric heap）的区域里创建。</p>
+  <details class="more"><summary>规范保证的是“对应”，不是“同一偏移”</summary><div class="body">
+    <p>OpenSHMEM 1.5 的内存模型只在脚注里说，实现<i>可以</i>让对称对象在所有 PE 上使用相对某个地址的同一偏移。规范要求的是“对应”：给定本地对象和 PE 号，库能找到远端那一份。“同一偏移”是 NVSHMEM（以及多数实现）选的实现方式，也是这一课的机制。</p>
+    <p>OpenSHMEM 里全局和静态的 C 变量也是对称对象。NVSHMEM 的文档只说“由 NVSHMEM 内存管理例程分配的 GPU 内存是对称的”，下面只讨论对称堆。</p>
+  </div></details>
+  <p>NVSHMEM 把这套模型搬到 GPU 上：PE 通常是一块 GPU，单边的 put / get 可以直接从 CUDA kernel 里发起。跨节点的传输最终落到 RDMA 上，那属于“高性能网络与互联”课程；这一课只看地址：一个本地指针怎样变成远端 GPU 上的一个字节位置。</p>
+
+  <h2>定义：集体分配，同一偏移</h2>
+  <p><code>nvshmem_malloc</code>、<code>nvshmem_align</code>、<code>nvshmem_free</code> 都是集体调用：所有 PE 都要参与，而且要传相同的参数。实现上，<code>nvshmem_malloc</code> 在本地分配器里切出一块，然后 <code>nvshmemi_barrier_all()</code>；<code>nvshmem_free</code> 先 barrier 再释放（<code>src/host/mem/mem_heap.cpp</code>）。</p>
+  <p>记 PE <i>i</i> 的堆基址为 <span class="tex">\color{#000002}{\mathrm{base}_i}</span>（在 PE <i>i</i> 自己的虚拟地址空间，即 VA 里），对象 x 在 PE <i>i</i> 上的地址为 <span class="tex">x_i</span>。对称的意思是偏移与 PE 无关：</p>
+  <div class="tex display">\color{#000001}{\mathrm{off}(x)} \;=\; x_i - \color{#000002}{\mathrm{base}_i}\qquad\text{对所有 PE } i \text{ 相同}</div>
+  <p>为什么分配器能保证这一点？分配器是确定性的：状态 <span class="tex">S</span> 加一次调用，结果只取决于两者。各 PE 的堆从同一个空状态 <span class="tex">S_0</span> 出发，若每一步调用都相同，归纳可得每一步之后状态相同，切出的偏移也相同：</p>
+  <div class="tex display">S^{(i)}_0 = S_0,\quad S^{(i)}_{k+1} = \mathrm{alloc}(S^{(i)}_k,\ \mathrm{call}_k) \;\Longrightarrow\; S^{(i)}_k = S^{(j)}_k,\ \ \color{#000001}{\mathrm{off}^{(i)}_k} = \color{#000001}{\mathrm{off}^{(j)}_k}</div>
+  <p>前提有两条：调用序列相同，分配器是同一个确定性函数。没有任何通信去“对齐”偏移，barrier 只负责让所有 PE 都分配完再往下走。前提一破，偏移就悄悄错开。</p>
+  <p>NVSHMEM 默认的分配器只有三条规则：</p>
+  <ul class="plain">
+    <li>请求大小向上取整到 512 字节；</li>
+    <li>空闲块按地址排好，从低地址往高找第一个够大的，从它的开头切（first fit）；</li>
+    <li>释放时检查前后相邻的空闲块，能合并就合并。</li>
+  </ul>
+  <details class="more"><summary>分配器的源码位置与模型省略的部分</summary><div class="body">
+    <p>默认构建下对称堆用的是 <code>src/host/mem/custom_malloc.cpp</code> 里的 <code>mspace</code>（dlmalloc 是默认关闭的构建选项 <code>NVSHMEM_USE_DLMALLOC</code>）。512 是 <code>NVSHMEMI_MALLOC_ALIGNMENT</code>，取整在 <code>align_request</code> 里；空闲块存在一个以地址为键的 <code>std::map</code> 里。实验台的分配器照搬上面三条规则，以 512 字节为一格。</p>
+    <details class="more"><summary>模型省略了什么</summary><div class="body">
+      <p>真实堆的开头还有库自己的分配（全局缓冲、team 所需内存等，<code>set_heap_size_attr</code> 里的 <code>heapextra</code>），用户对象排在它们后面；它们在各 PE 上同样对称，所以不影响结论。模型只画 16 格（8 KiB）的用户区，基址是编出来的整数。<code>nvshmem_align</code> 的做法是多申请 alignment 字节再把开头多出的部分还回空闲表；<code>NVSHMEM_ENABLE_ALIGNED_MALLOC</code>（隐藏选项）会让 malloc 也按物理粒度对齐。这些都不在模型里。</p>
+    </div></details>
+  </div></details>
+  <details class="more"><summary>参数不一致时库会不会报错</summary><div class="body">
+    <p>文档说，各 PE 传不同的参数时，这次调用及之后所有 NVSHMEM 调用的行为都未定义。源码里有一个检查 <code>is_symmetric(size)</code>：allgather 各 PE 的 size 并比较。但它只在 <code>NVSHMEM_ENABLE_ERROR_CHECKS</code> 打开时运行，这个选项默认关闭，并且被标为隐藏选项。默认情况下，不一致不会被发现。</p>
+  </div></details>
+
+  <h2>机制：同一个偏移，两张基址表</h2>
+  <p>下面记 <i>me</i> 为发起方的 PE 号，<i>p</i> 为发起方手里的对称指针（比如 <code>recv_buf + slot</code>），它的偏移是 <span class="tex">\color{#000001}{p - \mathrm{base}_{me}}</span>。有了对称偏移，远端地址只差一个基址。可“基址”要在谁的地址空间里算？NVSHMEM 维护两张表，按路径二选一（<code>nvshmemi_device_state</code> 里的 <code>peer_heap_base_p2p</code> 与 <code>peer_heap_base_remote</code>）。</p>
+  <p><b class="k-teal">直接路径</b>：如果 PE <i>pe</i> 的堆已经被映射进本 GPU 的地址空间，<span class="tex">\color{#000003}{\mathrm{p2p}_{me}[pe]}</span> 是那段映射在<b>本 PE</b> 虚拟地址空间里的起点，kernel 直接对算出的地址做 ld/st（普通的 load / store 指令）：</p>
+  <div class="tex display">\mathrm{addr} \;=\; \color{#000003}{\mathrm{p2p}_{me}[pe]} + \color{#000001}{(p - \mathrm{base}_{me})},\qquad \color{#000003}{\mathrm{p2p}_{me}[pe]} \ne \mathrm{NULL}</div>
+  <p>device 端 <code>nvshmemi_put</code> 就是这样写的（<code>nvshmemi_common_device.cuh</code>，节选，省略 TMA 等分支）：</p>
+<pre class="code">void *peer_base_addr = __ldg(peer_heap_base_p2p + pe);
+if (nvshmemi_peer_reachable(peer_base_addr)) {      // != nullptr
+  char *dest_actual = (char *)peer_base_addr + ((char *)dest - (char *)heap_base);
+  nvshmemi_memcpy_threadgroup(dest_actual, source, nbytes);
+} else {
+  nvshmemi_transfer_rma(dest, source, nbytes, pe);  // 交给网络传输
+}</pre>
+  <details class="more"><summary>本 GPU 的地址空间里，堆是怎么排的</summary><div class="body">
+    <p>默认的堆（CUDA VMM 可用且没有被 <code>NVSHMEM_DISABLE_CUDA_VMM</code> 关掉时）在初始化时用 <code>cuMemAddressReserve</code> 预留一大段虚拟地址，长度是 <span class="tex">n_{p2p} \times \text{heap\_size}</span>，<span class="tex">n_{p2p}</span> 是能直接映射的 PE 数（含自己）。第 0 段是自己的堆，其余各段按 <code>mype+1, mype+2, …</code> 的顺序分给可映射的对端（<code>heap_registration.cpp</code> 的 <code>plan_vmm_peer_bases</code>）：</p>
+    <div class="tex display">\color{#000003}{\mathrm{p2p}_{me}[me]} = \color{#000002}{\mathrm{base}_{me}},\qquad \color{#000003}{\mathrm{p2p}_{me}[pe_j]} = \color{#000002}{\mathrm{base}_{me}} + j\cdot\text{heap\_size}\quad(j = 1, 2, \dots)</div>
+    <p>实验台每个节点只有两块 GPU，所以对端总在第 1 段；模型把段长取成 <code>0x200000</code>。</p>
+    <details class="more"><summary>物理内存按需映射，NVSHMEM_SYMMETRIC_SIZE 只管静态堆</summary><div class="body">
+      <p>VMM 堆的 heap_size 取 <code>NVSHMEM_MAX_MEMORY_PER_GPU</code>（默认 256 GiB），这只是虚拟地址。物理内存在分配器找不到空间时才加：<code>cuMemCreate</code> 一块（按粒度取整，<code>NVSHMEM_CUMEM_GRANULARITY</code> 默认 512 MiB），<code>cuMemMap</code> 到堆尾，再导出给对端映射、给网卡注册，最后 barrier。这一步也是集体的。</p>
+      <p>文档把 <code>NVSHMEM_SYMMETRIC_SIZE</code>（默认 1 GiB）描述为每个 PE 的对称堆大小；但在当前源码里它只用于关闭 VMM 时的静态堆：初始化时一次 <code>cudaMalloc</code> 出 SYMMETRIC_SIZE 加库的额外需求，之后不再增长，用完了 malloc 就失败。</p>
+    </div></details>
+  </div></details>
+  <details class="more"><summary>哪些对端算“可映射”</summary><div class="body">
+    <p>P2P 传输（<code>src/host/transport/p2p/p2p.cpp</code>）给对端打上 <code>NVSHMEM_TRANSPORT_CAP_MAP</code> 的条件主要有两个：同一节点内 <code>cudaDeviceCanAccessPeer</code> 为真（NVLink，或者支持 P2P 的 PCIe），或者两块 GPU 在同一个多节点 NVLink（MNNVL）域里，可以用 fabric 句柄直接互指。所以“同节点 = 直接路径，跨节点 = 网络”只是常见的机器形态，不是规则本身。实验台按这种常见形态建模：2 个节点，每节点 2 块 GPU，节点内互相可映射。</p>
+  </div></details>
+  <p><b class="k-brown">网络路径</b>：没有映射时，表项是 NULL，put 交给远端传输。网卡写的是对方进程里的地址，所以用另一张表：<span class="tex">\mathrm{remote}[pe]</span> 是 PE <i>pe</i> 在<b>它自己</b>地址空间里的堆基址，初始化时每个 PE 把自己的基址发给所有 PE（allgather）得到（<code>allgather_peer_base</code>）。网卡往对方内存里写，还需要那块内存注册给网卡时得到的 key（rkey）；对称堆的内存全部注册给了网卡，各 PE 的 key 汇总成表，同样按偏移查。</p>
+  <div class="tex display">\mathrm{raddr} \;=\; \mathrm{remote}[pe] + \color{#000001}{(p - \mathrm{base}_{me})},\qquad \mathrm{remote}[pe] = \color{#000002}{\mathrm{base}_{pe}}</div>
+  <details class="more"><summary>网络路径：IBRC 代理线程与 IBGDA</summary><div class="body">
+    <p>InfiniBand 上有两种传输（<code>src/modules/transport/ibrc</code>、<code>ibgda</code>）。IBRC 是默认的远端传输：kernel 只把请求（偏移、本地地址、大小、PE）写进一个通道，主机上的 proxy 线程取出来，用 <code>nvshmemi_translate_unmapped_ptr</code> 把偏移加回 <span class="tex">\mathrm{remote}[pe]</span>，再调 <code>ibv_post_send</code>。IBGDA（<code>NVSHMEM_IB_ENABLE_IBGDA</code>）让 GPU 线程自己拼工作请求、敲门铃，<code>ibgda_get_raddr_rkey</code> 在 device 上做同一个加法。（开启 rail 优化时，请求会先交给目标节点上的另一个 PE，再加一个段偏移；正文的公式是不开启时的情形。）</p>
+    <p>RDMA 写还需要目标内存的 rkey。对称堆在映射物理块时就按块注册给网卡，各 PE 的 key allgather 后按“偏移所在的块 × PE”编成表。IBGDA 的查表下标正是 <code>(roffset &gt;&gt; log2_cumem_granularity) * npes + pe</code>（省略多网卡维度）：偏移同时决定了地址和 key。RDMA 本身见“高性能网络与互联”课程。</p>
+  </div></details>
+  <p>两条路径共享同一个偏移，只是基址来自不同的表。<code>nvshmem_ptr(p, pe)</code> 把这件事暴露给用户：直接路径可用时返回 <span class="tex">\color{#000003}{\mathrm{p2p}_{me}[pe]} + \color{#000001}{\mathrm{off}}</span>，否则返回 NULL。它还先检查 <span class="tex">0 \le \color{#000001}{\mathrm{off}} &lt; \text{heap\_size}</span>（heap_size 是每个 PE 对称堆的大小），不在堆里的指针一律 NULL。</p>
+  <p><b>实验台是一个模型</b>：4 个 PE，2 个节点 × 2 块 GPU；每个 PE 的用户区画成 16 格，每格 512 字节；分配器按上面这三条规则（first fit 的简化模型）；基址是编出来的数；同节点对端的堆映射在本 PE 基址 + 0x200000 处；cudaMalloc 用一个简单的递增分配。真实实现里 malloc 之后的 barrier 没有画出来。</p>
+
+  <h2>实验台</h2>
+  <p>默认例子：所有 PE 依次分配 a、b、c，释放 b，再分配 d 和 e，然后 PE 0 向同节点的 PE 1 和另一节点的 PE 2 各 put 一次。问题：d、e 各从第几格开始？两次 put 各写进对方的第几格、走哪条路？</p>
+</div>
+
+<section class="stage" id="lab" aria-label="对称堆实验台">
+  <div class="stage-head">
+    <div role="group" aria-label="预设" id="presets"></div>
+    <form id="custom"><input id="customInput" aria-label="自定义调用序列" spellcheck="false"><button class="chip" type="submit">载入</button></form>
+  </div>
+  <p class="err" id="err" hidden></p>
+  <div class="lab">
+    <div class="pane"><h3>每格 512 B · 格上标对象名 · 黄色 = 各 PE 自己的堆基址，蓝色 = 对象偏移 · 揭晓后：黑框 = 本步改动，绿框 = put 写到的格，红框 = 写到了别的对象或空洞，虚框 = 发起方的同一偏移</h3><div class="scroll" id="scroller"><div id="view"></div></div></div>
+    <div class="pane"><h3 id="choicesTitle">下一步</h3><p class="who" id="who"></p><div class="choices" id="choices"></div><div class="calc" id="calc"></div></div>
+  </div>
+  <div class="controls">
+    <button class="btn" id="bReset" title="重置">⟲</button>
+    <button class="btn" id="bBack" title="上一步 (←)">← 上一步</button>
+    <button class="btn primary" id="bNext" title="下一步 (→)">下一步 →</button>
+    <button class="btn" id="bEnd">跳到结尾</button>
+    <label class="toggle"><input type="checkbox" id="predict" checked> 先预测</label>
+    <span class="status" id="status" aria-live="polite"></span>
+    <span class="score" id="score"></span>
+  </div>
+  <svg class="wire" id="wire" aria-hidden="true"></svg>
+</section>
+
+<div class="col">
+  <p>默认例子里的几个关键数字：</p>
+  <ul class="plain">
+    <li>第 1–3 步：1000 字节取整为 1024 = 2 格，3000 取整为 3072 = 6 格，512 正好 1 格。a 占 0–1，b 占 2–7，c 占 8。四个 PE 完全一样。</li>
+    <li>第 4 步 free(b)：左邻 a、右邻 c 都在用，不合并，空闲块从第 2 格开始、长 6 格。第 5 步 d = 2048 字节 = 4 格，first fit 先遇到这个空洞，落在 2–5，留下 6–7 两格。第 6 步 e 要 1500 → 3 格，6–7 不够，只能去 9–11。</li>
+    <li>第 7 步 PE 0 put 到 <code>d + 0x300</code>：<span class="tex">\color{#000001}{\mathrm{off}} = \texttt{0x400} + \texttt{0x300} = \texttt{0x700}</span>，<span class="tex">\lfloor \texttt{0x700} / \texttt{0x200} \rfloor = 3</span>，写进 PE 1 的第 3 格。PE 1 与 PE 0 同节点，走直接路径，地址是 PE 0 自己地址空间里的数：<span class="tex display">\color{#000003}{\mathrm{p2p}_0[1]} + \texttt{0x700} = (\color{#000002}{\texttt{0x2400000}} + \texttt{0x200000}) + \texttt{0x700} = \texttt{0x2600700}</span></li>
+    <li>第 8 步 PE 0 put 到 <code>e + 0x280</code>：<span class="tex">\color{#000001}{\mathrm{off}} = \texttt{0x1200} + \texttt{0x280} = \texttt{0x1480}</span>，落在 PE 2 的第 10 格。PE 2 在另一个节点，<span class="tex">\color{#000003}{\mathrm{p2p}_0[2]} = \mathrm{NULL}</span>，走网络，<span class="tex">\mathrm{raddr} = \color{#000002}{\texttt{0x1800000}} + \texttt{0x1480} = \texttt{0x1801480}</span>，这是 PE 2 地址空间里的数。</li>
+  </ul>
+  <p>同一个偏移 <code>0x700</code> 或 <code>0x1480</code>，在两条路径上加的是不同的基址。PE 0 从头到尾不需要知道 d 和 e 在别的 PE 上的地址。</p>
+
+  <h2>实验一：PE 3 少调一次 malloc</h2>
+  <p>把 <code>a = malloc(1000)</code> 改成只有 PE 0–2 调用（例如被一个 <code>if (rank != 3)</code> 包住），其余不变。问题：PE 3 上 b、c、d、e 各从第几格开始？之后 PE 2 往 PE 3 的 <code>d + 0x500</code> 和 <code>c</code> 各 put 一次，写进的是哪一格、那里是什么？</p>
+  <div class="loadrow"><button class="chip" data-load="1">在实验台载入实验一</button></div>
+  <p>PE 3 的分配序列少了第一项，归纳的前提断了：</p>
+  <ul class="plain">
+    <li>第 2 步 b 在 PE 0–2 上从第 2 格开始，在 PE 3 上从第 0 格开始。之后每个对象在 PE 3 上都错开：c 在第 6 格而不是第 8 格，d 在 0–3，e 在 7–9。</li>
+    <li>第 7 步 PE 2 put 到 <code>d + 0x500</code>：<span class="tex">\color{#000001}{\mathrm{off}} = \texttt{0x400} + \texttt{0x500} = \texttt{0x900}</span>，第 4 格。PE 3 上第 4 格是空洞，PE 3 自己的 d + 0x500 在第 2 格。数据写进了没人用的内存，接收方读 d 时什么也看不到。</li>
+    <li>第 8 步 PE 2 put 到 c：<span class="tex">\color{#000001}{\mathrm{off}} = \texttt{0x1000}</span>，第 8 格，在 PE 3 上那是 <span class="k-red">e</span> 的中间。PE 3 的 c 在第 6 格，一个字节也没收到，e 却被悄悄改写了。</li>
+  </ul>
+  <p>地址翻译本身毫无问题，每一步都严格按公式。错在“同一偏移 = 同一对象”这个前提。默认不做 size 检查，所以这种错误不会报错，只会表现为数据错乱。</p>
+  <p>模型只画了分配器的状态。真实程序里还多一个问题：<code>nvshmem_malloc</code> 在 size 为 0 时直接返回、不做 barrier；PE 3 根本没调用那一次，其他 PE 却各 barrier 了一次，barrier 次数对不上。文档对此的说法只有一句：之后所有 NVSHMEM 调用的行为都未定义。</p>
+
+  <h2>实验二：nvshmem_ptr，什么时候能直接拿指针</h2>
+  <p>PE 1 对 <code>b + 0x100</code> 分别问三个 PE 的 <code>nvshmem_ptr</code>：PE 0（同节点）、PE 1 自己、PE 3（另一个节点）。问题：各返回什么？</p>
+  <div class="loadrow"><button class="chip" data-load="2">在实验台载入实验二</button></div>
+  <p><code>b + 0x100</code> 的偏移是 0x400 + 0x100 = 0x500。</p>
+  <ul class="plain">
+    <li>问 PE 0（同节点）：<span class="tex">\color{#000003}{\mathrm{p2p}_1[0]} = \color{#000002}{\texttt{0x3100000}} + \texttt{0x200000} = \texttt{0x3300000}</span>，返回 <code>0x3300500</code>。容易误选的 <code>0x2400500</code> 是 PE 0 自己地址空间里的 b + 0x100，在 PE 1 的进程里它什么也不是。</li>
+    <li>问 PE 1 自己：返回本地地址 <code>0x3100500</code>。</li>
+    <li>问 PE 3（另一个节点）：没有映射，返回 NULL。第 6 步的 put 照样能做，只是走网络：<span class="tex">\mathrm{raddr} = \color{#000002}{\texttt{0x4600000}} + \texttt{0x500} = \texttt{0x4600500}</span>。</li>
+  </ul>
+  <p>所以 <code>nvshmem_ptr</code> 非空，等价于“PE 1 的 kernel 可以把它当普通指针用”：可以 ld/st，硬件支持时也可以做原子操作（P2P 传输按 <code>cudaDevP2PAttrNativeAtomicSupported</code> 决定）。返回 NULL 不代表不能通信，只代表必须经过 NVSHMEM 的 put/get 由传输层代办。返回的指针是本地地址，不是对称地址（对称堆里的地址），不能再传给需要对称地址的 NVSHMEM 例程。</p>
+  <details class="more"><summary>PE 号与 team</summary><div class="body">
+    <p><code>nvshmem_put</code> 和 <code>nvshmem_ptr</code> 里的 PE 号是全局编号（<code>NVSHMEM_TEAM_WORLD</code> 里的编号）。NVSHMEM 还有 team：PE 的子集，各有自己的编号，比如 <code>NVSHMEMX_TEAM_NODE</code> 只含本节点的 PE；<code>nvshmem_team_translate_pe</code> 在 team 编号之间换算。DeepEP v1 在低延迟模式、rank 数超过 8 时用 <code>nvshmem_team_split_strided</code> 把“各节点上同一个本地号的 GPU”切成一个 RDMA team。team 只改变编号，不改变对称堆的地址规则。</p>
+  </div></details>
+
+  <h2>实验三：普通 cudaMalloc 缓冲当远端目标</h2>
+  <p>每个 PE 各自 <code>cudaMalloc</code> 一块 x（PE 0 上 x = <code>0x6b40000</code>，PE 1 上 <code>0x6e80000</code>），然后 PE 0 问 <code>nvshmem_ptr(x, 1)</code>，再 put 到 x 和 <code>a + 0x300</code>。问题：各自得到什么、写到哪里？</p>
+  <div class="loadrow"><button class="chip" data-load="3">在实验台载入实验三</button></div>
+  <p>x 在对称堆外面。PE 0 上按公式算出的偏移是 <span class="tex">\texttt{0x6b40000} - \color{#000002}{\texttt{0x2400000}} = \color{#000004}{\texttt{0x4740000}}</span>，远远超出堆的大小。</p>
+  <ul class="plain">
+    <li>第 3 步 <code>nvshmem_ptr(x, 1)</code> 返回 NULL：偏移不在 <span class="tex">[0, \text{heap\_size})</span> 内，<code>nvshmemi_ptr</code> 直接拒绝。</li>
+    <li>第 4 步 put 到 x：偏移不对应 PE 1 上的任何对称对象，PE 1 的 x 在 <code>0x6e80000</code>，与 PE 0 的 x 没有任何关系，库也无从知道。device 端的 put 不做这个检查，会照样按公式算出一个地址，结果未定义。</li>
+    <li>第 5 步对照：put 到 <code>a + 0x300</code> 正常落在 PE 1 的第 1 格。</li>
+  </ul>
+  <p>根本原因有两层。地址层面，cudaMalloc 不是集体调用，各 PE 的结果之间没有偏移关系。注册层面，对端只映射了对称堆，网卡也只注册了对称堆；普通缓冲区既没有被对端映射，也没有 rkey。</p>
+  <details class="more"><summary>两种注册：本地源缓冲与对称注册</summary><div class="body">
+    <p><code>nvshmemx_buffer_register(addr, len)</code> 把缓冲区注册给远端传输（IB 或 UCX），之后它可以作为 RMA / AMO 的<b>本地</b>操作数，比如 put 的源（<code>mem.cpp</code> 的 <code>buffer_register</code> 为每个传输取一个内存句柄）。文档明说，把这样注册的内存当远端操作数是不支持的。对已在堆里的内存调用它会报错：“It is registered by default”。</p>
+    <p>要把外部分配的缓冲区变成对称的，要用 <code>nvshmemx_buffer_register_symmetric</code>：它是集体调用，各 PE 传同样大小的缓冲区，只在 VMM 堆下可用，要求缓冲区由 CUDA VMM API（<code>cuMemCreate</code>）分配。它把各 PE 的物理块映射进对称堆地址范围里的同一个偏移，返回对称地址。也就是说，即使内存不是 nvshmem_malloc 来的，规矩还是同一条：所有 PE 一起，落在同一个偏移。</p>
+  </div></details>
+
+  <h2>小结</h2>
+  <p class="takeaway">集体、同序、同尺寸的分配让每个对称对象在所有 PE 上有同一个偏移 off = p − base<sub>me</sub>。远端地址 = 基址 + off：能直接映射时用本 PE 地址空间里的 p2p 基址做 ld/st，否则用对方自己的基址交给网络。</p>
+  <p>三个实验各对应一条性质：调用序列一旦不同，偏移就错开，put 会写进空洞或别的对象；对对称地址，<code>nvshmem_ptr</code> 非空当且仅当直接路径可用；不在对称堆里的地址没有偏移可言，不能作为远端目标。</p>
+
+  <h2>接下来</h2>
+  <p>这一课只回答了“写到哪”，没回答“什么时候能看见”。直接路径是一串普通 store，网络路径是网卡异步完成的 RDMA 写，两者的完成和可见顺序都需要额外的手段。“put 何时可见：fence、quiet 与 signal”讲 NVSHMEM 怎样排序和确认这些写入。</p>
+  <p>DeepEP 正是建立在对称缓冲区上：v1 用 <code>nvshmem_align</code> 一次分配整块通信缓冲，V2.5 改用 NCCL 的 window 注册（同样是集体调用）。“DeepEP 普通模式：两跳 dispatch”让跨节点的一跳走对称缓冲上的 RDMA，节点内的一跳走 NVLink；“DeepEP 低延迟模式：槽位与计数信号”在对称接收缓冲里按（本地专家，源 rank）预留固定槽位，发送方不用问对方就能算出写哪里，靠的就是这里的“同一偏移”。</p>
+
+  <!-- generated by courses/build_nav.py from the course manifest; do not hand-edit -->
+  <nav class="dag" aria-label="课程图"><!--DAGNAV--><div class="row"><span class="lbl">前置</span><span class="none">无，可以直接开始</span></div><div class="row"><span class="lbl">后续</span><a href="https://claude.ai/artifact/VmVDuEwwNG4PqJ48M6Tvw8">put 何时可见：fence、quiet 与 signal</a> <a href="https://claude.ai/artifact/Nu3qE2FGgLha7g7mvjLzLV">DeepEP 普通模式：两跳 dispatch</a></div><div class="row"><span class="lbl">课程图</span><a href="https://claude.ai/artifact/B9k9pchXJe79NvPswMgE77">分布式通信课程</a></div><!--/DAGNAV--></nav>
+</div>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
+<script id="logic">
+// ---- pure logic: no DOM. Extract this block and run it with node. ----
+// MODEL of the NVSHMEM symmetric heap on 4 PEs (2 nodes x 2 GPUs).
+// Allocator mirrors src/host/mem/custom_malloc.cpp: sizes rounded up to 512 B (align_request),
+// first fit over free chunks in address order, free merges with free neighbours.
+// Translation mirrors nvshmemi_ptr / device nvshmemi_put (peer_heap_base_p2p, caller's VA)
+// and nvshmemi_translate_unmapped_ptr (peer_heap_base_remote, target's own VA).
+const NPE = 4, CELL = 0x200, NCELL = 16, HEAP = CELL * NCELL;   // toy user region: 16 x 512 B
+const SLOT = 0x200000;                                           // toy VA stride between heap slots
+const BASE = [0x2400000, 0x3100000, 0x1800000, 0x4600000];       // each PE's own heap base (its own VA)
+const CUDA0 = [0x6b40000, 0x6e80000, 0x5ec0000, 0x7340000];      // toy cudaMalloc region per PE
+const nodeOf = pe => pe >> 1;
+const hex = v => v === null ? 'NULL' : '0x' + v.toString(16);
+
+const PRESETS = [
+  {name:'默认：分配、释放、两次 put', src:'a = malloc(1000); b = malloc(3000); c = malloc(512); free(b); d = malloc(2048); e = malloc(1500); 0: put d+0x300 -> 1; 0: put e+0x280 -> 2'},
+  {name:'实验一：PE 3 少调一次 malloc', src:'a = malloc(1000) skip 3; b = malloc(3000); c = malloc(512); free(b); d = malloc(2048); e = malloc(1500); 2: put d+0x500 -> 3; 2: put c -> 3'},
+  {name:'实验二：nvshmem_ptr', src:'a = malloc(1000); b = malloc(3000); 1: ptr b+0x100 -> 0; 1: ptr b+0x100 -> 1; 1: ptr b+0x100 -> 3; 1: put b+0x100 -> 3', auto:[1, 5]},
+  {name:'实验三：cudaMalloc 缓冲', src:'a = malloc(1000); x = cudaMalloc(1000); 0: ptr x -> 1; 0: put x -> 1; 0: put a+0x300 -> 1'},
+];
+
+function parseInput(src){
+  const parts = String(src).split(/[;\n]/).map(s => s.trim()).filter(Boolean);
+  if(!parts.length) throw new Error('至少写一条语句，例如 a = malloc(1000)');
+  if(parts.length > 40) throw new Error('语句太多：上限 40 条，你写了 ' + parts.length + ' 条');
+  const ops = [], names = new Map();   // name -> 'sym' | 'cuda'
+  const peNum = (t, what) => { const n = +t; if(!/^\d+$/.test(t) || n >= NPE) throw new Error(what + ' “' + t + '” 不是 PE 号：只能是 0–3'); return n; };
+  for(const s of parts){
+    let m;
+    if((m = /^([a-z]\w*)\s*=\s*malloc\(\s*(\d+)\s*\)\s*(.*)$/i.exec(s))){
+      const name = m[1], size = +m[2], rest = m[3].trim(), over = {};
+      if(size <= 0) throw new Error('“' + s + '”：大小要大于 0');
+      if(names.has(name)) throw new Error('名字 ' + name + ' 已经用过了，换一个名字');
+      if(rest){
+        const r = /^skip\s+([\d\s,]+)$/i.exec(rest);
+        if(!r) throw new Error('“' + s + '”：malloc 后面只认 “skip 3” 这种写法（某个 PE 不调用这次 malloc）');
+        for(const t of r[1].split(/[\s,]+/).filter(Boolean)) over[peNum(t, 'skip 后的')] = 0;
+        if(Object.keys(over).length >= NPE) throw new Error('“' + s + '”：不能所有 PE 都跳过');
+      }
+      names.set(name, 'sym'); ops.push({kind:'malloc', name, size, over, text:s});
+    } else if((m = /^([a-z]\w*)\s*=\s*cudaMalloc\(\s*(\d+)\s*\)$/i.exec(s))){
+      const name = m[1], size = +m[2];
+      if(size <= 0) throw new Error('“' + s + '”：大小要大于 0');
+      if(names.has(name)) throw new Error('名字 ' + name + ' 已经用过了，换一个名字');
+      names.set(name, 'cuda'); ops.push({kind:'cuda', name, size, text:s});
+    } else if((m = /^free\(\s*([a-z]\w*)\s*\)$/i.exec(s))){
+      const name = m[1];
+      if(names.get(name) !== 'sym') throw new Error('free(' + name + ')：' + name + (names.has(name) ? ' 不是 nvshmem_malloc 分配的' : ' 还没有分配'));
+      names.set(name, 'freed'); ops.push({kind:'free', name, text:s});
+    } else if((m = /^(\d+)\s*:\s*(put|ptr)\s+([a-z]\w*)\s*(?:\+\s*(0x[0-9a-f]+|\d+))?\s*->\s*(\d+)$/i.exec(s))){
+      const src = peNum(m[1], '冒号前的'), kind = m[2].toLowerCase(), name = m[3], off = m[4] ? Number(m[4]) : 0, dst = peNum(m[5], '箭头后的');
+      const st = names.get(name);
+      if(!st) throw new Error('“' + s + '”：' + name + ' 还没有分配');
+      if(st === 'freed') throw new Error('“' + s + '”：' + name + ' 已经 free 了');
+      if(off >= HEAP) throw new Error('“' + s + '”：偏移太大，模型堆只有 ' + hex(HEAP) + ' 字节');
+      ops.push({kind, name, off, src, dst, text:s});
+    } else throw new Error('看不懂 “' + s + '”。可用：a = malloc(1000)、a = malloc(1000) skip 3、x = cudaMalloc(1000)、free(a)、0: put a+0x300 -> 1、1: ptr a -> 3');
+  }
+  return {ops};
+}
+
+// ---- allocator: free-list map like custom_malloc.cpp (units = cells of 512 B) ----
+function newHeap(){ return {free:[[0, NCELL]], used:{}}; }       // free: sorted [start, len]; used: start -> len
+const cloneHeap = h => ({free:h.free.map(c => c.slice()), used:{...h.used}});
+function hAlloc(h, bytes){
+  const n = Math.ceil(bytes / CELL);                              // align_request to 512
+  for(let i = 0; i < h.free.length; i++){
+    const [st, len] = h.free[i];
+    if(len >= n){ if(len > n) h.free[i] = [st + n, len - n]; else h.free.splice(i, 1); h.used[st] = n; return {start:st, cells:n}; }
+  }
+  return null;
+}
+function hFree(h, st){
+  const n = h.used[st]; delete h.used[st];
+  let s = st, len = n;
+  const prev = h.free.findIndex(([a, l]) => a + l === s);
+  if(prev >= 0){ s = h.free[prev][0]; len += h.free[prev][1]; h.free.splice(prev, 1); }
+  const next = h.free.findIndex(([a]) => a === st + n);
+  if(next >= 0){ len += h.free[next][1]; h.free.splice(next, 1); }
+  h.free.push([s, len]); h.free.sort((x, y) => x[0] - y[0]);
+  return {start:st, cells:n, mergedStart:s, mergedCells:len};
+}
+// which object covers cell i on a heap+symbol table
+function ownerAt(sym, i){
+  for(const [nm, v] of Object.entries(sym)) if(v && v.heap && i >= v.cell && i < v.cell + v.cells) return nm;
+  return null;
+}
+// peer_heap_base_p2p[pe] in src's VA (VMM layout: slot 0 = own heap, slot 1 = node peer; NULL if unmapped)
+const p2pBase = (src, pe) => pe === src ? BASE[src] : (nodeOf(pe) === nodeOf(src) ? BASE[src] + SLOT : null);
+const remoteBase = pe => BASE[pe];                                // peer_heap_base_remote[pe] = allgathered heap_base
+
+function translate(syms, op){
+  const v = syms[op.src][op.name];
+  if(!v) return {err:op.name + ' 在 PE ' + op.src + ' 上是 NULL（这个 PE 没有调用那次 malloc）'};
+  if(op.off >= v.cells * CELL) return {err:'偏移 ' + hex(op.off) + ' 超出了 ' + op.name + ' 在 PE ' + op.src + ' 上的大小（' + v.cells + ' 格 = ' + hex(v.cells * CELL) + ' 字节）'};
+  const p = v.addr + op.off, offset = p - BASE[op.src];
+  const inHeap = offset >= 0 && offset < HEAP;
+  const pb = p2pBase(op.src, op.dst);
+  const r = {p, offset, inHeap, p2p:pb, direct: pb !== null};
+  if(inHeap){
+    r.cell = Math.floor(offset / CELL);
+    r.owner = ownerAt(syms[op.dst], r.cell);
+    r.addr = pb !== null ? pb + offset : remoteBase(op.dst) + offset;
+    const own = syms[op.dst][op.name];
+    r.ownCell = own && own.heap ? Math.floor((own.addr - BASE[op.dst] + op.off) / CELL) : null;  // the target's own copy
+    r.srcCell = r.cell;
+  }
+  r.ptr = (inHeap && pb !== null) ? pb + offset : null;            // nvshmem_ptr result
+  return r;
+}
+// three address options for a ptr question, same shape whether or not the answer is NULL
+// out of heap: the two tempting wrong models are "the target's own copy" and "my own pointer"
+function ptrOptions(out, op, syms){
+  const cand = [null, BASE[op.dst] + out.offset, BASE[op.src] + SLOT + out.offset, BASE[op.src] + out.offset];
+  if(!out.inHeap){ const t = syms && syms[op.dst][op.name]; cand.unshift(null, t ? t.addr + op.off : undefined, out.p); }
+  const seen = new Set(), res = [];
+  const add = v => { const key = String(v); if(v !== undefined && !seen.has(key) && res.length < 3){ seen.add(key); res.push(v); } };
+  add(out.ptr); cand.forEach(add);
+  return res.sort((x, y) => x === null ? -1 : y === null ? 1 : x - y);
+}
+
+// trace: states[k] = state before op k; states[k].out = what op k did (k -> k+1)
+// out.ask: whether step k is a prediction. Not asked: cudaMalloc, free, the first malloc on an all-empty
+// heap (trivially cell 0), and preset-listed setup / repeat steps (auto, 0-based op indices).
+function trace(inp, auto){
+  let heaps = Array.from({length:NPE}, newHeap), syms = Array.from({length:NPE}, () => ({})), cudaNext = CUDA0.slice();
+  const states = [], odd = new Set();
+  inp.ops.forEach(op => { if(op.kind === 'malloc') Object.keys(op.over).forEach(p => odd.add(+p)); });
+  for(let k = 0; k < inp.ops.length; k++){
+    const op = inp.ops[k];
+    const snap = {heaps:heaps.map(cloneHeap), syms:syms.map(s => JSON.parse(JSON.stringify(s))), op};
+    heaps = heaps.map(cloneHeap); syms = syms.map(s => JSON.parse(JSON.stringify(s)));
+    let out;
+    const allEmpty = heaps.every(h => !Object.keys(h.used).length);
+    if(op.kind === 'malloc'){
+      const per = [];
+      for(let pe = 0; pe < NPE; pe++){
+        const size = pe in op.over ? op.over[pe] : op.size;
+        if(size === 0){ per.push(null); syms[pe][op.name] = null; continue; }   // malloc(0)/skipped -> NULL, no barrier
+        const r = hAlloc(heaps[pe], size);
+        if(!r) throw new Error('第 ' + (k + 1) + ' 条 ' + op.text + '：PE ' + pe + ' 的模型堆（16 格）里找不到 ' + Math.ceil(size / CELL) + ' 个连续空闲格，少分配一些或先 free');
+        per.push(r); syms[pe][op.name] = {heap:true, addr:BASE[pe] + r.start * CELL, cell:r.start, cells:r.cells};
+      }
+      out = {kind:'malloc', per};
+    } else if(op.kind === 'free'){
+      const per = [];
+      for(let pe = 0; pe < NPE; pe++){
+        const v = syms[pe][op.name];
+        if(!v){ per.push(null); continue; }                           // nvshmem_free(NULL): no action
+        per.push(hFree(heaps[pe], v.cell)); delete syms[pe][op.name];
+      }
+      out = {kind:'free', per};
+    } else if(op.kind === 'cuda'){
+      const per = [];
+      for(let pe = 0; pe < NPE; pe++){ const a = cudaNext[pe]; cudaNext[pe] += Math.ceil(op.size / CELL) * CELL; per.push(a); syms[pe][op.name] = {heap:false, addr:a, cells:Math.ceil(op.size / CELL)}; }
+      out = {kind:'cuda', per};
+    } else {
+      const t = translate(syms, op);
+      if(t.err) throw new Error('第 ' + (k + 1) + ' 条 ' + op.text + '：' + t.err);
+      out = {kind:op.kind, ...t};
+      if(op.kind === 'ptr') out.options = ptrOptions(out, op, syms);
+    }
+    // focus PE for the malloc question / free explanation: chosen from the PROGRAM (a PE that skips some
+    // malloc), never from the outcome, so the question itself does not announce a divergence
+    if(out.kind === 'malloc' || out.kind === 'free'){
+      const pref = odd.size ? Math.min(...odd) : 0;
+      out.focus = out.per[pref] ? pref : out.per.findIndex(x => x);
+    }
+    out.ask = op.kind !== 'cuda' && op.kind !== 'free' && !(auto || []).includes(k) && !(op.kind === 'malloc' && allEmpty);
+    snap.out = out; states.push(snap);
+  }
+  states.push({heaps, syms, op:null, out:null, done:true});
+  return {states, odd:[...odd]};
+}
+// correct answer for the cell question of state k (or 'out' for out-of-heap puts)
+function cellAnswer(out){
+  if(out.kind === 'malloc') return {pe:out.focus, cell:out.per[out.focus].start};
+  if(out.kind === 'free') return {pe:out.focus, cell:out.per[out.focus].mergedStart};
+  if(out.kind === 'put') return out.inHeap ? {pe:null, cell:out.cell} : 'out';
+  return null;
+}
+
+// ---- independent oracle: bitmap allocator + explicit per-PE VA mapping tables ----
+function oracleRun(inp){
+  const HOST = ['nodeA', 'nodeA', 'nodeB', 'nodeB'];
+  const bm = Array.from({length:NPE}, () => Array(NCELL).fill(null));   // cell -> owner name
+  const val = Array.from({length:NPE}, () => ({}));                      // name -> VA or null
+  const cudaNext = CUDA0.slice();
+  // VA tables: like plan_vmm_peer_bases, walk peers from mype+1 and give mappable ones successive slots
+  const vamap = [];
+  for(let me = 0; me < NPE; me++){
+    const regs = [{lo:BASE[me], hi:BASE[me] + HEAP, kind:'heap', pe:me}];
+    let slot = 1;
+    for(let i = (me + 1) % NPE; i !== me; i = (i + 1) % NPE) if(HOST[i] === HOST[me]) regs.push({lo:BASE[me] + SLOT * slot, hi:BASE[me] + SLOT * slot + HEAP, kind:'heap', pe:i}), slot++;
+    vamap.push(regs);
+  }
+  const res = [];
+  for(const op of inp.ops){
+    if(op.kind === 'malloc'){
+      const starts = [];
+      for(let pe = 0; pe < NPE; pe++){
+        const size = pe in op.over ? op.over[pe] : op.size;
+        if(!size){ val[pe][op.name] = null; starts.push(null); continue; }
+        const n = Math.ceil(size / 512);
+        let s = -1;
+        for(let i = 0; i + n <= NCELL && s < 0; i++){ let ok = true; for(let j = i; j < i + n; j++) if(bm[pe][j] !== null){ ok = false; break; } if(ok) s = i; }
+        if(s < 0) throw new Error('oracle OOM');
+        for(let j = s; j < s + n; j++) bm[pe][j] = op.name;
+        val[pe][op.name] = BASE[pe] + s * 512; starts.push(s);
+      }
+      res.push({kind:'malloc', starts});
+    } else if(op.kind === 'free'){
+      const merged = [];
+      for(let pe = 0; pe < NPE; pe++){
+        if(val[pe][op.name] == null){ merged.push(null); continue; }
+        for(let j = 0; j < NCELL; j++) if(bm[pe][j] === op.name) bm[pe][j] = null;
+        let s = (val[pe][op.name] - BASE[pe]) / 512; while(s > 0 && bm[pe][s - 1] === null) s--;
+        merged.push(s); delete val[pe][op.name];
+      }
+      res.push({kind:'free', merged});
+    } else if(op.kind === 'cuda'){
+      for(let pe = 0; pe < NPE; pe++){ val[pe][op.name] = cudaNext[pe]; cudaNext[pe] += Math.ceil(op.size / 512) * 512; }
+      res.push({kind:'cuda'});
+    } else {
+      const p = val[op.src][op.name] + op.off;
+      const reg = vamap[op.src].find(r => p >= r.lo && p < r.hi);
+      if(!reg || reg.pe !== op.src){ res.push({kind:op.kind, inHeap:false, ptr:null}); continue; }
+      const offset = p - reg.lo;
+      const mapped = vamap[op.src].find(r => r.pe === op.dst);
+      const own = vamap[op.dst].find(r => r.pe === op.dst);
+      const cell = Math.floor(offset / 512);
+      res.push({kind:op.kind, inHeap:true, cell, owner:bm[op.dst][cell], direct:!!mapped,
+                addr: mapped ? mapped.lo + offset : own.lo + offset, ptr: mapped ? mapped.lo + offset : null});
+    }
+  }
+  return {res, bm};
+}
+
+function compare(inp, label){
+  const T = trace(inp), O = oracleRun(inp).res;
+  let asym = 0;
+  inp.ops.forEach((op, k) => {
+    const a = T.states[k].out, b = O[k], where = label + ' 第 ' + (k + 1) + ' 条 ' + op.text;
+    if(a.kind !== b.kind) throw new Error(where + ': kind');
+    if(a.kind === 'malloc'){
+      a.per.forEach((r, pe) => { if((r ? r.start : null) !== b.starts[pe]) throw new Error(where + ': malloc start PE ' + pe); });
+      const st = a.per.filter(Boolean).map(r => r.start);
+      if(new Set(st).size > 1) asym++;
+    }
+    if(a.kind === 'free') a.per.forEach((r, pe) => { if((r ? r.mergedStart : null) !== b.merged[pe]) throw new Error(where + ': free merge PE ' + pe); });
+    if(a.kind === 'put' || a.kind === 'ptr'){
+      if(a.inHeap !== b.inHeap || a.ptr !== b.ptr) throw new Error(where + ': inHeap/ptr');
+      if(a.inHeap && (a.cell !== b.cell || a.owner !== b.owner || a.direct !== b.direct || a.addr !== b.addr)) throw new Error(where + ': translation');
+      if(a.kind === 'ptr'){ if(a.options.length !== 3 || !a.options.includes(a.ptr)) throw new Error(where + ': options'); }
+    }
+  });
+  // symmetric programs: every live object has the same offset on every PE
+  const anyOver = inp.ops.some(op => op.kind === 'malloc' && Object.keys(op.over).length);
+  for(const st of T.states){
+    for(const name of new Set(st.syms.flatMap(s => Object.keys(s)))){
+      const offs = st.syms.map((s, pe) => s[name] && s[name].heap ? s[name].addr - BASE[pe] : null).filter(v => v !== null);
+      if(!anyOver && new Set(offs).size > 1) throw new Error(label + ': symmetric program gave different offsets for ' + name);
+    }
+  }
+  return {asym, T};
+}
+
+function mulberry32(a){ return function(){ a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+
+const ASKED = ['2,3,5,6,7,8', '2,3,5,6,7,8', '3,4,5', '3,4,5'];   // independent expectation (1-based steps)
+function selfTest(){
+  const lines = [];
+  // out-of-heap ptr options are NULL / the target's own x / my own x (Exp 3)
+  { const o = trace(parseInput(PRESETS[3].src)).states[2].out;
+    if(o.options.map(hex).join(' ') !== 'NULL 0x6b40000 0x6e80000') throw new Error('Exp 3 ptr options ' + o.options.map(hex)); }
+  PRESETS.forEach((p, j) => {
+    const inp = parseInput(p.src), r = compare(inp, p.name);
+    const asked = trace(inp, p.auto).states.map((s, i) => s.out && s.out.ask ? i + 1 : 0).filter(Boolean).join(',');
+    if(asked !== ASKED[j]) throw new Error(p.name + ': asked steps ' + asked + ', expected ' + ASKED[j]);
+    lines.push(p.name + ': ' + inp.ops.length + ' 条, 提问的步 ' + asked + ', 偏移不一致的 malloc ' + r.asym);
+    if(j === 1){
+      if(!r.asym) throw new Error('skip preset should give asymmetric offsets');
+      const puts = r.T.states.filter(s => s.out && s.out.kind === 'put').map(s => s.out);
+      if(!puts.length || !puts.every(o => o.owner !== o.name && o.cell !== o.ownCell)) throw new Error('skip preset: puts should miss the target copy');
+    }
+  });
+  const rnd = mulberry32(20261111), R = n => Math.floor(rnd() * n);
+  let n = 0, asymSeen = 0, outSeen = 0, netSeen = 0, nullSeen = 0;
+  for(let t = 0; t < 3000; t++){
+    const live = [], dead = [], stmts = []; let id = 0;
+    const len = 1 + R(14);
+    for(let i = 0; i < len; i++){
+      const r = rnd();
+      if(r < 0.4 || !live.length){
+        const nm = 'v' + (id++), size = 1 + R(2500);
+        const skip = rnd() < 0.15 ? ' skip ' + R(NPE) : '';
+        const trial = stmts.concat(nm + ' = malloc(' + size + ')' + skip);
+        try{ trace(parseInput(trial.join('; '))); stmts.push(trial[trial.length - 1]); live.push(nm); }catch(e){ /* OOM: skip this malloc */ }
+      } else if(r < 0.55){
+        const heapNames = live.filter(x => x[0] === 'v'); if(!heapNames.length) continue; const nm = heapNames[R(heapNames.length)]; live.splice(live.indexOf(nm), 1); stmts.push('free(' + nm + ')'); dead.push(nm);
+      } else if(r < 0.62){
+        const nm = 'x' + (id++); stmts.push(nm + ' = cudaMalloc(' + (1 + R(3000)) + ')'); live.push(nm);
+      } else {
+        const nm = live[R(live.length)], kind = rnd() < 0.5 ? 'put' : 'ptr', src = R(NPE);
+        stmts.push(src + ': ' + kind + ' ' + nm + '+0x' + R(0x300).toString(16) + ' -> ' + R(NPE));
+      }
+    }
+    // drop puts/ptrs that name an object that is NULL on the caller (trace would throw)
+    let src = stmts.join('; '), inp;
+    try{ inp = parseInput(src); trace(inp); }catch(e){
+      if(/NULL|超出/.test(e.message)) continue; throw new Error('random#' + t + ' ' + src + ' :: ' + e.message);
+    }
+    const r = compare(inp, 'random#' + t); n++; if(r.asym) asymSeen++;
+    r.T.states.forEach(s => { const o = s.out; if(o && (o.kind === 'put' || o.kind === 'ptr')){ if(!o.inHeap) outSeen++; else if(!o.direct) netSeen++; if(o.ptr === null) nullSeen++; } });
+  }
+  if(!asymSeen || !outSeen || !netSeen || !nullSeen) throw new Error('random coverage too thin');
+  const bad = ['a = malloc(512); 0: put a+0x200 -> 1', 'a = malloc(0)', 'a = malloc(10) skip 9', 'free(a)', 'a = malloc(1); a = malloc(2)', '0: put a -> 1', 'a = malloc(9000); b = malloc(9000)', 'a = malloc(10); 5: put a -> 1', 'a = malloc(10) skip 0 1 2 3', 'a = malloc(10) skip 3; 3: put a -> 0', 'hello'];
+  for(const b of bad){ let threw = false; try{ trace(parseInput(b)); }catch(e){ threw = true; } if(!threw) throw new Error('accepted bad input: ' + b); }
+  lines.push('SELFTEST PASS: ' + PRESETS.length + ' presets + ' + n + ' random programs agree with the bitmap/VA-table oracle (' + asymSeen + ' with asymmetric offsets, ' + netSeen + ' network, ' + nullSeen + ' NULL ptr, ' + outSeen + ' out-of-heap)');
+  return lines;
+}
+if(typeof window === 'undefined' && typeof module !== 'undefined'){
+  for(const l of selfTest()) console.log(l);
+}
+</script>
+<script>
+const $=s=>document.querySelector(s);
+const TEXCOL={'#000001':'var(--blue)','#000002':'var(--yellow)','#000003':'var(--teal)','#000004':'var(--red)'};
+function renderTex(){
+  document.querySelectorAll('.tex').forEach(el=>{
+    const tex=el.dataset.src||el.textContent; el.dataset.src=tex;
+    if(window.katex){ try{ katex.render(tex,el,{output:'mathml',colorIsTextColor:true,displayMode:el.classList.contains('display'),throwOnError:false});
+      el.querySelectorAll('[mathcolor]').forEach(n=>{const c=TEXCOL[n.getAttribute('mathcolor').toLowerCase()]; if(c){n.removeAttribute('mathcolor'); n.style.color=c;}}); return; }catch(e){} }
+    el.textContent=tex;
+  });
+}
+$('#openAll').addEventListener('click',()=>document.querySelectorAll('details.more').forEach(d=>d.open=true));
+$('#closeAll').addEventListener('click',()=>document.querySelectorAll('details.more').forEach(d=>d.open=false));
+
+let T,k=0,score={ok:0,n:0},flash=null,half=null,answered=new Set();
+// only the first answer to each question counts; a question stepped past unanswered (跳过, 跳到结尾, or with 先预测 off) is consumed, unscored
+function record(key,ok){ if(answered.has(key)) return; answered.add(key); score.n++; if(ok) score.ok++; }
+const consume=j=>['cell','path','ptr'].forEach(q=>answered.add(j+':'+q));
+const presetBox=$('#presets'), choiceBox=$('#choices');
+PRESETS.forEach((p,j)=>{const b=document.createElement('button');b.className='chip';b.type='button';b.textContent=p.name;b.dataset.p=j;b.addEventListener('click',()=>load(p.src));presetBox.append(b,' ')});
+document.querySelectorAll('[data-load]').forEach(b=>b.addEventListener('click',()=>{load(PRESETS[+b.dataset.load].src);$('#lab').scrollIntoView({behavior:'smooth',block:'start'})}));
+$('#custom').addEventListener('submit',e=>{e.preventDefault();load($('#customInput').value)});
+
+function load(src){
+  const pr=PRESETS.find(p=>p.src===src);
+  let inp,t; try{ inp=parseInput(src); t=trace(inp,pr&&pr.auto); }catch(err){ const e=$('#err'); e.textContent=err.message; e.hidden=false; return; }
+  $('#err').hidden=true; $('#customInput').value=src; T=t; k=0; score={ok:0,n:0}; answered=new Set(); flash=null; half=null;
+  presetBox.querySelectorAll('.chip').forEach(b=>b.setAttribute('aria-pressed',String(PRESETS[+b.dataset.p].src===src)));
+  render();
+}
+const last=()=>T.states.length-1;
+const hasQ=s=>!!(s&&s.out&&s.out.ask);
+const predicting=()=>$('#predict').checked&&k<last()&&hasQ(T.states[k]);
+const esc=t=>String(t).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+const rng=(a,n)=>n>1?a+'–'+(a+n-1):String(a);
+const PATH={ldst:'直接 ld/st：p2p 基址非 NULL',net:'交给网络传输：p2p 基址为 NULL'};
+function callText(op){
+  if(op.kind==='malloc'){ const sk=Object.keys(op.over); return `所有 PE${sk.length?'（PE '+sk.join('、')+' 除外）':''}：<code>${esc(op.name)} = nvshmem_malloc(${op.size})</code>`; }
+  if(op.kind==='free') return `所有 PE：<code>nvshmem_free(${esc(op.name)})</code>`;
+  if(op.kind==='cuda') return `每个 PE 各自：<code>${esc(op.name)} = cudaMalloc(${op.size})</code>`;
+  const tgt=esc(op.name)+(op.off?' + '+hex(op.off):'');
+  if(op.kind==='put') return `PE ${op.src}：<code>nvshmem_putmem(${tgt}, src, n, ${op.dst})</code>`;
+  return `PE ${op.src}：<code>nvshmem_ptr(${tgt}, ${op.dst})</code>`;
+}
+function question(out,op){
+  if(out.kind==='malloc') return `PE ${out.focus} 上 ${esc(op.name)} 从第几格开始？在 PE ${out.focus} 的条上点出来。`;
+  if(out.kind==='put') return half?`这次写走哪条路？`:`写落在 PE ${op.dst} 的哪一格？点出来；或者它根本不在对称堆里。`;
+  if(out.kind==='ptr') return `nvshmem_ptr 返回什么？`;
+  return '';
+}
+
+function render(){
+  const s=T.states[k], prev=k>0?T.states[k-1]:null, pred=predicting(), out=s.out;
+  $('#lab').classList.toggle('predicting',pred);
+  const lastOut=prev?prev.out:null, lastOp=prev?prev.op:null;
+  // what changed in the step just taken (only shown once it is no longer being predicted)
+  const fresh={}, freed={}, tgt={}, srcp={};
+  if(lastOut&&!half){
+    if(lastOut.kind==='malloc') lastOut.per.forEach((r,pe)=>{ if(r) for(let i=r.start;i<r.start+r.cells;i++) fresh[pe+':'+i]=1; });
+    if(lastOut.kind==='free') lastOut.per.forEach((r,pe)=>{ if(r) for(let i=r.start;i<r.start+r.cells;i++) freed[pe+':'+i]=1; });
+    if(lastOut.kind==='put'&&lastOut.inHeap){ tgt[lastOp.dst+':'+lastOut.cell]=lastOut.owner!==lastOp.name?'miss':'hit'; srcp[lastOp.src+':'+lastOut.cell]=1; }
+  }
+  if(half){ tgt[s.op.dst+':'+half.ans]=s.out.owner!==s.op.name?'miss':'hit'; }
+  const liveCells=pred&&!half?(out.kind==='put'?[s.op.dst]:(out.kind==='malloc'||out.kind==='free')?[out.focus]:[]):[];
+  const srcPE=(s.op&&(s.op.kind==='put'||s.op.kind==='ptr'))?s.op.src:null;
+  const view=$('#view'); view.innerHTML='';
+  const heaps=document.createElement('div'); heaps.className='heaps';
+  const idx=document.createElement('div'); idx.className='idx';
+  for(let i=0;i<NCELL;i++) idx.innerHTML+=`<span>${i%4===0?hex(i*CELL):i}</span>`;
+  heaps.append(idx);
+  for(let pe=0;pe<NPE;pe++){
+    if(pe%2===0){ const n=document.createElement('div'); n.className='node'; n.textContent=`节点 ${nodeOf(pe)}`; heaps.append(n); }
+    const box=document.createElement('div'); box.className='pe';
+    const sy=s.syms[pe], list=Object.entries(sy).filter(([,v])=>v&&v.heap).sort((a,b)=>a[1].cell-b[1].cell).map(([nm,v])=>`<span class="sy">${esc(nm)}<b>+${hex(v.cell*CELL)}</b></span>`).join(' ');
+    const nulls=Object.entries(sy).filter(([,v])=>v===null).map(([nm])=>`<span class="sy">${esc(nm)} = NULL</span>`).join(' ');
+    const cud=Object.entries(sy).filter(([,v])=>v&&!v.heap).map(([nm,v])=>`<span class="sy">${esc(nm)} = ${hex(v.addr)}</span>`).join(' ');
+    box.innerHTML=`<div class="pehead"><span class="nm${srcPE===pe?' src':''}" data-pe="${pe}">PE ${pe}</span><span class="bs">base ${hex(BASE[pe])}</span>${list}${nulls?' '+nulls:''}${cud?' '+cud:''}</div>`;
+    const row=document.createElement('div'); row.className='cells';
+    const owner=i=>ownerAt(sy,i);
+    for(let i=0;i<NCELL;i++){
+      const b=document.createElement('button'); b.type='button'; b.className='cell'; b.dataset.pe=pe; b.dataset.i=i;
+      const o=owner(i); b.setAttribute('aria-label',`PE ${pe} 第 ${i} 格`+(o?'，'+o:''));
+      if(o){ b.classList.add('obj'); const head=sy[o].cell===i; b.classList.add(head?'head':'cont'); b.textContent=o; }
+      const key=pe+':'+i;
+      if(fresh[key]) b.classList.add('fresh');
+      if(freed[key]) b.classList.add('freed');
+      if(tgt[key]){ b.classList.add('tgt'); if(tgt[key]==='miss') b.classList.add('miss'); }
+      if(srcp[key]) b.classList.add('srcp');
+      if(flash&&flash.cell&&flash.cell.pe===pe&&flash.cell.i===i) b.classList.add(flash.cellOk?'good':'bad');
+      if(flash&&flash.cell&&!flash.cellOk&&flash.ansCell&&flash.ansCell.pe===pe&&flash.ansCell.i===i) b.classList.add('good');
+      if(liveCells.includes(pe)){ b.classList.add('live'); b.tabIndex=0; } else b.tabIndex=-1;
+      b.addEventListener('click',()=>guessCell(pe,i));
+      row.append(b);
+    }
+    box.append(row); heaps.append(box);
+  }
+  view.append(heaps);
+  // choices
+  choiceBox.innerHTML=''; choiceBox.classList.remove('ptr');
+  const mk=(label,fn,cls)=>{ const b=document.createElement('button'); b.type='button'; b.className='choice'+(cls?' '+cls:''); b.textContent=label; b.addEventListener('click',fn); choiceBox.append(b); return b; };
+  const q=pred?s:(flash?T.states[k-1]:null);   // which step the choices belong to
+  if(pred&&out.kind==='put'&&!half) mk('不在对称堆里：没有对应的格',()=>guessCell(null,null));
+  if(pred&&out.kind==='put'&&half){ mk(PATH.ldst,()=>guessPath('ldst')); mk(PATH.net,()=>guessPath('net')); }
+  if(pred&&out.kind==='ptr'){ choiceBox.classList.add('ptr'); out.options.forEach(v=>mk(hex(v),()=>guessPtr(v))); }
+  if(!pred&&flash){
+    const fo=T.states[k-1].out;
+    if(flash.path){ ['ldst','net'].forEach(id=>{ const b=mk(PATH[id],()=>{}); const ans=fo.direct?'ldst':'net'; if(id===flash.path) b.classList.add(flash.pathOk?'good':'bad'); else if(id===ans&&!flash.pathOk) b.classList.add('good'); }); }
+    if(flash.ptr!==undefined){ choiceBox.classList.add('ptr'); fo.options.forEach(v=>{ const b=mk(hex(v),()=>{}); if(v===flash.ptr) b.classList.add(flash.ptrOk?'good':'bad'); else if(v===fo.ptr&&!flash.ptrOk) b.classList.add('good'); }); }
+    if(flash.outGuess!==undefined){ const b=mk('不在对称堆里：没有对应的格',()=>{}); if(flash.outGuess) b.classList.add(flash.cellOk?'good':'bad'); else if(!fo.inHeap) b.classList.add('good'); }
+  }
+  $('#choicesTitle').textContent=pred?'下一步会怎样？':(k<last()&&!hasQ(s)&&$('#predict').checked?'这一步不用预测':'刚才那一步');
+  const noQ=!s.op?'':s.op.kind==='cuda'?'各 PE 独立分配，地址互不相关。':s.op.kind==='free'?'释放：格子还回空闲表，并与相邻的空闲块合并。':esc(summary(s.out,s.op))+'。';
+  $('#who').innerHTML=pred?`第 ${k+1} 步 · ${callText(s.op)}<br>${question(out,s.op)}`:(k<last()&&!hasQ(s)?`第 ${k+1} 步 · ${callText(s.op)}。${noQ}`:(prev?`第 ${k} 步 · ${callText(lastOp)}`:'尚未开始'));
+  // calc for the step just taken
+  const known=(pred&&srcPE!==null)?`<div class="row"><span class="lbl">第 ${k+1} 步已知</span><span>PE ${srcPE} 的 <span class="k-yellow">base = ${hex(BASE[srcPE])}</span></span></div>`:'';
+  $('#calc').innerHTML=((lastOut&&!half)?`<div class="row"><span class="lbl">第 ${k} 步</span><span></span></div>`+explain(lastOut,lastOp):'')+known;
+  $('#bBack').disabled=k===0&&!half; $('#bNext').disabled=k>=last(); $('#bEnd').disabled=k>=last();
+  $('#bNext').textContent=pred?'跳过，直接看答案 →':'下一步 →';
+  const st=$('#status'), where=`已执行 ${k}/${last()} 步`;
+  if(flash) st.innerHTML=(flash.ok?'<span class="good">✓ 对了</span>':'<span class="bad">✗ 不对</span>')+' · '+esc(summary(T.states[k-1].out,T.states[k-1].op));
+  else if(half) st.innerHTML=(half.ok?'<span class="good">✓ 格子对了</span>':'<span class="bad">✗ 格子不对</span>')+` · 写落在 PE ${s.op.dst} 第 ${half.ans} 格`;
+  else st.textContent=k>=last()?'序列结束 · '+where:where;
+  $('#score').textContent=score.n?`预测 ${score.ok}/${score.n}`:'';
+  requestAnimationFrame(drawWire);
+}
+function summary(o,op){
+  if(o.kind==='malloc'){ const r=o.per[o.focus]; return `PE ${o.focus} 上 ${op.name} 占第 ${rng(r.start,r.cells)} 格`; }
+  if(o.kind==='free'){ const r=o.per[o.focus]; return `空闲块从第 ${r.mergedStart} 格开始，长 ${r.mergedCells} 格`; }
+  if(o.kind==='put') return o.inHeap?`写进 PE ${op.dst} 第 ${o.cell} 格（${o.owner?o.owner:'空洞'}），${o.direct?'直接 ld/st':'网络传输'}`:'目标不在对称堆里，结果未定义';
+  if(o.kind==='ptr') return `nvshmem_ptr 返回 ${hex(o.ptr)}`;
+  return '';
+}
+function explain(o,op){
+  const row=(l,v,cls)=>`<div class="row"><span class="lbl">${l}</span><span${cls?` class="${cls}"`:''}>${v}</span></div>`;
+  if(o.kind==='malloc'){
+    const r=o.per[o.focus], sz=(o.focus in op.over)?op.over[o.focus]:op.size;
+    const skipped=o.per.map((x,pe)=>x?null:pe).filter(x=>x!==null);
+    const starts=new Set(o.per.filter(Boolean).map(x=>x.start));
+    return row('取整',`${sz} B → ${r.cells*CELL} B = ${r.cells} 格`)+row('first fit',`PE ${o.focus} 第一个 ≥ ${r.cells} 格的空闲块从第 ${r.start} 格开始`)+
+      (skipped.length?row('跳过',`PE ${skipped.join('、')} 没有调用：得到 NULL，堆不变`,'no'):'')+
+      row('对称？',starts.size===1?'各 PE 偏移相同：<span class="k-blue">'+hex(r.start*CELL)+'</span>':'各 PE 偏移不同：'+o.per.map((x,pe)=>x?`PE ${pe} ${hex(x.start*CELL)}`:'').filter(Boolean).join('，'),starts.size===1?'yes':'no');
+  }
+  if(o.kind==='free'){
+    const r=o.per[o.focus];
+    return row('释放',`PE ${o.focus} 第 ${rng(r.start,r.cells)} 格`)+row('合并',r.mergedStart===r.start&&r.mergedCells===r.cells?'左右邻居都在用，不合并':`与相邻空闲块合并成第 ${rng(r.mergedStart,r.mergedCells)} 格`);
+  }
+  if(o.kind==='put'||o.kind==='ptr'){
+    let h=row('偏移',`<span class="k-blue">off</span> = p − <span class="k-yellow">base<sub>${op.src}</sub></span> = ${hex(o.p)} − ${hex(BASE[op.src])} = <span class="${o.inHeap?'k-blue':'k-red'}">${hex(o.offset)}</span>`);
+    if(!o.inHeap) return h+row('判定',`off ≥ 堆大小 ${hex(HEAP)}：不是对称地址`,'no')+(o.kind==='ptr'?row('结果','nvshmem_ptr 返回 NULL'):row('结果','没有对应的远端对象；device 端照公式算地址，行为未定义','no'));
+    h+=row('落格',`⌊${hex(o.offset)} / ${hex(CELL)}⌋ = ${o.cell} → PE ${op.dst} 上是 ${o.owner?o.owner:'空洞'}`,o.owner===op.name?'yes':'no');
+    h+=row('p2p 表',`<span class="k-teal">p2p<sub>${op.src}</sub>[${op.dst}]</span> = ${hex(o.p2p)}`);
+    if(o.direct) h+=row('直接',`<span class="k-teal">${hex(o.p2p)}</span> + <span class="k-blue">${hex(o.offset)}</span> = ${hex(o.addr)}（PE ${op.src} 的 VA）`,'yes');
+    else h+=row('网络',`<span class="k-brown">remote[${op.dst}]</span> = <span class="k-yellow">base<sub>${op.dst}</sub></span>：${hex(BASE[op.dst])} + <span class="k-blue">${hex(o.offset)}</span> = ${hex(o.addr)}（PE ${op.dst} 的 VA），rkey 按偏移所在的块查`);
+    if(o.kind==='ptr') h+=row('ptr',`返回 ${hex(o.ptr)}`);
+    return h;
+  }
+  if(o.kind==='cuda') return row('地址',o.per.map((a,pe)=>`PE ${pe} ${hex(a)}`).join('，'));
+  return '';
+}
+function drawWire(){
+  const svg=$('#wire'); svg.innerHTML='';
+  if(k===0||half) return;
+  const prev=T.states[k-1], o=prev.out, op=prev.op;
+  if(!o||o.kind!=='put'||!o.inHeap) return;
+  const a=document.querySelector(`.cell[data-pe="${op.src}"][data-i="${o.cell}"]`), b=document.querySelector(`.cell[data-pe="${op.dst}"][data-i="${o.cell}"]`);
+  if(!a||!b||op.src===op.dst) return;
+  const box=$('#lab').getBoundingClientRect(), vb=$('#scroller').getBoundingClientRect();
+  const cx=r=>Math.min(Math.max(r.left+r.width/2,vb.left),vb.right)-box.left;
+  const ra=a.getBoundingClientRect(), rb=b.getBoundingClientRect();
+  const down=rb.top>ra.top, x1=cx(ra), x2=cx(rb), y1=(down?ra.bottom:ra.top)-box.top, y2=(down?rb.top:rb.bottom)-box.top;
+  const bend=Math.max(30,Math.abs(y2-y1)/3), cls=o.direct?'':' class="net"';
+  svg.innerHTML=`<path${cls} d="M${x1},${y1} C${x1+bend},${y1+(down?bend:-bend)} ${x2+bend},${y2-(down?bend:-bend)} ${x2},${y2}"/><circle${cls} cx="${x2}" cy="${y2}" r="3.5"/>`;
+}
+function guessCell(pe,i){
+  if(!predicting()||half) return;
+  const s=T.states[k], out=s.out, ans=cellAnswer(out);
+  if(!ans) return;
+  if(pe!==null){ const allowed=out.kind==='put'?s.op.dst:out.focus; if(pe!==allowed) return; }
+  const ok=ans==='out'?pe===null:(pe!==null&&i===ans.cell);
+  record(k+':cell',ok);
+  if(out.kind==='put'&&out.inHeap){ half={ans:out.cell,ok,pe,i}; render(); return; }
+  const ansCell=ans==='out'?null:{pe:ans.pe===null?s.op.dst:ans.pe,i:ans.cell};
+  flash={ok,cellOk:ok,cell:pe===null?null:{pe,i},ansCell,outGuess:out.kind==='put'?pe===null:undefined}; k++; render();
+}
+function guessPath(id){
+  if(!predicting()||!half) return;
+  const out=T.states[k].out, ok=id===(out.direct?'ldst':'net');
+  record(k+':path',ok);
+  flash={ok:ok&&half.ok,path:id,pathOk:ok,cellOk:half.ok,cell:{pe:half.pe,i:half.i},ansCell:{pe:T.states[k].op.dst,i:half.ans},outGuess:false};
+  half=null; k++; render();
+}
+function guessPtr(v){
+  if(!predicting()) return;
+  const out=T.states[k].out, ok=v===out.ptr;
+  record(k+':ptr',ok); flash={ok,ptr:v,ptrOk:ok}; k++; render();
+}
+function step(d){ if(d>0&&k<last()&&hasQ(T.states[k])) consume(k); if(half){ half=null; if(d<0){ render(); return; } } flash=null; k=Math.max(0,Math.min(last(),k+d)); render(); }
+$('#bNext').addEventListener('click',()=>step(1));
+$('#bBack').addEventListener('click',()=>step(-1));
+$('#bReset').addEventListener('click',()=>{k=0;flash=null;half=null;score={ok:0,n:0};answered=new Set();render()});
+$('#bEnd').addEventListener('click',()=>{for(let j=k;j<last();j++) if(hasQ(T.states[j])) consume(j); flash=null;half=null;k=last();render()});
+$('#predict').addEventListener('change',()=>{flash=null;half=null;render()});
+document.addEventListener('keydown',e=>{ if(e.target.closest('input,textarea'))return; if(e.key==='ArrowRight')step(1); if(e.key==='ArrowLeft')step(-1); });
+window.addEventListener('resize',()=>requestAnimationFrame(drawWire));
+$('#scroller').addEventListener('scroll',()=>requestAnimationFrame(drawWire));
+document.querySelectorAll('details').forEach(d=>d.addEventListener('toggle',()=>requestAnimationFrame(drawWire)));
+renderTex();
+load(PRESETS[0].src);
+</script>

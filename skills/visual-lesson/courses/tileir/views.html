@@ -1,0 +1,743 @@
+<meta charset="utf-8">
+<title>Tensor View 与 Partition View</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Noto+Sans+SC:wght@400;500;700&family=Noto+Serif+SC:wght@600;900&display=swap">
+<style>
+/* Layout: one reading column (≤720px) interleaved with a wide "stage" (≤1080px); sticky top bar */
+/* Semantic colors: blue = memory addresses, yellow = tile index j / current tile, teal = padding,
+   red = unspecified value / UB, green = correct */
+:root{
+  --bg:#f3f5f6; --panel:#ffffff; --stage:#e9eef1; --ink:#1a1e23; --muted:#5a6570; --line:#d3dae0;
+  --blue:#1b7aa0; --yellow:#a07400; --teal:#0d7c66; --red:#c0392b; --green:#3b8226; --brown:#985a1c;
+  --f-body:"Noto Sans SC", -apple-system, "PingFang SC", system-ui, sans-serif;
+  --f-head:"Noto Serif SC", "Songti SC", serif;
+  --f-mono:"JetBrains Mono", ui-monospace, Menlo, monospace;
+}
+@media (prefers-color-scheme: dark){ :root:not([data-theme="light"]){
+  --bg:#101317; --panel:#171b21; --stage:#0b0e11; --ink:#e7e5e0; --muted:#97a1ab; --line:#29303a;
+  --blue:#58c4dd; --yellow:#f0d25a; --teal:#5cd0b3; --red:#fc6255; --green:#83c167; --brown:#d1955b; color-scheme:dark } }
+:root[data-theme="dark"]{
+  --bg:#101317; --panel:#171b21; --stage:#0b0e11; --ink:#e7e5e0; --muted:#97a1ab; --line:#29303a;
+  --blue:#58c4dd; --yellow:#f0d25a; --teal:#5cd0b3; --red:#fc6255; --green:#83c167; --brown:#d1955b; color-scheme:dark }
+
+body{background:var(--bg);color:var(--ink);font-family:var(--f-body);font-size:16px;line-height:1.75;
+  padding-left:max(16px, env(safe-area-inset-left, 0px));padding-right:max(16px, env(safe-area-inset-right, 0px))}
+body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top, 0px);z-index:10;background:var(--bg)}
+.top{position:sticky;top:env(safe-area-inset-top, 0px);z-index:5;background:var(--bg);border-bottom:1px solid var(--line);
+  display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;justify-content:space-between;padding-block:10px;max-width:1080px;margin:0 auto}
+.crumb{font-size:13px;color:var(--muted);letter-spacing:.04em}
+.crumb b{color:var(--ink);font-weight:500}
+main{max-width:1080px;margin:0 auto;padding-block:8px 80px}
+.col{max-width:720px;margin:0 auto}
+.kicker{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--blue);margin:40px 0 4px}
+h1{font-family:var(--f-head);font-weight:900;font-size:clamp(30px,5vw,44px);line-height:1.2;margin:0 0 12px;text-wrap:balance}
+h2{font-family:var(--f-head);font-weight:600;font-size:22px;margin:48px 0 8px;text-wrap:balance}
+h3{font-size:12px;font-weight:500;letter-spacing:.1em;color:var(--muted);margin:0 0 8px}
+p{margin:10px 0}
+.lede{font-size:18px;color:var(--muted)}
+code,.mono{font-family:var(--f-mono);font-size:.9em}
+.tex.display{display:block;overflow-x:auto;padding:6px 0;margin:6px 0;font-size:1.12em}
+math{font-family:"STIX Two Math","Cambria Math","Latin Modern Math",math}
+.k-blue{color:var(--blue)} .k-yellow{color:var(--yellow)} .k-teal{color:var(--teal)} .k-red{color:var(--red)}
+.takeaway{border-top:2px solid var(--ink);border-bottom:1px solid var(--line);padding:10px 0;margin:24px 0;font-weight:500}
+pre.code{font-family:var(--f-mono);font-size:13px;line-height:1.6;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 12px;overflow-x:auto}
+ul.plain{padding-left:1.2em;margin:8px 0} ul.plain li{margin:4px 0}
+.loadrow{margin:12px 0 4px}
+.tbl{overflow-x:auto;margin:8px 0}
+.tbl table{border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums;font-family:var(--f-mono)}
+.tbl th,.tbl td{border-bottom:1px solid var(--line);padding:3px 10px 3px 0;text-align:left;white-space:nowrap}
+.tbl th{color:var(--muted);font-weight:500;font-family:var(--f-body)}
+
+details.more{margin:10px 0;border-left:1px solid var(--line);padding-left:14px}
+details.more>summary{cursor:pointer;list-style:none;color:var(--blue);font-weight:500;font-size:15px;padding:2px 0;display:flex;gap:8px;align-items:baseline}
+details.more>summary::-webkit-details-marker{display:none}
+details.more>summary::before{content:"+";font-family:var(--f-mono);color:var(--muted);width:1ch;flex:none}
+details.more[open]>summary::before{content:"−"}
+details.more>summary:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+details.more>.body{padding:2px 0 6px}
+details.more>.body>p:first-child{margin-top:4px}
+details.more details.more>summary{font-size:14.5px}
+.treebtns{display:flex;gap:6px}
+
+.stage{background:var(--stage);border:1px solid var(--line);border-radius:14px;padding:18px;margin:24px 0;position:relative}
+.stage-head{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:14px}
+.chip{font:inherit;font-size:13px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:4px 10px;cursor:pointer}
+.chip[aria-pressed="true"]{border-color:var(--blue);color:var(--blue)}
+.chip:focus-visible,.btn:focus-visible,.choice:focus-visible,input:focus-visible,.mc:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+#presets{display:flex;flex-wrap:wrap;gap:6px}
+#custom{display:flex;gap:6px;flex:1 1 260px;min-width:0}
+#custom input{flex:1;min-width:0;font-family:var(--f-mono);font-size:13px;padding:4px 8px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--ink)}
+.err{color:var(--red);font-size:13px;margin:0 0 10px}
+.pane{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px;min-width:0}
+.lab{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:14px;align-items:start}
+@media (max-width:760px){.lab{grid-template-columns:minmax(0,1fr)}}
+.stack{display:grid;gap:14px;margin-top:14px}
+.scroll{overflow-x:auto}
+.choices{display:grid;gap:6px}
+.choice{font:inherit;font-size:13.5px;text-align:left;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:5px 10px;cursor:default}
+.predicting .choice{cursor:pointer}
+.predicting .choice:hover{border-color:var(--yellow)}
+.choice.good{border-color:var(--green);box-shadow:0 0 0 2px var(--green)}
+.choice.bad{border-color:var(--red);box-shadow:0 0 0 2px var(--red)}
+.controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:16px}
+.btn{font:inherit;font-size:14px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:5px 12px;cursor:pointer}
+.btn.primary{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.btn:disabled{opacity:.4;cursor:default}
+.toggle{display:flex;gap:6px;align-items:center;font-size:14px;margin-left:4px}
+.status{flex:1 1 220px;font-size:14px;color:var(--muted);min-width:0}
+.status .good,.side .good{color:var(--green)} .status .bad,.side .bad{color:var(--red)}
+.score{font-family:var(--f-mono);font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
+
+/* tensor grid */
+.tg{display:grid;gap:0;width:max-content;font-family:var(--f-mono)}
+.tg .ax{font-size:10px;color:var(--muted);display:grid;place-items:center;width:30px;height:18px}
+.tg .ay{font-size:10px;color:var(--muted);display:grid;place-items:center;width:20px;height:30px}
+.tc{width:30px;height:30px;box-sizing:border-box;border:1px solid var(--line);position:relative;display:grid;place-items:center;font-size:11px;color:var(--blue);background:var(--panel)}
+.tc.oob{background:repeating-linear-gradient(45deg,transparent 0 4px,color-mix(in oklab, var(--muted) 30%, transparent) 4px 5px);color:var(--muted);border-style:dashed}
+.tc.bl{border-left:2px solid var(--ink)} .tc.bt{border-top:2px solid var(--ink)}
+.tc.br{border-right:2px solid var(--ink)} .tc.bb{border-bottom:2px solid var(--ink)}
+.tc.cur{background:color-mix(in oklab, var(--yellow) 22%, var(--panel))}
+.tc.cur.oob{background:repeating-linear-gradient(45deg,color-mix(in oklab, var(--yellow) 18%, transparent) 0 4px,color-mix(in oklab, var(--teal) 45%, transparent) 4px 6px)}
+.tc.done{background:color-mix(in oklab, var(--blue) 7%, var(--panel))}
+.tc .tt{position:absolute;top:0;left:2px;font-size:7.5px;color:var(--muted);line-height:1.1}
+.tc.samp{outline:2px solid var(--yellow);outline-offset:-3px}
+/* tiles (loaded / skeleton) */
+.tile{display:inline-grid;gap:2px;font-family:var(--f-mono)}
+.tile span{min-width:32px;height:24px;display:grid;place-items:center;font-size:11px;border-radius:3px;background:var(--stage);padding:0 2px}
+.tile .pad{background:repeating-linear-gradient(45deg,transparent 0 4px,color-mix(in oklab, var(--teal) 35%, transparent) 4px 6px);color:var(--teal);font-weight:600}
+.tile .uns{background:repeating-linear-gradient(45deg,transparent 0 4px,color-mix(in oklab, var(--red) 35%, transparent) 4px 6px);color:var(--red);font-weight:600}
+.tile .msk{color:var(--muted);text-decoration:line-through;font-size:10px}
+.tile .wv{background:color-mix(in oklab, var(--yellow) 20%, var(--panel))}
+.tile .q{outline:2px dashed var(--yellow);outline-offset:-2px;color:var(--yellow);font-weight:600}
+.tile .emp{color:var(--line)}
+.tile .hd{background:none;color:var(--muted);font-size:9.5px;height:16px;min-width:0}
+/* memory strip */
+.mstrip{display:grid;grid-template-columns:repeat(20,34px);gap:3px;width:max-content;padding:3px}
+.mc{width:34px;border:1px solid var(--line);border-radius:6px;background:var(--panel);color:var(--ink);padding:0;font:inherit;cursor:default;display:flex;flex-direction:column;align-items:center}
+.mc .v{height:22px;width:100%;display:grid;place-items:center;font-family:var(--f-mono);font-size:11px;border-radius:5px 5px 0 0}
+.mc .a{font-family:var(--f-mono);font-size:10px;color:var(--blue);border-top:1px solid var(--line);width:100%;text-align:center}
+.mc .v.unseen{color:var(--line)}
+.mc.gap{opacity:.45}
+.mc.wrote .v{background:color-mix(in oklab, var(--yellow) 18%, var(--panel))}
+.mc.rd{border-color:var(--blue);box-shadow:0 0 0 2px var(--blue)}
+.mc.wr{border-color:var(--yellow);box-shadow:0 0 0 2px var(--yellow)}
+.predicting .mc{cursor:pointer}
+.predicting .mc:hover{border-color:var(--yellow)}
+.mc.good{border-color:var(--green);box-shadow:0 0 0 2px var(--green)}
+.mc.bad{border-color:var(--red);box-shadow:0 0 0 2px var(--red)}
+/* listing */
+.listing{font-family:var(--f-mono);font-size:12px;line-height:1.55;width:max-content;min-width:100%}
+.ln{padding:1px 6px;border-radius:5px;white-space:pre}
+.ln.next{background:color-mix(in oklab, var(--yellow) 18%, var(--panel))}
+.ln.doneln{color:var(--muted)}
+.side{font-size:14px;display:grid;gap:10px}
+.side .sec{border-top:1px solid var(--line);padding-top:8px}
+.side .sec:first-child{border-top:0;padding-top:0}
+.side code{font-size:12px;overflow-wrap:anywhere}
+
+.prereq{font-size:13px;color:var(--muted);margin:-2px 0 0}
+.prereq:empty{display:none}
+.prereq a,.dag a{color:var(--blue)}
+.dag{margin-top:56px;border-top:1px solid var(--line);padding-top:14px;display:grid;gap:6px;font-size:13px;color:var(--muted)}
+.dag .row{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline}
+.dag .lbl{min-width:3.5em}
+.dag .none{opacity:.7}
+@media (prefers-reduced-motion: reduce){*{animation:none!important;transition:none!important}}
+p code,li code,.body code{overflow-wrap:anywhere}
+</style>
+
+<div class="top">
+  <div class="crumb">Tile IR 课程 · <b>Tensor View 与 Partition View</b></div>
+  <div class="treebtns"><button class="chip" id="openAll">全部展开</button><button class="chip" id="closeAll">全部收起</button></div>
+</div>
+
+<main>
+<div class="col">
+  <p class="kicker">CUDA Tile IR · Views</p>
+  <h1>Tensor View 与 Partition View：把地址算术写进类型</h1>
+  <p class="lede">这一课只讲一件事：一个 <code>load_view_tko</code> 怎样从“第 j 个 tile 的第 t 个元素”算出内存地址，以及当 tile 伸出张量边界时，越界的那些元素得到什么。</p>
+  <p class="prereq"><!--PREREQ-->前置：<a href="https://claude.ai/artifact/6aXsi46PfgX8oZLTWQ7BxB">指针 tile 与地址算术</a><!--/PREREQ--></p>
+
+  <h2>问题：指针 tile 把结构藏起来了</h2>
+  <p>在指针 tile 与地址算术里，读一个 2 维 tile 要自己拼地址：用 <code>iota</code> 生成行号和列号，<code>reshape</code> / <code>broadcast</code> 成二维，乘上行距再 <code>offset</code> 到基指针上，最后交给 <code>load_ptr_tko</code>。比如从 100×70 的行主序 f32 矩阵里读第 [6, 4] 个 16×16 tile（行 96…111、列 64…79），要写成这样（示意）：</p>
+<pre class="code">%r    = iota : tile&lt;16xi32&gt;                         // 0..15
+%rows = (96 + %r)  reshape + broadcast 成 16x16       // 行号
+%cols = (64 + %r)  reshape + broadcast 成 16x16       // 列号
+%offs = %rows * 70 + %cols
+%ptrs = offset %base16x16, %offs : tile&lt;16x16xptr&lt;f32&gt;&gt;, tile&lt;16x16xi32&gt; -&gt; tile&lt;16x16xptr&lt;f32&gt;&gt;
+%mask = (%rows &lt; 100) and (%cols &lt; 70)               // 越界的行和列不读
+%t, %tok = load_ptr_tko weak %ptrs, %mask, %zeros : ...</pre>
+  <p>这段代码是对的，但编译器看到的只是 256 个任意指针和一个任意掩码。“它们其实是 16 段、每段 16 个连续地址，段距 70”这件事，编译器得从整数运算里重新推回来；推不回来，就只能逐元素搬运。掩码也一样：它碰巧是一个矩形，但类型里看不出来。</p>
+  <p><b>View</b> 反过来做：把 shape、stride 和 tile 大小直接写进类型，访存只给一个 tile 下标。上面那个 load 变成</p>
+<pre class="code">%t, %tok = load_view_tko weak %pv[%c6, %c4] : partition_view&lt;tile=(16x16), padding_value = zero, tensor_view&lt;100x70xf32, strides=[70,1]&gt;&gt;, tile&lt;i32&gt; -&gt; tile&lt;16x16xf32&gt;, token</pre>
+  <p>结果里的 <code>%tok</code> 是一个 <b>token</b>：它不带数据，只用来给访存排先后。规范目前公开的访存全部靠 token 排序：在同一个 tile block（kernel 的一个实例）里，两次访存之间没有 token 相连就没有先后。<code>weak</code> 表示假定没有别的线程（例如别的 tile block）同时访问这些位置。</p>
+  <p>地址公式、边界处理都由类型决定，编译器拿到的是结构而不是结果。shape + strides 这种描述与 NumPy、DLPack 里的 strided 张量是同一套思路；Tile IR 规范的 Operations 一章称 view 是与全局内存交互的主要方式。</p>
+  <details class="more"><summary>view 本身不是数据</summary><div class="body">
+    <p>规范说 tensor view 的值通常从不在内存里物化，只是一份紧凑的描述：基址、shape、stride。它也不能直接拿来访存，必须先切成静态大小的 tile。切法由“子视图”类型给出：partition、strided、gather/scatter 三种。本课的主角是 partition view，另外两种只简述。</p>
+    <p>view 类型还有使用限制：循环携带值和 <code>if</code> 的结果都不能是 view 类型（Operations 一章 <code>for</code> / <code>if</code> 的警告）。</p>
+  </div></details>
+
+  <h2>Tensor View：坐标 → 地址</h2>
+  <p>一个 tensor view 由基指针、shape 和 strides 组成。stride 是“该维下标加 1 时，内存里挪动几个<b>元素</b>”。第 <span class="tex">(i_0,i_1,\dots)</span> 个元素的地址是（Type System 6.5.2）</p>
+  <div class="tex display">\color{#000001}{\text{addr}}(i_0,i_1,\dots) \;=\; \text{base} + \sum_{m} i_m\, s_m ,\qquad 0 \le i_m &lt; n_m</div>
+  <p>shape 的每一维、stride 的每一维都必须<b>严格为正</b>。同一个 512×1024 的 f16 张量，换一组 stride 就是另一种摆法：</p>
+<pre class="code">!cuda_tile.tensor_view&lt;512x1024xf16, strides=[1024, 1]&gt;   // 行主序
+!cuda_tile.tensor_view&lt;512x1024xf16, strides=[1, 512]&gt;    // 列主序
+!cuda_tile.tensor_view&lt;?x?xf16, strides=[?, 1]&gt;           // 动态 shape，只知道最后一维连续</pre>
+  <p>动态的维度在类型里打印成 <code>?</code>，由 <code>make_tensor_view</code> 在运行时绑定：</p>
+<pre class="code">%a2 = make_tensor_view %base, shape = [%sh0, %sh1], strides = [%st0, %st1] : tile&lt;i32&gt; -&gt; tensor_view&lt;?x?xf32, strides=[?,?]&gt;</pre>
+  <details class="more"><summary>strides = [1, 1]：别名视图</summary><div class="body">
+    <p>规范的 tensor view 例子里有一个 <code>tensor_view&lt;512x1024xf16, strides=[1, 1]&gt;</code>，注释说它“多次枚举同一个内存位置”。公式里没有任何东西禁止两个坐标算出同一个地址：</p>
+    <div class="tex display">\color{#000001}{\text{addr}}(i_0,i_1) = i_0 + i_1</div>
+    <p>于是同一条反对角线上的元素共享一个地址。下表是一个 3×4 的例子（本课构造的例子），格内是地址：</p>
+    <div class="tbl" id="aliasTbl"></div>
+    <p>stride 只要求严格为正，并不要求“不同坐标 → 不同地址”。本课的实验台只画无别名的视图。</p>
+  </div></details>
+  <details class="more"><summary>动态 stride 与对齐提示 <code>assume div_by</code></summary><div class="body">
+    <p>stride 和基址是运行时值时，编译器不知道它们的对齐，也就不敢用宽的向量访存。Programming Model 3.4.2 的动态 GEMM 用 <code>assume</code> 补上这条信息：</p>
+<pre class="code">%A_ptr_assume = assume #cuda_tile.div_by&lt;16&gt;, %A_ptr : tile&lt;ptr&lt;f16&gt;&gt;
+%stride_ak_assume = assume #cuda_tile.div_by&lt;8&gt;, %stride_ak : tile&lt;i32&gt;</pre>
+    <p>规范说 <code>div_by</code> 谓词告诉编译器这些值的整除性，编译器据此直接推出对齐约束。规范对 view 的最低要求是：底层指针按元素大小对齐（亚字节类型向上取整到 1 字节）。</p>
+  </div></details>
+
+  <h2>Partition View：tile 下标 → 坐标</h2>
+  <p>partition view 把 tensor view 切成一张 tile 网格：网格从每一维的起点对齐，tile 之间<b>没有空隙也不重叠</b>（Type System 6.7.3）。下标空间的 rank 等于张量的 rank，<code class="k-yellow">load_view_tko %pv[j]</code> 取的是网格里第 <span class="tex">\color{#000002}{j}</span> 个 tile。tile 的每一维必须是 2 的幂。</p>
+  <p>类型里还有一个 <b>dim_map</b>：对 tile 的每一维 i，指出它对应张量的哪一维。默认 <code>[0, 1]</code> 是恒等。下标空间每一维的大小是（Semantics 7.3.3）</p>
+  <div class="tex display">\text{space}_i = \left\lceil \frac{n_{\,\text{dim\_map}[i]}}{T_i} \right\rceil</div>
+  <p>其中 <span class="tex">n_d</span> 是张量第 d 维的长度，<span class="tex">T_i</span> 是 tile 第 i 维的长度。除不尽时向上取整：最后一个 tile 伸出张量。tile <span class="tex">\color{#000002}{j}</span> 里坐标为 <span class="tex">t</span> 的元素落在张量坐标</p>
+  <div class="tex display">x_{\,\text{dim\_map}[i]} = \color{#000002}{j_i}\,T_i + t_i ,\qquad 0\le t_i &lt; T_i</div>
+  <p>和 tensor view 的公式合起来，一次 view load 的每个元素地址就是</p>
+  <div class="tex display">\color{#000001}{\text{addr}}(\color{#000002}{j}, t) = \text{base} + \sum_i \big(\color{#000002}{j_i}\,T_i + t_i\big)\, s_{\,\text{dim\_map}[i]}</div>
+  <p>规范给的例子：64×16 的张量按 4×2 切，下标空间是 16×8；同一个张量加上 <code>dim_map=[1, 0]</code>，下标空间变成 4×32。</p>
+  <details class="more"><summary>dim_map 等于“默认 load 再转置”</summary><div class="body">
+    <p>规范原话的意思是：用非默认 dim_map 的 partition view 做 load，在语义上等同于用默认 dim_map 做 load、再做一次 permute。注意下标和 tile 形状<b>都</b>要交换：</p>
+<pre class="code">%0 = load_view_tko ... %view[%a, %b] : partition_view&lt;tile=(4x2), ..., dim_map=[1, 0]&gt; -&gt; tile&lt;4x2xf32&gt;
+// 等同于
+%0 = load_view_tko ... %view[%b, %a] : partition_view&lt;tile=(2x4), ..., dim_map=[0, 1]&gt; -&gt; tile&lt;2x4xf32&gt;
+%1 = permute %0 [1, 0] : tile&lt;2x4xf32&gt; -&gt; tile&lt;4x2xf32&gt;</pre>
+    <p>从上面的坐标公式也能直接推出来：dim_map 只是把“tile 第 i 维走张量哪一维”换了一下，<span class="tex">j</span> 和 <span class="tex">t</span> 的分量跟着对调。Programming Model 3.4.2 的 GEMM 就用 <code>dim_map=[1, 0]</code> 从 shape 为 (K, M) 的 A 里取出 128×64 的 (M, K) tile；按上面的等价关系，它就是先取 64×128 的 tile 再 permute。</p>
+  </div></details>
+  <p>tile 可以<b>部分</b>伸出张量。这些越界元素的处理写在类型里：</p>
+  <div class="tex display">\text{load: }\ \text{tile}[t] = \begin{cases} M[\color{#000001}{\text{addr}}(\color{#000002}{j},t)] &amp; x \text{ 在界内}\\ \color{#000003}{\text{padding\_value}} &amp; x \text{ 越界，类型里设了 padding}\\ \color{#000004}{\text{unspecified}} &amp; x \text{ 越界，没设 padding}\end{cases}\qquad \text{store: 越界元素被屏蔽，不写}</div>
+  <p>其中 <span class="tex">M[a]</span> 是全局内存地址 a 处的值。<code>padding_value</code> 是 partition view 类型的一个可选参数，可取 <code>zero</code>、<code>neg_zero</code>、<code>nan</code>、<code>pos_inf</code>、<code>neg_inf</code>。<span class="k-red">未指定</span>的意思是规范不说它是什么值，程序不能依赖它。</p>
+  <p>下标本身却不能越界：<b>下标超出下标空间是未定义行为（UB）</b>。由取整的定义可以推出，下标空间外的 tile 一定整个落在张量外：</p>
+  <div class="tex display">\color{#000002}{j_i} \ge \left\lceil \tfrac{n}{T_i} \right\rceil \iff \color{#000002}{j_i} \ge \tfrac{n}{T_i} \iff \color{#000002}{j_i}\,T_i \ge n \;\Longrightarrow\; \forall t_i:\ \color{#000002}{j_i}T_i + t_i \ge n</div>
+  <p>（第一步用到 <span class="tex">j_i</span> 是整数。）所以 padding 只覆盖“部分越界”，“整个越界”的 tile 根本不在下标空间里，规范也正是这么说的。</p>
+  <p><code>load_view_tko</code> 和 <code>store_view_tko</code> 还有一个 <b>inbounds</b> 属性：每个下标维一个布尔值。某一维写 <code>true</code>，就是程序向编译器保证这一维的 tile 完全在界内，这一维不再按“可能越界”处理；保证落空则是 UB。文本形式里可以不写，等于全部 <code>false</code>。</p>
+  <details class="more"><summary>其他两种子视图：strided_view 与 gather_scatter_view</summary><div class="body">
+    <p><b>strided_view</b> 多一个参数 <code>traversal_strides</code>：相邻 tile 的起点之间隔几个元素。它可以是任意正数，不必等于 tile 大小，于是 tile 之间可以留空，也可以重叠。规范的一维例子：16 个元素、tile 大小 2、traversal stride 3，每三个元素空出一个，下标空间是 6，最后一个 tile 部分越界。</p>
+<pre class="code">!sv_1d_tra3= !cuda_tile.strided_view&lt;
+  tile=(2),
+  traversal_strides=[3],
+  tensor_view&lt;16xf32, strides=[1]&gt;
+&gt;</pre>
+    <p>规范列出的下标空间（8、6、16×6、4×22）都符合 <span class="tex">\lceil n_{\text{dim\_map}[i]} / \text{traversal\_stride}_i \rceil</span>，但规范没有写出这个公式，这里是<b>推断</b>。traversal stride 取 1 就是滑动窗口：同一个元素出现在多个 tile 里。</p>
+    <details class="more"><summary>gather_scatter_view：一维走稀疏下标</summary><div class="body">
+      <p>gather_scatter_view 指定一个 <code>sparse_dim</code>：这一维的下标不是标量，而是一个长度等于 tile 该维大小的 1 维 tile，每个元素各自选一行；其余维仍按连续块取。规范的一维例子：8 个元素、tile 4，用下标 [6, 1, 4, 3] 加载，结果就是</p>
+      <div class="tex display">[\,t[6],\ t[1],\ t[4],\ t[3]\,]</div>
+      <p>它的下标空间等于张量的 shape；稀疏维的下标可以越界（按 padding 规则得到一整行 padding 或未指定值），非稀疏维的下标必须在界内。load 时重复的稀疏下标会把同一行读多次；store 时重复的稀疏下标让那一行的值未定义。</p>
+    </div></details>
+  </div></details>
+
+  <h2>实验台</h2>
+  <p>默认例子：一个 6×10 的 f32 张量，行主序（strides <code>[10, 1]</code>），按 4×4 切成 partition view，<code>padding_value = zero</code>。6 和 10 都不是 4 的倍数，所以会有伸出边界的 tile。kernel 按下标空间的顺序逐个 load 每一个 tile。</p>
+  <p>第一个问题：下标空间是什么形状？之后每个 tile 都有一个问题：它里面某一个元素来自内存条上的哪个地址；如果它不对应任何地址，它得到什么。</p>
+  <p>实验台是一个简化模型：基址取 0，地址以元素为单位（规范的 stride 本来就以元素计）；张量元素 (r, c) 里存的值是 <span class="mono">100 + 10r + c</span>，方便一眼读出它来自哪里；kernel 被展开成一串按顺序执行的 load，真实程序里这些 load 通常分给不同的 tile block 或放在循环里。清单里的类型写成别名 <code>!pv</code>，是示意写法。</p>
+</div>
+
+<section class="stage" id="lab" aria-label="Partition view 实验台">
+  <div class="stage-head">
+    <div role="group" aria-label="预设" id="presets"></div>
+    <form id="custom"><input id="customInput" aria-label="自定义：形状 strides tile dim_map pad mode" spellcheck="false"><button class="chip" type="submit">载入</button></form>
+  </div>
+  <p class="err" id="err" hidden></p>
+  <div class="lab">
+    <div class="pane"><h3 id="gridTitle">张量 A · 行 = 第 0 维，列 = 第 1 维 · 格内蓝字 = 地址 · 粗线 = tile 边界 · 斜线 = 越界区</h3><div class="scroll"><div id="grid"></div></div></div>
+    <div class="pane side" id="side"></div>
+  </div>
+  <div class="stack">
+    <div class="pane"><h3>M · 内存条 · 上 = 值（· 表示还没被访问过）· 下 = 地址 · 蓝框 刚读 · 黄框 刚写</h3><div class="scroll"><div class="mstrip" id="mem"></div></div></div>
+    <div class="pane"><h3>清单（示意）· 黄底 = 下一条</h3><div class="scroll"><div class="listing" id="listing"></div></div></div>
+  </div>
+  <div class="controls">
+    <button class="btn" id="bReset" title="重置">⟲</button>
+    <button class="btn" id="bBack" title="上一步 (←)">← 上一步</button>
+    <button class="btn primary" id="bNext" title="下一步 (→)">下一步 →</button>
+    <button class="btn" id="bEnd">到结尾</button>
+    <label class="toggle"><input type="checkbox" id="predict" checked> 先预测</label>
+    <span class="status" id="status" aria-live="polite"></span>
+    <span class="score" id="score"></span>
+  </div>
+</section>
+
+<div class="col">
+  <h2>实验一：边界 tile 的 padding</h2>
+  <p>默认设置。下标空间有多大？最右下角的那个 tile 里，有几个元素真正来自张量？</p>
+  <div class="loadrow"><button class="chip" data-load="0">在实验台载入实验一</button></div>
+  <p>下标空间是 <span class="tex">(\lceil 6/4\rceil, \lceil 10/4\rceil) = (2, 3)</span>，共 6 个 tile、96 个 tile 元素，其中 60 个来自张量，<span class="k-teal">36 个是 padding</span>。右下角的 <code>%pv[1, 2]</code> 覆盖行 4…7、列 8…11，只有行 4–5、列 8–9 这 4 个元素在界内，地址 {48, 49, 58, 59}，其余 12 个都是 0。</p>
+  <p>界内部分的形状也值得看：<code>%pv[0, 0]</code> 的地址是 {0…3, 10…13, 20…23, 30…33}，4 段连续地址、段距 10。这正是开头那段指针代码想让编译器看出来的结构，现在它直接写在类型里。</p>
+
+  <h2>实验二：列主序</h2>
+  <p>同一个 6×10 张量改成列主序存放：<code>strides = [1, 6]</code>，tile 和 padding 都不变。下标空间会变吗？同一个 tile 的地址又是什么形状？</p>
+  <div class="loadrow"><button class="chip" data-load="1">在实验台载入实验二</button></div>
+  <p>下标空间仍是 2×3：公式里只有 shape、tile 和 dim_map，没有 stride。stride 只改变“坐标 → 地址”这一步。<code>%pv[0, 0]</code> 的地址变成 {0…3, 6…9, 12…15, 18…21}：连续的方向从 tile 的行变成了 tile 的列，段距是 6。<code>%pv[1, 0]</code> 只有行 4–5 在界内，每段只剩 2 个地址：{4, 5, 10, 11, 16, 17, 22, 23}。</p>
+  <p>这说明了 view 的分工：partition view 决定“取张量的哪一块”，tensor view 决定“这一块在内存里怎么摆”。同一段 kernel 换一个 stride，就能读另一种布局的数据。</p>
+
+  <h2>实验三：dim_map = [1, 0]</h2>
+  <p>回到行主序，但给 partition view 加上 <code>dim_map=[1, 0]</code>：tile 的第 0 维走张量的列，第 1 维走张量的行。下标空间是什么形状？tile 里的元素 (t₀, t₁) 来自张量的哪里？</p>
+  <div class="loadrow"><button class="chip" data-load="2">在实验台载入实验三</button></div>
+  <p>下标空间变成 <span class="tex">(\lceil 10/4\rceil, \lceil 6/4\rceil) = (3, 2)</span>。tile <span class="tex">\color{#000002}{j}</span> 的元素 <span class="tex">t</span> 落在行 <span class="tex">4j_1 + t_1</span>、列 <span class="tex">4j_0 + t_0</span>：例如 <code>%pv[2, 0]</code> 的元素 (1, 2) 是张量的 (2, 9)，地址 29。整个 tile 是转置着取出来的。</p>
+  <p>它与默认 dim_map 的 <code>%pv'[0, 2]</code> 取出同一块，再做 <code>permute [1, 0]</code>（permute 按给定顺序重排 tile 的维度，[1, 0] 就是转置）。这里 tile 是方的，所以看不出 tile 形状也要对调；规范的 4×2 例子里，对调后是 2×4。</p>
+
+  <h2>实验四：不设 padding，再写回去</h2>
+  <p>去掉 <code>padding_value</code>。kernel 对每个 tile 先 load，再把一个全是 −1 的常量 tile store 到同一个下标（store 的输入 token 接 load 的输出 token，保证同一块内先读后写）。越界元素这次 load 出来是什么？store 时它们会写到哪里？</p>
+  <div class="loadrow"><button class="chip" data-load="3">在实验台载入实验四</button></div>
+  <p>load 时 36 个越界元素都是<span class="k-red">未指定</span>值，没有任何具体数字。store 时它们<b>被屏蔽，不写任何地址</b>（Type System 6.7.3：store 时越界的 tile 元素被屏蔽）：跑完以后内存条上恰好 60 个地址被写成 −1，正好是张量的 60 个元素，没有别的地址被碰到。</p>
+  <p>越界是按维判断的，不是看“算出来的地址在不在张量里”。拿 <code>%pv[0, 2]</code> 的元素 (1, 2) 来说，它的坐标是 (1, 10)，第 1 维已经越界，所以它被屏蔽。<b>假如</b>硬把地址公式套上去，会得到 <span class="tex">1\cdot 10 + 10 = 20</span>，恰好是 A[2, 0] 的地址；但这只是一个假想的地址，store 从不写它。地址 20 最后也是 −1，那是 <code>%pv[0, 0]</code> 对界内元素 A[2, 0] 的写入，与 <code>%pv[0, 2]</code> 无关。规范自己的例子也是这样：8×2 的张量按 1×4 切，第 2 列套公式会得到下一行第 0 列的地址（本课推算），但规范把这些位置当作越界，填 NaN。</p>
+  <p>这里写的是常量 tile，不是 load 出来的值。拿未指定值做运算再写回去的情形，本课不讨论。</p>
+
+  <h2>实验五：两种 UB</h2>
+  <p>仍是默认设置。这次实验台上是 5 个<b>各自独立</b>的单次 load 程序，有的下标超出下标空间，有的带 <code>inbounds</code> 属性（清单里 <code>inbounds</code> 的位置是示意）。每个程序是合法的部分越界访问，还是 UB？</p>
+  <div class="loadrow"><button class="chip" data-load="4">在实验台载入实验五</button></div>
+  <ul class="plain">
+    <li><code>%pv[1, 2]</code>：部分越界，合法，越界元素取 padding。</li>
+    <li><code>%pv[2, 0]</code>：第 0 维下标 2 ≥ 2，超出下标空间，<span class="k-red">UB</span>。按公式它覆盖行 8…11，整个落在张量外，正是上面推出的那种情形。</li>
+    <li><code>%pv[0, 2]</code>，<code>inbounds = [true, false]</code>：第 0 维 tile 覆盖行 0…3，确实在界内；第 1 维没做保证，列 10、11 照常取 padding。合法。</li>
+    <li><code>%pv[1, 2]</code>，<code>inbounds = [false, true]</code>：第 1 维 tile 覆盖列 8…11，越过了 10，保证落空，<span class="k-red">UB</span>。同一个下标，不带属性时是合法的。</li>
+    <li><code>%pv[1, 0]</code>，<code>inbounds = [false, true]</code>：列 0…3 在界内，保证成立；行 6、7 越界，按 padding 处理。合法。</li>
+  </ul>
+  <p>UB 的程序在实验台上不显示任何取到的值：规范对整个执行不再作任何保证。这也是 5 个程序分开跑的原因，否则一次 UB 会让同一次执行里其他 load 的结果也失去意义。</p>
+
+  <h2>小结</h2>
+  <p class="takeaway">一次 view load = 下标 j 选 tile（partition view）+ 坐标算地址（tensor view）；部分越界由类型里的 padding 决定，下标越界和违背 inbounds 是 UB。</p>
+  <div class="tex display">\color{#000001}{\text{addr}}(\color{#000002}{j}, t) = \text{base} + \sum_i \big(\color{#000002}{j_i}\,T_i + t_i\big)\, s_{\,\text{dim\_map}[i]},\qquad \text{space}_i = \left\lceil \frac{n_{\,\text{dim\_map}[i]}}{T_i} \right\rceil</div>
+  <p>五个实验各对应一条性质：边界 tile 部分 padding（实验一）、stride 只管布局不管下标空间（实验二）、dim_map 转置下标空间和 tile（实验三）、没有 padding 时越界读是未指定值而越界写被屏蔽（实验四）、下标越界与违背 inbounds 是 UB（实验五）。</p>
+
+  <h2>接下来</h2>
+  <p>本课的 kernel 只是把 tile 一个个读出来。在循环携带值与分块 GEMM 里，partition view 放进 K 方向的循环，padding zero 让最后一个不完整的 K tile 对乘加没有贡献。本课默认各次访存互不冲突，用 <code>weak</code> 就够了；跨块读写同一片数据时需要的同步，在 Happens-Before 与跨块同步里讲。亚字节元素类型（如 <code>f4E2M1FN</code>）对 view 的 tile 大小和 stride 另有偶数要求，见亚字节类型的打包。</p>
+
+  <!-- generated by courses/build_nav.py from the course manifest; do not hand-edit -->
+  <nav class="dag" aria-label="课程图"><!--DAGNAV--><div class="row"><span class="lbl">前置</span><a href="https://claude.ai/artifact/6aXsi46PfgX8oZLTWQ7BxB">指针 tile 与地址算术</a></div><div class="row"><span class="lbl">后续</span><a href="https://claude.ai/artifact/VdKUdDv85v9CXM2TRU8VaE">Tile IR 抽象机</a> <a href="https://claude.ai/artifact/VKt3CeK4AC991p4woCygq7">循环携带值与分块 GEMM</a> <a href="https://claude.ai/artifact/Ju6xfyjfZ1HBvJ9R8W5DJd">亚字节类型的打包</a></div><div class="row"><span class="lbl">课程图</span><a href="https://claude.ai/artifact/P6bRuZv252BbRi3M7QFpPj">Tile IR 课程</a></div><!--/DAGNAV--></nav>
+</div>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
+<script id="logic">
+// ---- pure logic: no DOM. Partition view over a 2-D tensor view; load / store with padding, masking, UB. ----
+const PADS={zero:'0',neg_zero:'-0',nan:'NaN',pos_inf:'+inf',neg_inf:'-inf',none:null};
+function parseInput(src){
+  const s=String(src).trim();
+  const m=/^(\d+)\s*[x×*]\s*(\d+)/.exec(s);
+  if(!m) throw new Error('开头写张量形状，例如：6x10 strides=10,1 tile=4x4 pad=zero');
+  let rest=s.slice(m[0].length);
+  const take=re=>{ const r=re.exec(rest); if(!r) return null; rest=rest.replace(r[0],' '); return r; };
+  const st=take(/strides\s*=\s*\[?\s*(\d+)\s*,\s*(\d+)\s*\]?/i);
+  const tl=take(/tile\s*=\s*\(?\s*(\d+)\s*[x×*]\s*(\d+)\s*\)?/i);
+  const dm=take(/dim_map\s*=\s*\[?\s*(\d+)\s*,\s*(\d+)\s*\]?/i);
+  const pd=take(/pad(?:ding_value)?\s*=\s*([a-z_]+)/i);
+  const md=take(/mode\s*=\s*([a-z]+)/i);
+  if(rest.trim()) throw new Error(`看不懂“${rest.trim()}”。可用的键：strides=a,b  tile=AxB  dim_map=1,0  pad=zero|neg_zero|nan|pos_inf|neg_inf|none  mode=load|ldst|ub`);
+  const R=+m[1], C=+m[2];
+  if(R<1||C<1) throw new Error('shape 的每一维必须严格为正');
+  if(R>9||C>10) throw new Error(`实验台最多画 9x10 的张量，现在是 ${R}x${C}`);
+  const strides=st?[+st[1],+st[2]]:[C,1];
+  if(strides[0]<1||strides[1]<1) throw new Error('规范要求 stride 严格为正');
+  const tile=tl?[+tl[1],+tl[2]]:[4,4];
+  for(const t of tile){ if(t<1||(t&(t-1))) throw new Error(`tile 维度 ${t} 不是 2 的幂；规范只支持 2 的幂的 tile 维度`); if(t>8) throw new Error('实验台的 tile 每维最多 8'); }
+  const map=dm?[+dm[1],+dm[2]]:[0,1];
+  if(!((map[0]===0&&map[1]===1)||(map[0]===1&&map[1]===0))) throw new Error('二维张量的 dim_map 只能是 0,1 或 1,0');
+  const pad=pd?pd[1].toLowerCase():'zero';
+  if(!(pad in PADS)) throw new Error(`padding 只能取 zero、neg_zero、nan、pos_inf、neg_inf，或写 none 表示不设`);
+  const mode=md?md[1].toLowerCase():'load';
+  if(!['load','ldst','ub'].includes(mode)) throw new Error('mode 只能是 load（逐个读）、ldst（读后写 −1）或 ub（5 个独立的单次 load）');
+  if(mode==='ub'&&map[0]!==0) throw new Error('mode=ub 只演示默认 dim_map（inbounds 按下标维解释，转置时容易混淆）');
+  const c={shape:[R,C],strides,tile,map,pad,mode};
+  const seen=new Set(); let mx=0;
+  for(let r=0;r<R;r++) for(let q=0;q<C;q++){ const a=r*strides[0]+q*strides[1]; if(seen.has(a)) throw new Error(`元素 (${r}, ${q}) 与另一个元素落在同一地址 ${a}（别名视图）；实验台只画无别名的视图`); seen.add(a); mx=Math.max(mx,a); }
+  if(mx+1>120) throw new Error(`最大地址是 ${mx}，内存条最多画 120 格；把 stride 调小一些`);
+  const sp=indexSpace(c.shape,c.tile,c.map);
+  if(sp[0]*sp[1]>16) throw new Error(`下标空间有 ${sp[0]}x${sp[1]} 个 tile，实验台最多 16 个；把 tile 调大一些`);
+  return c;
+}
+function cfgText(c){ return `${c.shape[0]}x${c.shape[1]} strides=${c.strides.join(',')} tile=${c.tile[0]}x${c.tile[1]}`+(c.map[0]===1?' dim_map=1,0':'')+` pad=${c.pad}`+(c.mode!=='load'?` mode=${c.mode}`:''); }
+// index space: smallest k with k*T >= n, per tile dim i over tensor dim map[i]
+function indexSpace(shape,tile,map){ return tile.map((T,i)=>{ const n=shape[map[i]]; let k=0; while(k*T<n) k++; return k; }); }
+const val=(r,q)=>100+10*r+q;
+function tileElems(c,j){
+  const out=[];
+  for(let t0=0;t0<c.tile[0];t0++) for(let t1=0;t1<c.tile[1];t1++){
+    const t=[t0,t1], x=[0,0];
+    for(let i=0;i<2;i++) x[c.map[i]]=j[i]*c.tile[i]+t[i];
+    const inb=x[0]<c.shape[0]&&x[1]<c.shape[1];
+    out.push({t,x,inb,addr:x[0]*c.strides[0]+x[1]*c.strides[1]});
+  }
+  return out;
+}
+function isUB(c,j,ib){
+  const sp=indexSpace(c.shape,c.tile,c.map);
+  for(let i=0;i<2;i++){
+    if(j[i]<0||j[i]>=sp[i]) return 'index';
+    if(ib&&ib[i]&&(j[i]+1)*c.tile[i]>c.shape[c.map[i]]) return 'inbounds';
+  }
+  return null;
+}
+function lcg(seed){ let s=(seed*2654435761>>>0)||1; return ()=>{ s=(Math.imul(s,1664525)+1013904223)>>>0; return s/4294967296; }; }
+function hashStr(t){ let h=7; for(const ch of t) h=(Math.imul(h,31)+ch.charCodeAt(0))>>>0; return h; }
+function accessList(c){
+  const sp=indexSpace(c.shape,c.tile,c.map), A=[];
+  if(c.mode==='ub'){
+    const L=[sp[0]-1,sp[1]-1];
+    A.push({op:'ld',j:[L[0],L[1]],ib:null});
+    A.push({op:'ld',j:[sp[0],0],ib:null});
+    A.push({op:'ld',j:[0,L[1]],ib:[true,false]});
+    A.push({op:'ld',j:[L[0],L[1]],ib:[false,true]});
+    A.push({op:'ld',j:[L[0],0],ib:[false,true]});
+    A.forEach(a=>a.fresh=true);
+    return A;
+  }
+  for(let a=0;a<sp[0];a++) for(let b=0;b<sp[1];b++){
+    A.push({op:'ld',j:[a,b],ib:null});
+    if(c.mode==='ldst') A.push({op:'st',j:[a,b],ib:null});
+  }
+  return A;
+}
+function trace(c){
+  const sp=indexSpace(c.shape,c.tile,c.map), acc=accessList(c), rnd=lcg(hashStr(cfgText(c)));
+  let N=0; for(let r=0;r<c.shape[0];r++) for(let q=0;q<c.shape[1];q++) N=Math.max(N,r*c.strides[0]+q*c.strides[1]+1);
+  const freshM=()=>{ const M=Array.from({length:N},()=>({v:null,seen:false,w:false}));
+    for(let r=0;r<c.shape[0];r++) for(let q=0;q<c.shape[1];q++) M[r*c.strides[0]+q*c.strides[1]].v=val(r,q); return M; };
+  let M=freshM(); const revealed=new Set(); let partialLoads=0, storeAsked=false;
+  const states=[{phase:'space',M:JSON.parse(JSON.stringify(M)),revealed:[],last:null},{phase:'acc',M:JSON.parse(JSON.stringify(M)),revealed:[],last:null}];
+  acc.forEach((a,n)=>{
+    a.n=n; a.ub=isUB(c,a.j,a.ib);
+    const els=a.ub==='index'?[]:tileElems(c,a.j);   // outside the index space: the tile is not part of the view
+    a.cells=els; const oob=els.filter(e=>!e.inb), inn=els.filter(e=>e.inb);
+    const pick=L=>L[Math.floor(rnd()*L.length)];
+    let s;
+    if(a.ub){ s=inn.length?pick(inn):{t:[Math.floor(rnd()*c.tile[0]),Math.floor(rnd()*c.tile[1])],inb:false}; a.answer={k:'ub'}; a.ask=true; }
+    else if(a.op==='st'){ a.ask=oob.length>0&&!storeAsked; if(a.ask) storeAsked=true; s=oob.length?pick(oob):pick(inn); a.answer=s.inb?{k:'addr',a:s.addr}:{k:'mask'}; }
+    else { const part=oob.length>0; if(part) partialLoads++;
+      s=(part&&partialLoads%2===1)?pick(oob):pick(inn);
+      a.answer=s.inb?{k:'addr',a:s.addr}:{k:c.pad==='none'?'unspec':'pad'}; a.ask=true; }
+    a.sample=s.t;
+    const prevState=states[states.length-1];
+    prevState.next=a;
+    // execute
+    if(a.fresh) M=freshM();
+    for(const m of M){ m.rd=false; m.wr=false; }
+    const res=[];
+    if(a.ub){ els.forEach(()=>res.push({k:'ub'})); if(!els.length) for(let i=0;i<c.tile[0]*c.tile[1];i++) res.push({k:'ub'}); }
+    else for(const e of els){
+      if(a.op==='ld'){
+        if(e.inb){ const m=M[e.addr]; m.seen=true; m.rd=true; res.push({k:'val',v:m.v}); }
+        else res.push(c.pad==='none'?{k:'unspec'}:{k:'pad',v:PADS[c.pad]});
+      } else {
+        if(e.inb){ const m=M[e.addr]; m.v=-1; m.seen=true; m.w=true; m.wr=true; res.push({k:'w',v:-1}); }
+        else res.push({k:'mask'});
+      }
+    }
+    if(!a.ub) for(const e of els) if(e.inb) revealed.add(e.x.join(','));
+    a.result=res;
+    states.push({phase:n+1<acc.length?'acc':'done',M:JSON.parse(JSON.stringify(M)),revealed:[...revealed],last:a});
+  });
+  states[0].next=null;
+  return {cfg:c,space:sp,acc,states};
+}
+function spaceChoices(c){
+  const sp=indexSpace(c.shape,c.tile,c.map);
+  const fl=c.tile.map((T,i)=>Math.max(1,Math.floor(c.shape[c.map[i]]/T)));
+  const nomap=c.tile.map((T,i)=>Math.ceil(c.shape[i]/T));
+  const cand=[sp,fl,nomap,[sp[1],sp[0]],[sp[0]+1,sp[1]],[sp[0],sp[1]+1],[sp[0]+1,sp[1]+1]];
+  const out=[]; for(const x of cand){ const k=x.join('x'); if(!out.includes(k)) out.push(k); if(out.length===4) break; }
+  return out.sort();
+}
+// strided view index space (inferred from the spec's examples) and gather (spec example)
+const stridedSpace=(n,stride)=>Math.ceil(n/stride);
+const gather=(t,idx)=>idx.map(i=>t[i]);
+const aliasAddr=(r,q)=>r*1+q*1;   // tensor_view<3x4, strides=[1,1]> (alias example in the expandable node)
+
+// ---- oracle: independent inverse map. For every tensor element, which tile/coordinate owns it? ----
+function oracle(c){
+  const [R,C]=c.shape, own=new Map(), addrOf=[];
+  for(let r=0;r<R;r++){ addrOf.push([]); for(let q=0;q<C;q++) addrOf[r].push(r*c.strides[0]+q*c.strides[1]); }
+  for(let r=0;r<R;r++) for(let q=0;q<C;q++){
+    const x=[r,q], j=[0,0], t=[0,0];
+    for(let i=0;i<2;i++){ const d=c.map[i]; j[i]=Math.floor(x[d]/c.tile[i]); t[i]=x[d]%c.tile[i]; }
+    const key=j.join(',')+'|'+t.join(',');
+    if(own.has(key)) throw new Error('oracle: two elements own one slot');
+    own.set(key,{a:addrOf[r][q],v:val(r,q)});
+  }
+  const space=c.tile.map((T,i)=>Math.ceil(c.shape[c.map[i]]/T));
+  return {own,space};
+}
+const PRESET_SRC=['6x10 strides=10,1 tile=4x4 pad=zero','6x10 strides=1,6 tile=4x4 pad=zero','6x10 strides=10,1 tile=4x4 dim_map=1,0 pad=zero','6x10 strides=10,1 tile=4x4 pad=none mode=ldst','6x10 strides=10,1 tile=4x4 pad=zero mode=ub'];
+function checkCfg(c,ok,tag){
+  const T=trace(c), O=oracle(c);
+  ok(T.space.join()===O.space.join(),'space '+tag+' '+T.space+' vs '+O.space);
+  let covered=0;
+  for(let a=0;a<T.space[0];a++) for(let b=0;b<T.space[1];b++) for(const e of tileElems(c,[a,b])){
+    const key=a+','+b+'|'+e.t.join(',');
+    if(e.inb){ ok(O.own.has(key)&&O.own.get(key).a===e.addr,'addr '+tag+' '+key); covered++; }
+    else ok(!O.own.has(key),'oob owned '+tag+' '+key);
+  }
+  ok(covered===c.shape[0]*c.shape[1],'cover '+tag);
+  // every executed (non-UB) load returns M values matching the oracle; answers agree with results
+  for(const a of T.acc){
+    if(a.ub) { ok(a.result.every(r=>r.k==='ub'),'ub result '+tag); continue; }
+    a.cells.forEach((e,i)=>{ const key=a.j.join(',')+'|'+e.t.join(','), r=a.result[i];
+      if(a.op==='ld'){ if(O.own.has(key)) ok(r.k==='val'&&r.v===O.own.get(key).v,'value '+tag+' '+key);
+        else ok(r.k===(c.pad==='none'?'unspec':'pad'),'oob load '+tag); }
+      else ok(O.own.has(key)?r.k==='w':r.k==='mask','store '+tag); });
+    const sk=a.j.join(',')+'|'+a.sample.join(',');
+    const exp=O.own.has(sk)?{k:'addr',a:O.own.get(sk).a}:{k:a.op==='st'?'mask':(c.pad==='none'?'unspec':'pad')};
+    ok(JSON.stringify(a.answer)===JSON.stringify(exp),'answer '+tag+' n'+a.n+' '+JSON.stringify(a.answer)+' vs '+JSON.stringify(exp));
+  }
+  // permutation equivalence: dim_map [1,0] load at [a,b] == default-map load of the swapped tile at [b,a], then transpose
+  if(c.map[0]===1){
+    const d={...c,map:[0,1],tile:[c.tile[1],c.tile[0]]};
+    for(let a=0;a<T.space[0];a++) for(let b=0;b<T.space[1];b++){
+      const E=tileElems(c,[a,b]), F=tileElems(d,[b,a]);
+      E.forEach(e=>{ const f=F.find(f=>f.t[0]===e.t[1]&&f.t[1]===e.t[0]); ok(f&&f.inb===e.inb&&(!e.inb||f.addr===e.addr),'permute '+tag); });
+    }
+  }
+  return T;
+}
+function selfTest(){
+  const fails=[], ok=(b,m)=>{ if(!b) fails.push(m); };
+  const pres=PRESET_SRC.map(parseInput);
+  pres.forEach((c,i)=>checkCfg(c,ok,'preset'+i));
+  // random configs
+  const rnd=lcg(12345), pw=[1,2,4,8];
+  let nrand=0;
+  for(let n=0;n<400;n++){
+    const R=1+Math.floor(rnd()*9), C=1+Math.floor(rnd()*10);
+    const strides=rnd()<0.5?[C+Math.floor(rnd()*3),1]:[1,R+Math.floor(rnd()*3)];
+    const tile=[pw[Math.floor(rnd()*4)],pw[Math.floor(rnd()*4)]], map=rnd()<0.5?[0,1]:[1,0];
+    const pad=['zero','nan','none'][Math.floor(rnd()*3)], mode=['load','ldst'][Math.floor(rnd()*2)];
+    let c; try{ c=parseInput(`${R}x${C} strides=${strides} tile=${tile[0]}x${tile[1]} dim_map=${map} pad=${pad} mode=${mode}`); }catch(e){ continue; }
+    checkCfg(c,ok,'rand'+n); nrand++;
+  }
+  ok(nrand>150,'enough random configs: '+nrand);
+  // doc examples (Type System 6.7.3, 6.7.5, 6.7.2; Semantics 7.3.3)
+  ok(indexSpace([64,16],[4,2],[0,1]).join()==='16,8','pv_2d 16x8');
+  ok(indexSpace([64,16],[4,2],[1,0]).join()==='4,32','pv_2d_transposed 4x32');
+  ok(indexSpace([8,2],[1,4],[0,1]).join()==='8,1','pv_2d_padded 8x1');
+  ok(indexSpace([1024,1024],[64,32],[0,1]).join()==='16,32','semantics 16x32');
+  { const O=oracle({shape:[64,16],strides:[16,1],tile:[4,2],map:[1,0]}); ok([...O.own.keys()].includes('1,1|0,0')&&O.own.get('1,1|0,0').a===2*16+4,'transposed table: (2,4) -> (1,1)'); }
+  ok(stridedSpace(16,3)===6&&stridedSpace(16,2)===8&&stridedSpace(64,4)===16&&stridedSpace(16,3)===6&&stridedSpace(16,4)===4&&stridedSpace(64,3)===22,'strided spaces 8,6,16x6,4x22');
+  ok(gather(['t0','t1','t2','t3','t4','t5','t6','t7'],[6,1,4,3]).join()==='t6,t1,t4,t3','gather');
+  // numbers quoted in the prose
+  const T0=trace(pres[0]), T1=trace(pres[1]), T2=trace(pres[2]), T3=trace(pres[3]), T4=trace(pres[4]);
+  ok(T0.space.join()==='2,3','exp1 space');
+  const pads=T0.acc.reduce((s,a)=>s+a.result.filter(r=>r.k==='pad').length,0); ok(pads===36&&T0.acc.length*16===96,'exp1 36 of 96 padding: '+pads);
+  { const a=T0.acc.find(a=>a.j.join()==='1,2'); ok(a.cells.filter(e=>e.inb).map(e=>e.addr).sort((x,y)=>x-y).join()==='48,49,58,59','exp1 [1,2] addrs'); ok(a.result.filter(r=>r.k==='pad').length===12,'exp1 12 pad'); }
+  const addrs=(T,j)=>T.acc.find(a=>a.j.join()===j&&a.op==='ld').cells.filter(e=>e.inb).map(e=>e.addr).sort((x,y)=>x-y).join();
+  ok(addrs(T0,'0,0')==='0,1,2,3,10,11,12,13,20,21,22,23,30,31,32,33','exp1 [0,0]');
+  ok(T1.space.join()==='2,3','exp2 space');
+  ok(addrs(T1,'0,0')==='0,1,2,3,6,7,8,9,12,13,14,15,18,19,20,21','exp2 [0,0]');
+  ok(addrs(T1,'1,0')==='4,5,10,11,16,17,22,23','exp2 [1,0]');
+  ok(T2.space.join()==='3,2','exp3 space');
+  { const e=tileElems(pres[2],[2,0]).find(e=>e.t.join()==='1,2'); ok(e.x.join()==='2,9'&&e.addr===29,'exp3 example'); }
+  { const unspec=T3.acc.reduce((s,a)=>s+a.result.filter(r=>r.k==='unspec').length,0); ok(unspec===36,'exp4 36 unspecified');
+    const fin=T3.states.at(-1).M; ok(fin.filter(m=>m.v===-1).length===60&&fin.every(m=>m.v===-1),'exp4 60 written');
+    const e=tileElems(pres[3],[0,2]).find(e=>e.t.join()==='1,2'); ok(e.x.join()==='1,10'&&!e.inb&&e.addr===20&&e.addr===2*10+0,'exp4 alias 20'); }
+  ok(T4.acc.map(a=>a.j.join(':')+'/'+(a.ub||'ok')).join(' ')==='1:2/ok 2:0/index 0:2/ok 1:2/inbounds 1:0/ok','exp5 '+T4.acc.map(a=>a.j.join(':')+'/'+(a.ub||'ok')).join(' '));
+  ok(T4.acc.length===5,'exp5 five programs');
+  // motivation: tile [6,4] of a 100x70 row-major tensor, 16x16 tiles
+  { const mc={shape:[100,70],strides:[70,1],tile:[16,16],map:[0,1]}, E=tileElems(mc,[6,4]);
+    const rows=[...new Set(E.map(e=>e.x[0]))], cols=[...new Set(E.map(e=>e.x[1]))];
+    ok(E.length===256&&Math.min(...rows)===96&&Math.max(...rows)===111&&Math.min(...cols)===64&&Math.max(...cols)===79,'motivation ranges');
+    const A=E.map(e=>e.addr).sort((x,y)=>x-y), starts=A.filter((x,i)=>i===0||A[i-1]!==x-1);
+    ok(starts.length===16&&starts.every((x,i)=>i===0||x-starts[i-1]===70),'motivation 16 runs, gap 70');
+    ok(E.some(e=>!e.inb)&&E.every(e=>e.inb===(e.x[0]<100&&e.x[1]<70)),'motivation mask'); }
+  const rng=(c,j,d)=>{ const v=tileElems(c,j).map(e=>e.x[d]); return Math.min(...v)+'..'+Math.max(...v); };
+  const oobv=(c,j,d)=>[...new Set(tileElems(c,j).map(e=>e.x[d]).filter(v=>v>=c.shape[d]))].join(',');
+  ok(rng(pres[0],[1,2],0)==='4..7'&&rng(pres[0],[1,2],1)==='8..11','exp1 [1,2] ranges');
+  ok(T0.acc.length===6&&6*10===60,'exp1 6 tiles 60 elements');
+  ok(rng(pres[4],[2,0],0)==='8..11','exp5 [2,0] rows 8..11');
+  ok(rng(pres[4],[0,2],0)==='0..3'&&oobv(pres[4],[0,2],1)==='10,11','exp5 [0,2]');
+  ok(rng(pres[4],[1,2],1)==='8..11','exp5 [1,2] cols');
+  ok(rng(pres[4],[1,0],1)==='0..3'&&oobv(pres[4],[1,0],0)==='6,7','exp5 [1,0]');
+  { const c={shape:[8,2],strides:[2,1],tile:[1,4],map:[0,1]}, e=tileElems(c,[0,0]).find(e=>e.t[1]===2); ok(!e.inb&&e.addr===2&&e.addr===1*2+0,'doc (4) per-dim'); }
+  { let mx=0; const seen=new Map(); for(let r=0;r<3;r++) for(let q=0;q<4;q++){ const a=aliasAddr(r,q); seen.set(a,(seen.get(a)||0)+1); mx=Math.max(mx,a); } ok(mx===5&&seen.size===6&&seen.get(2)===3,'alias table'); }
+  for(const T of [T0,T1,T2,T3,T4]) ok(T.states.length===T.acc.length+2&&T.states[1].next===T.acc[0]&&!T.states[1].last&&T.states.at(-1).phase==='done','step structure');
+  ok(T0.states.length-1===7&&T3.states.length-1===13&&T4.states.length-1===6,'step counts');
+  // predictions: each preset asks about at least one in-bounds and one out-of-bounds sample
+  for(const [i,T] of [[0,T0],[1,T1],[2,T2],[3,T3]].map(([i,T])=>[i,T])){ const ks=new Set(T.acc.filter(a=>a.ask).map(a=>a.answer.k)); ok(ks.has('addr')&&ks.size>=2,'mix preset'+i+' '+[...ks]); }
+  ok(new Set(T4.acc.map(a=>a.answer.k)).size===3,'exp5 mix');
+  // no in-bounds value can look like a padding value
+  ok(Object.values(PADS).every(p=>p===null||isNaN(+p)||+p<100),'values vs padding');
+  return fails;
+}
+if(typeof module!=='undefined'&&!globalThis.document){ const f=selfTest(); console.log(f.length?'FAIL\n'+f.slice(0,30).join('\n'):'self-test ok: presets + random configs agree with the oracle; quoted numbers checked');
+  for(const s of PRESET_SRC){ const T=trace(parseInput(s)); console.log(s,'| space',T.space.join('x'),'| asks',T.acc.filter(a=>a.ask).map(a=>`[${a.j}]${a.op}(${a.sample})=${a.answer.k}${a.answer.a!==undefined?a.answer.a:''}`).join(' '),'| choices',spaceChoices(T.cfg).join(' ')); } }
+</script>
+<script>
+const $=s=>document.querySelector(s);
+const TEXCOL={'#000001':'var(--blue)','#000002':'var(--yellow)','#000003':'var(--teal)','#000004':'var(--red)'};
+function renderTex(){
+  document.querySelectorAll('.tex').forEach(el=>{
+    const tex=el.dataset.src||el.textContent; el.dataset.src=tex;
+    if(window.katex){ try{ katex.render(tex,el,{output:'mathml',colorIsTextColor:true,displayMode:el.classList.contains('display'),throwOnError:false,strict:'ignore'});
+      el.querySelectorAll('[mathcolor]').forEach(n=>{const c=TEXCOL[n.getAttribute('mathcolor').toLowerCase()]; if(c){n.removeAttribute('mathcolor'); n.style.color=c;}}); return; }catch(e){} }
+    el.textContent=tex;
+  });
+}
+$('#openAll').addEventListener('click',()=>document.querySelectorAll('details.more').forEach(d=>d.open=true));
+$('#closeAll').addEventListener('click',()=>document.querySelectorAll('details.more').forEach(d=>d.open=false));
+// alias table (strides [1,1]) for the expandable node
+(function(){ let h='<table><thead><tr><th></th>'; for(let q=0;q<4;q++) h+=`<th>列 ${q}</th>`; h+='</tr></thead><tbody>';
+  for(let r=0;r<3;r++){ h+=`<tr><th>行 ${r}</th>`; for(let q=0;q<4;q++) h+=`<td class="k-blue">${aliasAddr(r,q)}</td>`; h+='</tr>'; } $('#aliasTbl').innerHTML=h+'</tbody></table>'; })();
+
+const PRESETS=[{name:'默认 · 行主序',src:PRESET_SRC[0]},{name:'列主序',src:PRESET_SRC[1]},{name:'dim_map [1,0]',src:PRESET_SRC[2]},{name:'无 padding + store',src:PRESET_SRC[3]},{name:'UB 判定',src:PRESET_SRC[4]}];
+const LD_CH=[{id:'pad',label:'padding 值'},{id:'unspec',label:'未指定值'},{id:'ub',label:'UB：整个程序没有定义'}];
+const ST_CH=[{id:'mask',label:'被屏蔽，不写任何地址'},{id:'ub',label:'UB：整个程序没有定义'}];
+let T,k=0,score={ok:0,n:0},flash=null,spaceGuess=null;
+const presetBox=$('#presets');
+PRESETS.forEach((p,j)=>{const b=document.createElement('button');b.className='chip';b.textContent=p.name;b.dataset.p=j;b.addEventListener('click',()=>load(p.src));presetBox.append(b)});
+document.querySelectorAll('[data-load]').forEach(b=>b.addEventListener('click',()=>{load(PRESETS[+b.dataset.load].src);$('#lab').scrollIntoView({behavior:'smooth',block:'start'})}));
+$('#custom').addEventListener('submit',e=>{e.preventDefault();load($('#customInput').value)});
+
+function load(src){
+  let c; try{ c=parseInput(src); }catch(err){ const e=$('#err'); e.textContent=err.message; e.hidden=false; return; }
+  $('#err').hidden=true; T=trace(c); $('#customInput').value=cfgText(c);
+  k=k0(); score={ok:0,n:0}; flash=null; spaceGuess=null;
+  presetBox.querySelectorAll('.chip').forEach(b=>b.setAttribute('aria-pressed',String(cfgText(parseInput(PRESETS[+b.dataset.p].src))===cfgText(c))));
+  render();
+}
+const last=()=>T.states.length-1;
+// the index-space question is asked only where it is new (load mode); ldst / ub reuse the default view, so they start past it
+const k0=()=>T.cfg.mode!=='load'&&cfgText({...T.cfg,pad:'zero',mode:'load'})===PRESET_SRC[0]?1:0;
+const askNow=()=>{ const s=T.states[k]; return k<last()&&(s.phase==='space'||(s.next&&s.next.ask)); };
+const predicting=()=>$('#predict').checked&&askNow();
+const esc=s=>String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+function pvType(c){ const pad=c.pad==='none'?'':`padding_value = ${c.pad}, `; const dm=c.map[0]===1?', dim_map=[1, 0]':'';
+  return `partition_view<tile=(${c.tile[0]}x${c.tile[1]}), ${pad}tensor_view<${c.shape[0]}x${c.shape[1]}xf32, strides=[${c.strides.join(',')}]>${dm}>`; }
+function accLine(a,c){
+  const idx=`%pv[%c${a.j[0]}, %c${a.j[1]}]`, ib=a.ib?` inbounds = [${a.ib.join(', ')}]`:'', tt=`tile<${c.tile[0]}x${c.tile[1]}xf32>`;
+  if(a.op==='ld') return (c.mode==='ub'?`程序 ${a.n+1}:  `:'')+`%t${a.n}, %k${a.n} = load_view_tko weak ${idx}${ib} : !pv, tile<i32> -> ${tt}, token`;
+  return `%s${a.n} = store_view_tko weak %neg, ${idx} token = %k${a.n-1} : ${tt}, !pv, tile<i32> -> token`;
+}
+function listing(c){
+  const L=[`%A  = make_tensor_view %base, shape = [${c.shape.join(', ')}], strides = [${c.strides.join(', ')}] : tensor_view<${c.shape[0]}x${c.shape[1]}xf32, strides=[${c.strides.join(',')}]>`,
+    `%pv = make_partition_view %A : ${pvType(c)}      // 记作 !pv`];
+  if(c.mode==='ldst') L.push(`%neg = constant <f32: -1.0> : tile<${c.tile[0]}x${c.tile[1]}xf32>`);
+  return L;
+}
+function resTile(a,c,mark){
+  let h=`<span class="tile" style="grid-template-columns:repeat(${c.tile[1]},auto)">`;
+  for(let t0=0;t0<c.tile[0];t0++) for(let t1=0;t1<c.tile[1];t1++){
+    const i=t0*c.tile[1]+t1, r=a.result[i], sm=mark&&a.sample[0]===t0&&a.sample[1]===t1?' style="outline:2px solid var(--yellow);outline-offset:-2px"':'';
+    if(r.k==='val') h+=`<span${sm}>${r.v}</span>`;
+    else if(r.k==='pad') h+=`<span class="pad"${sm}>${esc(r.v)}</span>`;
+    else if(r.k==='unspec') h+=`<span class="uns"${sm}>?</span>`;
+    else if(r.k==='ub') h+=`<span class="uns"${sm}>?</span>`;
+    else if(r.k==='w') h+=`<span class="wv"${sm}>−1</span>`;
+    else h+=`<span class="msk"${sm}>屏蔽</span>`;
+  }
+  return h+'</span>';
+}
+function skelTile(a,c){
+  let h=`<span class="tile" style="grid-template-columns:repeat(${c.tile[1]},auto)">`;
+  for(let t0=0;t0<c.tile[0];t0++) for(let t1=0;t1<c.tile[1];t1++)
+    h+=(a.sample[0]===t0&&a.sample[1]===t1)?`<span class="q">${t0},${t1}</span>`:'<span class="emp">·</span>';
+  return h+'</span>';
+}
+function answerText(ans){ return ans.k==='addr'?`地址 ${ans.a}`:{pad:'padding 值',unspec:'未指定值',mask:'被屏蔽',ub:'UB'}[ans.k]; }
+function render(){
+  const s=T.states[k], c=T.cfg, pred=predicting(), nx=s.next, la=s.last;
+  $('#lab').classList.toggle('predicting',pred);
+  const spaceShown=k>0;
+  // ---- tensor grid ----
+  const [R,C]=c.shape, inv=[c.map.indexOf(0),c.map.indexOf(1)], B=[c.tile[inv[0]],c.tile[inv[1]]];
+  const ext=spaceShown?[T.space[inv[0]]*B[0],T.space[inv[1]]*B[1]]:[R,C];
+  const rev=new Set(s.revealed);
+  const cur=new Map(); if(la&&!la.ub) la.cells.forEach(e=>cur.set(e.x.join(','),e));
+  let g=`<div class="tg" style="grid-template-columns:20px repeat(${ext[1]},30px)"><span></span>`;
+  for(let q=0;q<ext[1];q++) g+=`<span class="ax">${q}</span>`;
+  for(let r=0;r<ext[0];r++){
+    g+=`<span class="ay">${r}</span>`;
+    for(let q=0;q<ext[1];q++){
+      const inb=r<R&&q<C; let cl='tc'; if(!inb) cl+=' oob';
+      if(spaceShown){ if(r%B[0]===0) cl+=' bt'; if(q%B[1]===0) cl+=' bl'; if(r===ext[0]-1) cl+=' bb'; if(q===ext[1]-1) cl+=' br'; }
+      const key=r+','+q, e=cur.get(key);
+      if(e) cl+=' cur'; else if(inb&&rev.has(key)) cl+=' done';
+      if(e&&la.sample[0]===e.t[0]&&la.sample[1]===e.t[1]) cl+=' samp';
+      const txt=inb&&rev.has(key)?r*c.strides[0]+q*c.strides[1]:'';
+      g+=`<span class="${cl}">${e?`<span class="tt">${e.t.join(',')}</span>`:''}${txt}</span>`;
+    }
+  }
+  $('#grid').innerHTML=g+'</div>';
+  $('#gridTitle').textContent=`张量 A · ${R}×${C} · strides [${c.strides.join(', ')}] · 格内蓝字 = 地址（读过才显示）`+(spaceShown?' · 粗线 = tile 边界 · 斜线 = 越界区 · 小字 = tile 内坐标 (t₀,t₁)':' · tile 网格待揭晓');
+  // ---- memory ----
+  const ans=flash&&flash.ans&&flash.ans.k==='addr'?flash.ans.a:null;
+  $('#mem').innerHTML=s.M.map((m,a)=>{
+    let cl='mc'; if(m.v===null) cl+=' gap'; if(m.w) cl+=' wrote'; if(m.rd) cl+=' rd'; if(m.wr) cl+=' wr';
+    if(flash){ if(ans===a) cl+=' good'; else if(flash.guess==='a'+a) cl+=' bad'; }
+    const v=m.v===null?'<span class="v unseen">—</span>':(m.seen?`<span class="v">${m.v===-1?'−1':m.v}</span>`:'<span class="v unseen">·</span>');
+    return `<button type="button" class="${cl}" data-a="${a}" ${pred&&s.phase!=='space'?'':'tabindex="-1"'} aria-label="地址 ${a}">${v}<span class="a">${a}</span></button>`;
+  }).join('');
+  // ---- listing ----
+  const L=listing(c).map(t=>`<div class="ln">${esc(t)}</div>`);
+  if(s.phase!=='space') T.acc.forEach((a,i)=>{ const isNext=nx&&nx.n===i, isDone=la&&i<=la.n; L.push(`<div class="ln${isNext?' next':''}${isDone&&!isNext?' doneln':''}">${esc(accLine(a,c))}</div>`); });
+  $('#listing').innerHTML=L.join('');
+  // ---- side pane ----
+  let h='';
+  if(s.phase==='space'){
+    h+=`<div class="sec"><h3>下标空间是什么形状？</h3><div class="choices">`+spaceChoices(c).map(o=>`<button type="button" class="choice" data-sp="${o}">${o.replace('x',' × ')}</button>`).join('')+'</div></div>';
+  } else {
+    if(k===1||flash&&flash.space){  const fs=flash&&flash.space?flash:null;
+      h+=`<div class="sec"><h3>下标空间</h3><span class="k-yellow mono">${T.space.join(' × ')}</span>`+(fs?(fs.ok?' <span class="good">✓</span>':` <span class="bad">✗ 你选了 ${fs.guess.replace('x',' × ')}</span>`):'')+
+        `<br><span class="mono" style="font-size:12px">⌈${c.shape[c.map[0]]}/${c.tile[0]}⌉ × ⌈${c.shape[c.map[1]]}/${c.tile[1]}⌉</span></div>`; }
+    if(la){
+      const what=la.op==='ld'?'load':'store';
+      h+=`<div class="sec"><h3>刚才 · ${c.mode==='ub'?'独立程序 '+(la.n+1)+' · ':''}${what} %pv[${la.j.join(', ')}]${la.ib?' · inbounds ['+la.ib.join(', ')+']':''}</h3>`;
+      if(la.ub){ h+=`<span class="bad">UB</span>：${la.ub==='index'?`下标 ${la.j[0]}, ${la.j[1]} 超出下标空间 ${T.space.join(' × ')}`:`inbounds 保证落空：tile 在第 ${la.ib.indexOf(true)} 维越出张量`}。不显示任何取到的值。<br>`+resTile(la,c,true); }
+      else { h+=resTile(la,c,true); const nb=la.result.filter(r=>r.k==='pad'||r.k==='unspec'||r.k==='mask').length; if(nb) h+=`<br><span style="font-size:12.5px">${nb} 个越界元素：${c.pad==='none'||la.op==='st'?(la.op==='st'?'被屏蔽':'未指定值'):'padding '+c.pad}</span>`; }
+      if(flash&&!flash.space) h+=`<br>${flash.ok?'<span class="good">✓ </span>':'<span class="bad">✗ </span>'}黄框元素 (${la.sample.join(', ')})：${answerText(la.answer)}`;
+      h+='</div>';
+    }
+    if(nx){
+      const what=nx.op==='ld'?'load':'store';
+      h+=`<div class="sec"><h3>下一步 · ${c.mode==='ub'?'独立程序 '+(nx.n+1)+' · ':''}${what} %pv[${nx.j.join(', ')}]${nx.ib?' · inbounds ['+nx.ib.join(', ')+']':''}</h3>`;
+      if(pred){
+        h+=skelTile(nx,c)+`<br>tile 内坐标 (${nx.sample.join(', ')}) 的元素${nx.op==='ld'?'从内存条的哪个地址读来？不对应地址的话，它得到什么？':'写到内存条的哪个地址？'}<div class="choices" style="margin-top:6px">`+
+          (nx.op==='ld'?LD_CH:ST_CH).map(o=>`<button type="button" class="choice" data-ch="${o.id}">${o.label}</button>`).join('')+'</div>';
+      } else if(nx.op==='st'&&!nx.ask){ const no=nx.cells.filter(e=>!e.inb).length; h+=no?`界内元素写回 −1，${no} 个越界元素被屏蔽。`:'这个 tile 全在界内，写回 −1。'; }
+      h+='</div>';
+    }
+    if(s.phase==='done'){
+      const nUB=T.acc.filter(a=>a.ub).length;
+      h+=`<div class="sec"><h3>结束</h3>${c.mode==='ub'?`5 个独立程序里 <span class="bad">${nUB}</span> 个是 UB。`:c.mode==='ldst'?`内存条上 ${s.M.filter(m=>m.v===-1).length} 个地址被写成 −1，越界元素全部被屏蔽。`:`读完全部 ${T.acc.length} 个 tile。`}</div>`;
+    }
+  }
+  $('#side').innerHTML=h;
+  // ---- controls ----
+  $('#bBack').disabled=k<=k0(); $('#bNext').disabled=k>=last(); $('#bEnd').disabled=k>=last();
+  $('#bNext').textContent=pred?'直接揭晓 →':'下一步 →';
+  const st=$('#status'), where=s.phase==='space'?'第 0 步':`第 ${k}/${last()} 步`;
+  if(flash) st.innerHTML=(flash.ok?'<span class="good">✓ 对了</span>':`<span class="bad">✗ 答案是 ${flash.space?T.space.join(' × '):answerText(flash.ans)}</span>`)+` · ${where}`;
+  else st.textContent=where;
+  $('#score').textContent=score.n?`预测 ${score.ok}/${score.n}`:'';
+}
+function answer(guess){
+  if(!predicting()) return;
+  const s=T.states[k];
+  if(s.phase==='space'){ const ok=guess===T.space.join('x'); score.n++; if(ok) score.ok++; flash={space:true,ok,guess}; k++; render(); return; }
+  const a=s.next, ans=a.answer, ok=ans.k==='addr'?guess==='a'+ans.a:guess===ans.k;
+  score.n++; if(ok) score.ok++; flash={ok,guess,ans}; k++; render();
+}
+$('#mem').addEventListener('click',e=>{ const b=e.target.closest('.mc'); if(!b||!predicting()||T.states[k].phase==='space') return; answer('a'+b.dataset.a); });
+$('#side').addEventListener('click',e=>{ const b=e.target.closest('[data-sp],[data-ch]'); if(!b) return; answer(b.dataset.sp||b.dataset.ch); });
+function step(d){ flash=null; k=Math.max(k0(),Math.min(last(),k+d)); render(); }
+$('#bNext').addEventListener('click',()=>step(1));
+$('#bBack').addEventListener('click',()=>step(-1));
+$('#bReset').addEventListener('click',()=>{k=k0();flash=null;score={ok:0,n:0};render()});
+$('#bEnd').addEventListener('click',()=>{flash=null;k=last();render()});
+$('#predict').addEventListener('change',()=>{flash=null;render()});
+document.addEventListener('keydown',e=>{ if(e.target.closest('input,textarea'))return; if(e.key==='ArrowRight')step(1); if(e.key==='ArrowLeft')step(-1); });
+renderTex();
+load(PRESETS[0].src);
+</script>

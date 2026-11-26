@@ -1,0 +1,923 @@
+<meta charset="utf-8">
+<title>Blelloch 并行前缀和</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Noto+Sans+SC:wght@400;500;700&family=Noto+Serif+SC:wght@600;900&display=swap">
+<style>
+/* Layout: one reading column (≤720px) interleaved with wide "stage" widgets (≤1080px); sticky top bar */
+/* Semantic colors (formulas, widget and prose agree):
+   blue = subtree sum S (up-sweep), teal = prefix P (down-sweep), red = identity e, yellow = the write of this step / focus,
+   green = correct prediction, brown (dashed) = wrong prediction; algorithm bars are neutral ink/muted */
+:root{
+  --bg:#f3f5f6; --panel:#ffffff; --stage:#e9eef1; --ink:#1a1e23; --muted:#5a6570; --line:#d3dae0;
+  --blue:#1b7aa0; --yellow:#a07400; --teal:#0d7c66; --red:#c0392b; --green:#3b8226; --brown:#985a1c;
+  --f-body:"Noto Sans SC", -apple-system, "PingFang SC", system-ui, sans-serif;
+  --f-head:"Noto Serif SC", "Songti SC", serif;
+  --f-mono:"JetBrains Mono", ui-monospace, Menlo, monospace;
+}
+@media (prefers-color-scheme: dark){ :root:not([data-theme="light"]){
+  --bg:#101317; --panel:#171b21; --stage:#0b0e11; --ink:#e7e5e0; --muted:#97a1ab; --line:#29303a;
+  --blue:#58c4dd; --yellow:#f0d25a; --teal:#5cd0b3; --red:#fc6255; --green:#83c167; --brown:#d1955b; color-scheme:dark } }
+:root[data-theme="dark"]{
+  --bg:#101317; --panel:#171b21; --stage:#0b0e11; --ink:#e7e5e0; --muted:#97a1ab; --line:#29303a;
+  --blue:#58c4dd; --yellow:#f0d25a; --teal:#5cd0b3; --red:#fc6255; --green:#83c167; --brown:#d1955b; color-scheme:dark }
+
+body{background:var(--bg);color:var(--ink);font-family:var(--f-body);font-size:16px;line-height:1.75;
+  padding-left:max(16px, env(safe-area-inset-left, 0px));padding-right:max(16px, env(safe-area-inset-right, 0px))}
+body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top, 0px);z-index:10;background:var(--bg)}
+.top{position:sticky;top:env(safe-area-inset-top, 0px);z-index:5;background:var(--bg);border-bottom:1px solid var(--line);
+  display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;justify-content:space-between;padding-block:10px;max-width:1080px;margin:0 auto}
+.crumb{font-size:13px;color:var(--muted);letter-spacing:.04em}
+.crumb b{color:var(--ink);font-weight:500}
+main{max-width:1080px;margin:0 auto;padding-block:8px 80px}
+.col{max-width:720px;margin:0 auto}
+.kicker{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--blue);margin:40px 0 4px}
+h1{font-family:var(--f-head);font-weight:900;font-size:clamp(30px,5vw,44px);line-height:1.2;margin:0 0 12px;text-wrap:balance}
+h2{font-family:var(--f-head);font-weight:600;font-size:22px;margin:48px 0 8px;text-wrap:balance}
+h3{font-size:12px;font-weight:500;letter-spacing:.1em;color:var(--muted);margin:0 0 8px}
+p{margin:10px 0}
+.lede{font-size:18px;color:var(--muted)}
+code,.mono{font-family:var(--f-mono);font-size:.9em}
+.tex.display{display:block;overflow-x:auto;padding:6px 0;margin:6px 0;font-size:1.12em}
+math{font-family:"STIX Two Math","Cambria Math","Latin Modern Math",math}
+.k-blue{color:var(--blue)} .k-yellow{color:var(--yellow)} .k-teal{color:var(--teal)} .k-red{color:var(--red)}
+.takeaway{border-top:2px solid var(--ink);border-bottom:1px solid var(--line);padding:10px 0;margin:24px 0;font-weight:500}
+pre.code{font-family:var(--f-mono);font-size:13px;line-height:1.6;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 12px;overflow-x:auto}
+ul.plain{padding-left:1.2em;margin:8px 0} ul.plain li{margin:4px 0}
+.loadrow{margin:12px 0 4px;display:flex;flex-wrap:wrap;gap:6px}
+.tblwrap{overflow-x:auto;margin:12px 0}
+table.cmp{border-collapse:collapse;font-size:14px;font-variant-numeric:tabular-nums;min-width:100%}
+table.cmp th,table.cmp td{border-bottom:1px solid var(--line);padding:5px 10px;text-align:right;white-space:nowrap}
+table.cmp th{font-weight:500;color:var(--muted);font-size:13px}
+table.cmp td:first-child,table.cmp th:first-child{text-align:left}
+
+/* content tree: expandable nodes sit right under the paragraph they deepen; nesting draws the tree */
+details.more{margin:10px 0;border-left:1px solid var(--line);padding-left:14px}
+details.more>summary{cursor:pointer;list-style:none;color:var(--blue);font-weight:500;font-size:15px;padding:2px 0;display:flex;gap:8px;align-items:baseline}
+details.more>summary::-webkit-details-marker{display:none}
+details.more>summary::before{content:"+";font-family:var(--f-mono);color:var(--muted);width:1ch;flex:none}
+details.more[open]>summary::before{content:"−"}
+details.more>summary:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+details.more>.body{padding:2px 0 6px}
+details.more>.body>p:first-child{margin-top:4px}
+details.more details.more>summary{font-size:14.5px}
+.treebtns{display:flex;gap:6px}
+
+/* stage widget (stepper) */
+.stage{background:var(--stage);border:1px solid var(--line);border-radius:14px;padding:18px;margin:24px 0;position:relative}
+.stage-head{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:14px}
+#presets{display:flex;flex-wrap:wrap;gap:6px}
+.chip{font:inherit;font-size:13px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:4px 10px;cursor:pointer}
+.chip[aria-pressed="true"]{border-color:var(--blue);color:var(--blue)}
+.chip:focus-visible,.btn:focus-visible,.choice:focus-visible,input:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+#custom{display:flex;gap:6px;flex:1 1 260px;min-width:0}
+#custom input{flex:1;min-width:0;font-family:var(--f-mono);font-size:13px;padding:4px 8px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--ink)}
+.err{color:var(--red);font-size:13px;margin:0 0 10px}
+.pane{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px;min-width:0}
+.lab{display:grid;grid-template-columns:minmax(0,1fr) 280px;gap:14px;align-items:start}
+@media (max-width:820px){.lab{grid-template-columns:minmax(0,1fr)}}
+.choices{display:grid;gap:6px}
+.choice{font:inherit;text-align:left;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:6px 10px;cursor:default;display:flex;justify-content:space-between;gap:10px}
+.choice .v{font-family:var(--f-mono);color:var(--muted)}
+.predicting .choice{cursor:pointer}
+.predicting .choice:hover{border-color:var(--yellow)}
+.choice.good{border-color:var(--green);box-shadow:0 0 0 2px var(--green)}
+.choice.bad{border-color:var(--brown);box-shadow:0 0 0 2px var(--brown)}
+.controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:16px}
+.btn{font:inherit;font-size:14px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:5px 12px;cursor:pointer}
+.btn.primary{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.btn:disabled{opacity:.4;cursor:default}
+.toggle{display:flex;gap:6px;align-items:center;font-size:14px;margin-left:4px}
+.status{flex:1 1 220px;font-size:14px;color:var(--muted);min-width:0}
+.status .good{color:var(--green)} .status .bad{color:var(--brown)}
+.score{font-family:var(--f-mono);font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
+.prereq{font-size:13px;color:var(--muted);margin:-2px 0 0}
+.prereq:empty{display:none}
+.prereq a,.dag a{color:var(--blue)}
+.dag{margin-top:56px;border-top:1px solid var(--line);padding-top:14px;display:grid;gap:6px;font-size:13px;color:var(--muted)}
+.dag .row{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline}
+.dag .lbl{min-width:3.5em}
+.dag .none{opacity:.7}
+@media (prefers-reduced-motion: reduce){*{animation:none!important;transition:none!important}}
+
+/* scan widget: space-time diagram (rows = phases top to bottom, columns = array index) */
+.scroll{overflow-x:auto;-webkit-overflow-scrolling:touch}
+svg.st{display:block;font-family:var(--f-mono)}
+svg.st .rowlbl{fill:var(--muted);font-size:11px}
+svg.st .idx{fill:var(--muted);font-size:10px}
+svg.st rect.c{stroke-width:1.2}
+svg.st .c.leaf{fill:var(--panel);stroke:var(--line)}
+svg.st .c.sum{fill:color-mix(in oklab, var(--blue) 22%, var(--panel));stroke:var(--blue)}
+svg.st .c.pre{fill:color-mix(in oklab, var(--teal) 22%, var(--panel));stroke:var(--teal)}
+svg.st .c.id{fill:color-mix(in oklab, var(--red) 20%, var(--panel));stroke:var(--red)}
+svg.st .c.ghost{fill:none;stroke:var(--line);stroke-dasharray:2 3}
+svg.st .c.target{fill:color-mix(in oklab, var(--yellow) 14%, var(--panel));stroke:var(--yellow);stroke-width:2;stroke-dasharray:5 3}
+svg.st .c.now{stroke:var(--yellow);stroke-width:2.6}
+svg.st .c.good{stroke:var(--green);stroke-width:2.6}
+svg.st .c.bad{stroke:var(--brown);stroke-width:2.6;stroke-dasharray:3 2}
+svg.st g.faded{opacity:.38}
+svg.st .val{fill:var(--ink);font-size:13px;text-anchor:middle;dominant-baseline:central}
+svg.st .q{fill:var(--yellow);font-size:15px;font-weight:600;text-anchor:middle;dominant-baseline:central}
+svg.st .rng{fill:var(--muted);font-size:9.5px;text-anchor:middle}
+svg.st .rng.sum{fill:var(--blue)} svg.st .rng.pre{fill:var(--teal)} svg.st .rng.id{fill:var(--red)}
+svg.st path.w{fill:none;stroke:var(--muted);stroke-width:1;opacity:.55}
+svg.st path.w.now{stroke:var(--yellow);stroke-width:2;opacity:1}
+svg.st path.w.copy{stroke-dasharray:4 3}
+svg.st .ok{fill:var(--green);font-size:11px;text-anchor:middle} svg.st .ok.bad{fill:var(--brown)}
+svg.st line.sep{stroke:var(--line);stroke-dasharray:3 4}
+.legend{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:12px;color:var(--muted);margin:2px 0 8px}
+.legend span{display:inline-flex;align-items:center;gap:5px}
+.legend i{display:inline-block;width:14px;height:12px;border-radius:3px;border:1.5px solid}
+.sw-leaf{background:var(--panel);border-color:var(--line)!important}
+.sw-sum{background:color-mix(in oklab, var(--blue) 22%, var(--panel));border-color:var(--blue)!important}
+.sw-pre{background:color-mix(in oklab, var(--teal) 22%, var(--panel));border-color:var(--teal)!important}
+.sw-id{background:color-mix(in oklab, var(--red) 20%, var(--panel));border-color:var(--red)!important}
+.sw-now{background:var(--panel);border-color:var(--yellow)!important;border-width:2.5px!important}
+.sw-good{background:var(--panel);border-color:var(--green)!important;border-width:2.5px!important}
+.sw-bad{background:var(--panel);border-color:var(--brown)!important;border-width:2.5px!important;border-style:dashed!important}
+.sw-tgt{background:color-mix(in oklab, var(--yellow) 14%, var(--panel));border-color:var(--yellow)!important;border-style:dashed!important}
+.calc{font-family:var(--f-mono);font-size:13px;display:grid;gap:6px}
+.calc .row{display:grid;grid-template-columns:5.5em minmax(0,1fr);gap:8px;align-items:baseline}
+.calc .lbl{font-family:var(--f-body);font-size:12px;color:var(--muted)}
+.calc .ops{display:grid;gap:2px;max-height:180px;overflow:auto}
+.ansform{display:flex;gap:6px;margin-top:10px}
+.ansform input{flex:1;min-width:0;font-family:var(--f-mono);font-size:15px;padding:5px 8px;border-radius:8px;border:1px solid var(--yellow);background:var(--panel);color:var(--ink)}
+.hint{font-size:12px;color:var(--muted);margin:6px 0 0}
+.bars{display:flex;gap:28px;align-items:flex-end;padding:8px 0 4px;min-width:max-content}
+.bcols{display:flex;gap:4px;align-items:flex-end;height:132px}
+.bcols i{display:block;width:22px;height:calc(var(--h)*8px);background:color-mix(in oklab, var(--ink) 14%, var(--panel));border:1.5px solid var(--ink);border-radius:3px;position:relative}
+.bgrp.hs .bcols i{background:color-mix(in oklab, var(--muted) 22%, var(--panel));border-color:var(--muted)}
+.bcols i.gap{width:6px;border:none;background:none;height:0}
+.bcols b{position:absolute;bottom:100%;left:0;right:0;text-align:center;font:500 11px var(--f-mono);color:var(--muted)}
+.blbl{font-size:12px;color:var(--muted);margin-top:4px}
+.cases{display:grid;gap:6px;margin:12px 0}
+.case{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:6px 10px;font-size:14px}
+.case .nq{font-family:var(--f-mono);font-size:13px;min-width:12em}
+.case .out{font-family:var(--f-mono);font-size:12.5px;color:var(--muted);flex:1 1 260px}
+.case .out .good{color:var(--green)} .case .out .bad{color:var(--brown)}
+.chip.good{border-color:var(--green);box-shadow:0 0 0 1.5px var(--green)} .chip.bad{border-color:var(--brown);box-shadow:0 0 0 1.5px var(--brown)}
+.counter{font-family:var(--f-mono);font-size:12.5px;color:var(--muted);margin-top:10px;border-top:1px solid var(--line);padding-top:8px}
+p code,li code,.body code{overflow-wrap:anywhere}
+</style>
+
+<div class="top">
+  <div class="crumb">GPU 课程 · <b>并行前缀和（Blelloch Scan）</b></div>
+  <div class="treebtns"><button class="chip" id="openAll">全部展开</button><button class="chip" id="closeAll">全部收起</button></div>
+</div>
+
+<main>
+<div class="col">
+  <p class="kicker">Parallel Primitives</p>
+  <h1>前缀和：先归约上去，再扫下来</h1>
+  <p class="lede">“第 i 个输出依赖前面所有输入”看起来只能顺序算。Blelloch scan 用一棵隐式的平衡树把它拆成两趟：up-sweep 算出子树和，down-sweep 把“左边所有元素之和”一层层往下发。总工作量 O(n)，深度 O(log n)。</p>
+  <p class="prereq"><!--PREREQ--><!--/PREREQ--></p>
+
+  <h2>问题：一个看起来只能顺序做的循环</h2>
+  <p>先看 GPU 上最常见的需求之一：stream compaction，把满足条件的元素紧凑地挤到输出数组前面。顺序写法只有三行：</p>
+<pre class="code">int j = 0;
+for (int i = 0; i &lt; n; ++i)
+  if (keep(x[i])) out[j++] = x[i];   // j 是循环携带依赖</pre>
+  <p>麻烦在 <code>j</code>：第 i 个元素写到哪里，取决于它前面有多少个元素被保留。把“保留与否”记成 0/1 标志 <code>f[i]</code>，写入位置恰好是 f 的 <b>exclusive 前缀和</b>：</p>
+<pre class="code">f   = [1, 0, 1, 1, 0, 1]        // keep(x[i]) ? 1 : 0
+pos = [0, 1, 1, 2, 3, 3]        // pos[i] = f[0] + … + f[i-1]
+// 每个线程独立执行：if (f[i]) out[pos[i]] = x[i];</pre>
+  <p>只要 pos 能并行算出来，剩下的一步对每个线程都是独立的。于是问题变成：<b>n 个数的前缀和能否在远少于 n 步的时间里算完，而且总工作量不比顺序版多太多？</b>顺序循环做 n − 1 次加法，但每次都要等上一次，深度也是 n − 1。</p>
+  <details class="more"><summary>还有哪些地方离不开 scan</summary><div class="body">
+    <ul class="plain">
+      <li>Radix sort 的每一趟：按当前位把元素分成 0 组和 1 组，每个元素的目标位置是同组里排在它前面的元素个数，就是一次 scan。</li>
+      <li>CSR 稀疏矩阵：每行非零元个数做 exclusive scan，得到 <code>row_ptr</code>。</li>
+      <li>动态分配：每个线程要输出不定个数的结果，先 scan 各自的个数，得到互不重叠的写入偏移。</li>
+      <li>一阶线性递推 <span class="tex">x_i = a_i x_{i-1} + b_i</span>：把 <span class="tex">(a_i, b_i)</span> 看成仿射映射，映射复合满足结合律，递推就成了一次 scan。</li>
+    </ul>
+  </div></details>
+  <p>这个问题比 GPU 老得多。Kogge 和 Stone 在 1973 年为求解递推方程给出了并行算法，Ladner 和 Fischer 1980 年给出了通用的并行前缀电路。Guy Blelloch 在 1980 年代末主张把 scan 当成并行计算的原语（“scan”这个名字来自 APL），本课的 up-sweep / down-sweep 就是他在 <i>Prefix Sums and Their Applications</i> 一文里写下的 prescan 算法。2007 年前后，这个算法随 GPU Gems 3 里 Harris、Sengupta、Owens 的 CUDA 实现成为 GPU 上的标准教材。</p>
+  <details class="more"><summary>“Kogge–Stone”这个名字的两种用法</summary><div class="body">
+    <p>Blelloch 在文末注明，他的算法是 Kogge 和 Stone（1973）以及 Stone（1975）求解递推方程的算法的一个小变体。今天说“Kogge–Stone 加法器”或“Kogge–Stone 式 scan”，指的却是另一种结构：每一轮全体元素都参与、步长逐轮加倍，也就是实验一里的 Hillis–Steele 写法。两者出自同一批论文，名字因此混用。</p>
+  </div></details>
+  <p>它为“FlashAttention 与 Online Softmax”做铺垫：那里的 online softmax 本质上是对一个二元组做“归约 / 扫描”，实验三会先在这里把那个二元组运算搭出来。</p>
+
+  <h2>定义：幺半群上的 exclusive scan</h2>
+  <p>给定一个满足结合律、带单位元 <span class="tex">\color{#000004}{e}</span> 的二元运算 <span class="tex">\oplus</span>（即一个幺半群），exclusive scan（Blelloch 称为 prescan）把 <span class="tex">x_0,\dots,x_{n-1}</span> 映射为</p>
+  <div class="tex display">\color{#000003}{y_0} = \color{#000004}{e},\qquad \color{#000003}{y_i} = x_0 \oplus x_1 \oplus \cdots \oplus x_{i-1}\quad(1\le i&lt;n)</div>
+  <p>inclusive scan 则包含 <span class="tex">x_i</span> 本身：<span class="tex">z_i = y_i \oplus x_i</span>。两者只差一次移位，下面只讲 exclusive 版，它正好是 compaction 需要的写入位置。上面的标志数组就是一例，⊕ = +，<span class="tex">\color{#000004}{e} = 0</span>：</p>
+  <div class="tex display">f = [1,0,1,1,0,1] \;\longmapsto\; \color{#000003}{y} = [\color{#000004}{0},\color{#000003}{1,1,2,3,3}]</div>
+  <details class="more"><summary>只要结合律，不要交换律</summary><div class="body">
+    <p>树形算法会重新加括号，但从不交换左右操作数的顺序，所以结合律足够，交换律不需要。字符串拼接就是一个不交换的例子。</p>
+    <p>代价是写代码时必须注意顺序。down-sweep 里右孩子得到的是“父节点的前缀 ⊕ 左子树的和”，前缀在左：</p>
+    <div class="tex display">\color{#000003}{P}_{\text{右}} = \color{#000003}{P}_{\text{父}} \oplus \color{#000001}{S}_{\text{左}}</div>
+    <p>Blelloch 原文的伪代码写成 <code>t + a[…]</code>，即 <span class="tex">\color{#000001}{S}_{\text{左}} + \color{#000003}{P}_{\text{父}}</span>，对加法没问题，换成拼接就错了。对 <code>"a","b","c","d"</code> 做 exclusive scan，正确结果的 <span class="tex">y_3</span> 是 <code>"abc"</code>，顺序写反会得到 <code>"cab"</code>。</p>
+    <details class="more"><summary>浮点加法其实不满足结合律</summary><div class="body">
+      <p><span class="tex">(a+b)+c</span> 和 <span class="tex">a+(b+c)</span> 的舍入可能不同。树形 scan 的括号方式与顺序循环不同，结果在最后几位上会有差异；如果不同次运行的分块方式不同，结果甚至会逐次不同。CUB 的文档把浮点加法称为 pseudo-associative，并说明 <code>DeviceScan</code> 对这类运算默认不保证逐次运行结果一致，需要时可以显式要求 run-to-run 确定性。</p>
+    </div></details>
+  </div></details>
+
+  <h2>机制：一棵隐式的树，扫两遍</h2>
+  <p>把 n = 2<sup>L</sup> 个元素看成一棵完全二叉树的叶子，但不另开存储：每个内部节点的值就地存在它右子树的最后一个位置上。第 d 层（d = 0, …, L − 1）有 <span class="tex">n/2^{d+1}</span> 个节点，第 j 个节点的左、右孩子分别存在</p>
+  <div class="tex display">a_j = 2^d(2j+1)-1,\qquad b_j = 2^{d+1}(j+1)-1</div>
+  <p><b>Up-sweep</b>（归约树，自下而上）。同一层的节点互不相干，可以并行：</p>
+  <div class="tex display">\text{for } d = 0,\dots,L-1:\quad A[b_j] \leftarrow A[a_j] \oplus A[b_j]\qquad \text{结束后 } A[n-1] = \color{#000001}{S}[0,n-1]</div>
+  <p>这里 <span class="tex">\color{#000001}{S}[l,r] = x_l\oplus\cdots\oplus x_r</span> 是子树和。做完后，数组里存着树上每个内部节点的子树和，根在最右端。</p>
+  <details class="more"><summary>up-sweep 之后的数组就是一棵 Fenwick 树</summary><div class="body">
+    <p>位置 i 上最终存的区间长度，等于 i + 1 的最低位 1 所代表的 2 的幂：</p>
+    <div class="tex display">A[i] = \color{#000001}{S}\big[\,i+1-\operatorname{lowbit}(i+1),\ i\,\big],\qquad \operatorname{lowbit}(v) = v \mathbin{\&amp;} (-v)</div>
+    <p>这正是 Fenwick 树（树状数组）的定义。n = 8 时：A[0], A[2], A[4], A[6] 仍是原值，A[1] 存 <span class="tex">S[0,1]</span>，A[3] 存 <span class="tex">S[0,3]</span>，A[5] 存 <span class="tex">S[4,5]</span>，A[7] 存 <span class="tex">S[0,7]</span>。</p>
+  </div></details>
+  <p><b>清零根</b>：<span class="tex">A[n-1] \leftarrow \color{#000004}{e}</span>。根的子树前面没有任何元素，它的前缀是空和。</p>
+  <p><b>Down-sweep</b>（自上而下）。每个节点把自己收到的前缀 <span class="tex">\color{#000003}{P}</span> 原样交给左孩子，把“前缀 ⊕ 左子树和”交给右孩子：</p>
+  <div class="tex display">\text{for } d = L-1,\dots,0:\quad t \leftarrow A[a_j];\quad A[a_j] \leftarrow A[b_j];\quad A[b_j] \leftarrow A[b_j] \oplus t</div>
+  <p>执行这一行之前，<span class="tex">A[b_j]</span> 是父节点的前缀 <span class="tex">\color{#000003}{P}</span>，<span class="tex">A[a_j]</span> 还是 up-sweep 留下的左子树和 <span class="tex">\color{#000001}{S}</span>。一层层下去，最后每个叶子位置 i 都拿到了 <span class="tex">\color{#000003}{P}[0,i)</span>，也就是 <span class="tex">y_i</span>。</p>
+  <details class="more"><summary>为什么 down-sweep 是对的：一个不变式</summary><div class="body">
+    <p>设节点 v 管辖叶子区间 <span class="tex">[l, r]</span>，左孩子管 <span class="tex">[l, m]</span>，右孩子管 <span class="tex">[m+1, r]</span>。断言：down-sweep 中节点 v 收到的值是</p>
+    <div class="tex display">\color{#000003}{P}(v) = x_0 \oplus \cdots \oplus x_{l-1} = \color{#000003}{P}[0,l)</div>
+    <p>对深度归纳。根管辖 <span class="tex">[0,n-1]</span>，前面没有元素，<span class="tex">\color{#000003}{P}=\color{#000004}{e}</span>，正是清零写入的值。设 v 满足断言：左孩子前面的元素和 v 前面的完全相同，所以 <span class="tex">\color{#000003}{P}(\text{左}) = \color{#000003}{P}(v)</span>，复制即可；右孩子前面多了左子树的全部元素，由结合律</p>
+    <div class="tex display">\color{#000003}{P}(\text{右}) = \color{#000003}{P}[0,l) \oplus \color{#000001}{S}[l,m] = \color{#000003}{P}[0,m+1)</div>
+    <p>叶子 i 的区间是 <span class="tex">[i,i]</span>，于是它收到 <span class="tex">\color{#000003}{P}[0,i) = y_i</span>。这就是 Blelloch 文中的定理 1.1。实验台给每个格子标的区间，就是这个不变式。</p>
+    <details class="more"><summary>为什么和要存在右端</summary><div class="body">
+      <p>down-sweep 需要每个左子树的 up-sweep 和，所以 up-sweep 不能把它们覆盖掉。把节点值写在右孩子位置上，左孩子位置 <span class="tex">A[a_j]</span> 就一直保留着左子树和，直到 down-sweep 用 <code>t</code> 读走它的那一刻。Blelloch 在原文里说，这正是 reduce 时把和放在右边的动机。</p>
+    </div></details>
+  </div></details>
+
+  <h2>实验台</h2>
+  <p>衡量并行算法用两个量（work–depth 模型，这是一个抽象模型，不计访存和同步开销）：<b>工作量</b> W 是 ⊕ 的总次数，<b>深度</b> D 是并行轮数，同一轮里的 ⊕ 互不依赖。p 个处理器上的运行时间满足 Brent 界 <span class="tex">T_p \le W/p + D</span>：第 t 轮有 <span class="tex">w_t</span> 次 ⊕，p 个处理器用 <span class="tex">\lceil w_t/p\rceil \le w_t/p + 1</span> 个时间步做完，对 D 轮求和即得。顺序循环 <span class="tex">W = D = n-1</span>：工作量最优，深度最差。</p>
+  <p>下面用 Blelloch 原文的例子 <code>[3, 1, 7, 0, 4, 1, 6, 3]</code>：三层树足以看到 up-sweep 之后偶数位仍是原值、奇数位存着以它结尾、长度为 2、4 或 8 的区间和，以及前缀逐层下传；同一层的节点互不依赖，是同一条规则的并行副本。</p>
+
+</div>
+
+<section class="stage" id="lab" aria-label="Blelloch scan 实验台">
+  <div class="stage-head">
+    <div role="group" aria-label="预设" id="presets"></div>
+    <form id="custom"><input id="customInput" aria-label="自定义输入" spellcheck="false" placeholder="3 1 7 0 4 1 6 3 / max: … / sm: …"><button class="chip" type="submit">载入</button></form>
+  </div>
+  <p class="err" id="err" hidden></p>
+  <div class="lab">
+    <div class="pane">
+      <h3>数组 A 随时间变化 · 自上而下一行一层 · 列是下标 i · 小字是值所代表的区间</h3>
+      <div class="legend" aria-label="图例">
+        <span><i class="sw-leaf"></i>输入 x<sub>i</sub></span>
+        <span><i class="sw-sum"></i>子树和 S[l,r]</span>
+        <span><i class="sw-pre"></i>前缀 P[0,i)</span>
+        <span><i class="sw-id"></i>单位元 e</span>
+        <span><i class="sw-now"></i>本步写入</span>
+        <span><i class="sw-tgt"></i>待预测</span>
+        <span><i class="sw-good"></i>预测对</span>
+        <span><i class="sw-bad"></i>预测错 / 前缀值错</span>
+        <span>实线：⊕ 的两个输入　虚线：复制</span>
+      </div>
+      <div class="scroll"><svg class="st" id="st" aria-label="空间-时间图"></svg></div>
+    </div>
+    <div class="pane">
+      <h3 id="sideTitle">这一步</h3>
+      <div id="side"></div>
+      <div class="counter" id="counter"></div>
+    </div>
+  </div>
+  <div class="controls">
+    <button class="btn" id="bReset" title="重置">⟲</button>
+    <button class="btn" id="bBack" title="上一步 (←)">← 上一步</button>
+    <button class="btn primary" id="bNext" title="下一步 (→)">下一步 →</button>
+    <button class="btn" id="bEnd">跳到结尾</button>
+    <label class="toggle"><input type="checkbox" id="predict" checked> 先预测</label>
+    <span class="status" id="status" aria-live="polite"></span>
+    <span class="score" id="score"></span>
+  </div>
+</section>
+
+<div class="col">
+  <p>默认例子跑完得到 <span class="tex">\color{#000003}{y} = [\color{#000004}{0},\color{#000003}{3,4,11,11,15,16,22}]</span>。回看其中几个时刻。第 4→5 步右边那棵子树的和 A[7] = <span class="k-blue">5</span> + <span class="k-blue">9</span> = <span class="k-blue">14</span> = <span class="tex">\color{#000001}{S}[4,7]</span>，不是前缀，只是一棵子树。第 5→6 步 up-sweep 到达根，A[7] = <span class="k-blue">25</span> 是全部元素之和，这个值本身就是一次 reduce 的结果。第 6→7 步它被单位元 <span class="k-red">0</span> 覆盖：down-sweep 不需要总和，只需要每个左子树的和，而这些和都还留在左孩子的位置上。第 9→10 步右孩子 A[7] 拿到父节点前缀 <span class="k-teal">11</span> ⊕ 左子树和 <span class="k-blue">5</span> = <span class="k-teal">16</span>，也就是 <span class="tex">\color{#000003}{P}[0,6)</span>。最后一层的左孩子 A[6] 不做 ⊕，直接拿到父节点的前缀 <span class="k-teal">16</span> = <span class="tex">\color{#000003}{P}[0,6)</span>；原来存在那里的 <span class="tex">x_6 = 6</span> 已经由右孩子用掉。</p>
+  <p>实验台开头估计的 ⊕ 次数现在可以数出来，深度也一样。每一趟里第 d 层做 <span class="tex">n/2^{d+1}</span> 次 ⊕，求和：</p>
+  <div class="tex display">W = 2\sum_{d=0}^{L-1}\frac{n}{2^{d+1}} = 2(n-1),\qquad D = 2L = 2\log_2 n</div>
+  <p>工作量只是顺序版的两倍，所以叫 <b>work-efficient</b>；深度从 n − 1 轮降到 2 log₂ n 轮。清零和复制不算 ⊕。</p>
+  <details class="more"><summary>轮数和最长依赖链差一</summary><div class="body">
+    <p>若把深度定义为最长的 ⊕ 依赖链，结果是 <span class="tex">2L-1</span> 而不是 <span class="tex">2L</span>：up-sweep 最后一轮算出的根值随即被单位元覆盖，没有任何后续 ⊕ 用到它；down-sweep 第一轮读的左子树和来自 up-sweep 的倒数第二轮。n = 8 时链长是 5，轮数是 6。两种定义只差常数，Brent 界对两者都成立。</p>
+  </div></details>
+
+  <h2>实验一：Hillis–Steele，更浅但更费</h2>
+  <p>还有一种更直接的并行 scan：每一轮让每个元素加上它左边距离 <span class="tex">2^k</span> 的那个元素。Hillis 和 Steele 1986 年在 Connection Machine 上用的就是它；CUB 文档称之为 Kogge–Stone 式 scan。它直接给出 inclusive 结果：</p>
+  <div class="tex display">\text{for } k=0,\dots,L-1:\quad A_i \leftarrow A_{i-2^k}\oplus A_i\quad (i \ge 2^k,\ \text{全部并行})</div>
+  <p>第 k 轮有 <span class="tex">n-2^k</span> 个元素做 ⊕，深度 L，工作量</p>
+  <div class="tex display">W_{\text{HS}} = \sum_{k=0}^{L-1}(n-2^k) = nL-(n-1)\qquad\text{对比}\qquad W_{\text{B}} = 2(n-1)</div>
+  <p>按两种算法逐次计数，⊕ 次数和深度如下：</p>
+  <div class="tblwrap"><table class="cmp">
+    <thead><tr><th>n</th><th>Blelloch 工作量</th><th>Hillis–Steele 工作量</th><th>Blelloch 深度</th><th>Hillis–Steele 深度</th></tr></thead>
+    <tbody>
+      <tr><td>8</td><td>14</td><td>17</td><td>6</td><td>3</td></tr>
+      <tr><td>16</td><td>30</td><td>49</td><td>8</td><td>4</td></tr>
+      <tr><td>32</td><td>62</td><td>129</td><td>10</td><td>5</td></tr>
+      <tr><td>1024</td><td>2046</td><td>9217</td><td>20</td><td>10</td></tr>
+    </tbody>
+  </table></div>
+  <p>n = 8 时 14 对 17，Blelloch 几乎没省什么，深度却翻了一倍。两者之比 <span class="tex">(nL-n+1)/(2(n-1))</span> 在 n 大时约为 <span class="tex">(L-1)/2</span>，随 log n 增长，n = 1024 时是 4.5 倍。哪个更快，要看手里有多少处理器。</p>
+  <p>把 n = 16 时每一轮并行的 ⊕ 个数画出来，差别在形状上：Blelloch 窄而高，8 轮里最忙的一轮也只有 8 个；Hillis–Steele 宽而矮，4 轮几乎都是满的。</p>
+  <div class="scroll"><div class="bars" aria-label="n = 16 时每轮的 ⊕ 个数">
+    <div class="bgrp"><div class="bcols"><i style="--h:8"><b>8</b></i><i style="--h:4"><b>4</b></i><i style="--h:2"><b>2</b></i><i style="--h:1"><b>1</b></i><i class="gap"></i><i style="--h:1"><b>1</b></i><i style="--h:2"><b>2</b></i><i style="--h:4"><b>4</b></i><i style="--h:8"><b>8</b></i></div><div class="blbl">Blelloch：up ↑ 4 轮 | down ↓ 4 轮，共 30</div></div>
+    <div class="bgrp hs"><div class="bcols"><i style="--h:15"><b>15</b></i><i style="--h:14"><b>14</b></i><i style="--h:12"><b>12</b></i><i style="--h:8"><b>8</b></i></div><div class="blbl">Hillis–Steele：4 轮，共 49</div></div>
+  </div></div>
+  <p>设有 p 个处理器。在 work–depth 模型里，第 t 轮的 <span class="tex">w_t</span> 次 ⊕ 需要 <span class="tex">\lceil w_t/p\rceil</span> 个时间步，总步数 <span class="tex">T_p = \sum_t \lceil w_t/p\rceil \le W/p + D</span>。下面四组 (n, p) 里，哪个算法的 <span class="tex">T_p</span> 更小？</p>
+  <div class="cases" id="cases" aria-label="按 (n, p) 预测哪个算法更快"></div>
+  <p>两种情形分得很清楚。p ≥ n 时每一轮都只要 1 步，<span class="tex">T_p = D</span>，多出的工作由闲着的处理器承担，深度小的 Hillis–Steele 更快；n ≫ p 时 <span class="tex">W/p</span> 项主导，work-efficient 的 Blelloch 更划算。n = 2p 时上界说 Blelloch 略好（15.9 对 16.0），按轮精确计数却是 Hillis–Steele 12 对 11：Brent 界只是上界。GPU 上两种情形同时存在：warp 内元素少、处理器多，用 Hillis–Steele；block 和 grid 层面元素远多于并行单元，用 work-efficient 的归约—下扫结构。</p>
+  <details class="more"><summary>GPU 上的分层 scan</summary><div class="body">
+    <p>实际的 GPU scan 把两种思路按层级组合：</p>
+    <ul class="plain">
+      <li><b>线程内</b>：每个线程先顺序扫自己的几个元素，这一步工作量最优。</li>
+      <li><b>warp 内</b>：用 <code>__shfl_up_sync</code> 做 Hillis–Steele：lane 从 i 个位置之前的 lane 取值，<code>lane_id &gt;= i</code> 时累加，i = 1, 2, 4, …，32 条 lane 需要 log₂32 = 5 轮。CUDA 的 shuffle 示例 <code>shfl_scan_test</code> 就是这个结构。</li>
+      <li><b>block 内</b>：每个 warp 的总和写进 shared memory，由一个 warp 再扫一遍这些总和，再加回各 warp。CUB 的 <code>BLOCK_SCAN_WARP_SCANS</code> 以低延迟为目标，在每个 warp 里做 Kogge–Stone 式 scan；默认的 <code>BLOCK_SCAN_RAKING</code> 以吞吐为目标，先在 shared memory 里顺序归约（up-sweep），只在一个 warp 里做 Kogge–Stone 式 scan，再顺序下扫（down-sweep）。</li>
+      <li><b>跨 block</b>：经典做法是多趟 kernel：先算每个 block 的总和，再扫这些总和，最后加回去。CUB 的 <code>DeviceScan</code> 从 2013 年起改用 Merrill 和 Garland 的 decoupled look-back：每个 block 往回查看前驱 block 已发布的前缀，只需读一遍输入、写一遍输出，约 2n 的数据搬运。</li>
+    </ul>
+    <p>可以看到，这里每一层都是“归约上去，扫下来”这一结构的变体，只是叶子从单个元素换成了线程、warp 或 block。</p>
+    <details class="more"><summary>直接在 shared memory 里跑 Blelloch：bank 冲突</summary><div class="body">
+      <p>把本课的原地算法照搬进 shared memory，第 d 层由线程 j 写 <span class="tex">A[2^{d+1}(j+1)-1]</span>。一个 warp 的 32 个线程访问的字地址间隔 <span class="tex">2^{d+1}</span>，按 32 个 bank、bank = 地址 mod 32 的模型，它们只落在 <span class="tex">32/2^{d+1}</span> 个 bank 上：</p>
+      <div class="tex display">\text{冲突度}(d) = 2^{d+1}:\qquad d=0,1,2,3,4 \;\Rightarrow\; 2,4,8,16,32</div>
+      <p>这正是“Bank 冲突与 Swizzle”讨论的现象。GPU Gems 3 的实现每 <code>NUM_BANKS</code> 个元素插一格 padding 来打散地址（原文针对 16 个 bank 的 G80；在今天 32 个 bank 的 GPU 上就是每 32 个插一格）。</p>
+    </div></details>
+  </div></details>
+
+  <h2>实验二：换运算，max-scan</h2>
+  <p>把 ⊕ 换成 max，树、下标、两趟扫描一行不改。这时清零那一步才有内容：要往根里填什么？它必须让 <span class="tex">\max(\color{#000004}{e}, v) = v</span> 对所有 v 成立。</p>
+  <div class="loadrow"><button class="chip" data-load="2">在实验台载入 max-scan</button></div>
+  <p>答案是 <span class="tex">\color{#000004}{e = -\infty}</span>：它比任何 v 都小。实际代码里通常取类型的最小值，例如 <code>INT_MIN</code> 或 <code>-INFINITY</code>。跑完得到 <span class="tex">\color{#000003}{y}=[\color{#000004}{-\infty},\color{#000003}{3,3,7,7,7,7,7}]</span>。down-sweep 第一问 <span class="tex">A[7] = \max(\color{#000004}{-\infty}, \color{#000001}{S}[0,3])</span> 用到的正是这个单位元。</p>
+  <p>填错单位元会怎样？取全为负数的输入 <code>[−5, −2, −8, −3, −6, −1, −7, −4]</code>，分别用 −∞ 和 0 清零根：</p>
+  <div class="loadrow"><button class="chip" data-load="3">载入全负输入 · e = −∞</button><button class="chip" data-load="5">载入全负输入 · e = 0</button></div>
+  <p>用 −∞ 得到 <code>[−∞, −5, −2, −2, −2, −2, −1, −1]</code>。用 0 时，down-sweep 第一步就得到 <span class="tex">\max(0, \color{#000001}{S}[0,3]) = \max(0,-2) = 0</span>，之后每个前缀都是 0 与若干负数的 max，0 流到每一个位置，8 个输出全变成 0。0 是加法的单位元，不是 max 的：单位元是运算的一部分，换运算就得一起换。</p>
+  <details class="more"><summary>哪些运算能 scan，哪些不能</summary><div class="body">
+    <p>能：<span class="tex">+,\ \times,\ \max,\ \min</span>，按位 and / or / xor，矩阵乘法，仿射映射复合，字符串拼接。它们都满足结合律并有单位元。</p>
+    <p>不能直接用：减法和除法不满足结合律，<span class="tex">(a-b)-c \ne a-(b-c)</span>。平均值也不满足：两段的平均值无法合成整体的平均值。常用的办法是<b>把运算提升到带足够信息的元组上</b>：平均值记成 <span class="tex">(\text{和}, \text{个数})</span>，两段直接按分量相加，最后再相除。实验三把这个办法用在 softmax 上。</p>
+  </div></details>
+
+  <h2>实验三：二元组也是幺半群：(m, s)</h2>
+  <p>softmax 的分母是 <span class="tex">\sum_j e^{x_j}</span>。直接求和会溢出，于是先减去最大值 <span class="tex">M</span>，算 <span class="tex">\sum_j e^{x_j-M}</span>。问题是 M 要看完全部元素才知道。办法是把“到目前为止的最大值”和“相对它的和”打包成一个二元组 <span class="tex">(m, s)</span>。为了让数字是有限小数，本实验把底数从 e 换成 2，这是一个模型，代数结构与底数无关：</p>
+  <div class="tex display">\text{叶子}\ x_j \mapsto (x_j,\,1),\qquad (m_1,s_1)\oplus(m_2,s_2) = \big(m,\ s_1 2^{m_1-m} + s_2 2^{m_2-m}\big),\quad m=\max(m_1,m_2)</div>
+  <p>单位元是 <span class="tex">\color{#000004}{(-\infty, 0)}</span>。为什么满足结合律？把二元组换成它表示的数：令 <span class="tex">\varphi(m,s) = (m,\ s\cdot 2^{m})</span>，它是单射（<span class="tex">m=-\infty</span> 时约定第二分量为 0）。按定义</p>
+  <div class="tex display">\varphi\big((m_1,s_1)\oplus(m_2,s_2)\big) = \big(\max(m_1,m_2),\ s_1 2^{m_1} + s_2 2^{m_2}\big)</div>
+  <p>即 φ 把 ⊕ 变成逐分量的 (max, +)。(max, +) 逐分量满足结合律，φ 是单射，所以 <span class="tex">\varphi((a\oplus b)\oplus c) = \varphi(a\oplus(b\oplus c))</span> 推出 ⊕ 也满足。scan 完以后，位置 i 上的 <span class="tex">(m_i, s_i)</span> 给出前 i 个元素的最大值和以它为基准的分母。</p>
+  <p>比如 <span class="tex">(0,1)\oplus(1,1) = (1,\ 1\cdot 2^{-1}+1\cdot 2^{0}) = (1, 1.5)</span>：较小的那一份先按新的最大值缩放，再相加。预设输入是 <code>sm: 0 2 1 2 0 3 1 2</code>。</p>
+  <div class="loadrow"><button class="chip" data-load="4">在实验台载入 (m, s) 二元组</button></div>
+  <p>跑完得到的 exclusive scan 是</p>
+  <div class="tex display">[\color{#000004}{(-\infty,0)},\ \color{#000003}{(0,1),\ (2,1.25),\ (2,1.75),\ (2,2.75),\ (2,3),\ (3,2.5),\ (3,2.75)}]</div>
+  <p>到 <span class="tex">y_6</span> 最大值从 2 变成 3：<span class="tex">y_5 = (2, 3)</span> 的 s 先缩放成 <span class="tex">3\cdot 2^{2-3} = 1.5</span>，再加上 <span class="tex">x_5 = 3</span> 自己的 1，得 <span class="tex">(3, 2.5)</span>。</p>
+  <p>同一棵树、同样两趟扫描，只换了 ⊕ 和单位元。“FlashAttention 与 Online Softmax”会在这个二元组上再加一个分量，即按同样方式缩放的加权输出累加器，并把序列分块处理。之所以能分块再合并，靠的就是这里的结合律。</p>
+  <details class="more"><summary>实现时的一个坑：单位元 ⊕ 单位元</summary><div class="body">
+    <p>按公式直接算 <span class="tex">(-\infty,0)\oplus(-\infty,0)</span>，指数是 <span class="tex">-\infty-(-\infty)</span>，在 IEEE 浮点里是 NaN，乘以 0 仍是 NaN。本实验的 down-sweep 不会出现这种组合：最左边的右孩子算的是 <span class="tex">\color{#000004}{e} \oplus \color{#000001}{S}_{\text{左}}</span>，<span class="tex">\color{#000001}{S}_{\text{左}}</span> 的 m 有限，<span class="tex">0\cdot 2^{-\infty} = 0</span>，结果没有问题。它出现在用单位元把 n 补齐到 2 的幂、或输入里本来就有 <span class="tex">-\infty</span>（例如 attention 的 mask）的时候：两个全被 mask 的段合并就是 <span class="tex">\color{#000004}{e}\oplus \color{#000004}{e}</span>。所以 ⊕ 的实现要特判 <span class="tex">m=-\infty</span>，把对应项当作 0。</p>
+  </div></details>
+
+  <h2>小结</h2>
+  <p class="takeaway">Blelloch scan = up-sweep 算出每棵子树的和 + 根置为单位元 + down-sweep 把“左边所有元素之和”往下传，左孩子复制、右孩子加上左子树和。工作量 2(n − 1)，深度 2 log₂ n，只要求 ⊕ 满足结合律并有单位元。</p>
+  <p>三个实验分别对应三个问题：和 Hillis–Steele 比，它用深度换来了工作量，是否划算取决于处理器数和元素数之比；换成 max，树不变，单位元必须跟着换；换成 (m, s)，只要能把运算写成二元组上的结合运算，同一棵树就能处理 softmax 这类原本需要全局信息的计算。</p>
+
+  <h2>接下来</h2>
+  <p>本课的算法是一个理想化的单 block 版本：n 必须是 2 的幂（实际做法是用单位元补齐），所有元素都在一块存储里，依赖每层之间的全局同步，并且直接放进 shared memory 时有 bank 冲突：第 d 层同一 warp 的线程访问的地址间隔 <span class="tex">2^{d+1}</span>，集中到越来越少的 bank 上，冲突度逐层加倍（2, 4, …, 32）。真实的库按线程、warp、block、grid 分层，各层选不同的 scan 结构，跨 block 时再靠 decoupled look-back（每个 block 读取前面 block 已发布的前缀，一趟完成）一类的协议传递前缀。</p>
+  <p>(m, s) 二元组会在“FlashAttention 与 Online Softmax”里继续出现：在那里它多了一个输出累加分量，沿 K/V 的分块从左到右折叠，结合律保证分块的方式不影响结果（浮点舍入除外）。</p>
+
+  <!-- generated by courses/build_nav.py from the course manifest; do not hand-edit -->
+  <nav class="dag" aria-label="课程图"><!--DAGNAV--><div class="row"><span class="lbl">前置</span><span class="none">无，可以直接开始</span></div><div class="row"><span class="lbl">后续</span><a href="https://claude.ai/artifact/NR4H4hHbjRrKFHYwG46Y7f">FlashAttention 与 Online Softmax</a></div><div class="row"><span class="lbl">课程图</span><a href="https://claude.ai/artifact/FxDeziXqgbNXEhuMeZNNKV">GPU 课程</a></div><!--/DAGNAV--></nav>
+</div>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
+<script id="logic">
+// ---- pure logic: no DOM. Extract this block and run selfTest() in node. ----
+// Monoids (associative op + identity). 'sm' is the base-2 online-softmax pair (m, s): a model with exact dyadic numbers.
+const NEG = -Infinity;
+const OPS = {
+  add: {key: 'add', sym: '+', e: 0, f: (a, b) => a + b},
+  max: {key: 'max', sym: 'max', e: NEG, f: (a, b) => Math.max(a, b)},
+  sm:  {key: 'sm', sym: '⊕', e: {m: NEG, s: 0}, f: smCombine},
+  cat: {key: 'cat', sym: '·', e: '', f: (a, b) => a + b},          // string concatenation: NOT commutative (tests only)
+};
+// deliberately WRONG: max with 0 as "identity" (not a monoid). Its oracle row compares against the real max-scan.
+OPS.max0 = {key: 'max0', sym: 'max', e: 0, f: OPS.max.f, oracle: OPS.max};
+function smCombine(p, q){
+  const m = Math.max(p.m, q.m);
+  if(m === NEG) return {m: NEG, s: 0};                                // I ⊕ I: avoid (−∞)−(−∞) = NaN
+  const sp = p.m === NEG ? 0 : p.s * Math.pow(2, p.m - m);
+  const sq = q.m === NEG ? 0 : q.s * Math.pow(2, q.m - m);
+  return {m, s: sp + sq};
+}
+const leafOf = (op, x) => op.key === 'sm' ? {m: x, s: 1} : x;
+function eqVal(op, a, b){
+  if(op.key === 'sm') return a.m === b.m && Math.abs(a.s - b.s) < 1e-9;
+  return a === b;
+}
+function fmtNum(v){ if(v === NEG) return '−∞'; if(v === Infinity) return '∞'; return String(+v.toFixed(6)).replace('-', '−'); }
+function fmtVal(op, v){
+  if(op.key === 'sm') return v.m === NEG ? '(−∞, 0)' : `(${fmtNum(v.m)}, ${fmtNum(v.s)})`;
+  if(op.key === 'cat') return JSON.stringify(v);
+  return fmtNum(v);
+}
+
+// ---- input parsing: "[max:|sm:] x0 x1 ..." with n in {4, 8, 16} ----
+function parseInput(src){
+  let s = String(src).trim(), op = OPS.add;
+  const m = /^(max0|max|sm|\+)\s*:\s*/i.exec(s);
+  if(m){ op = m[1] === '+' ? OPS.add : OPS[m[1].toLowerCase()]; s = s.slice(m[0].length); }
+  const toks = s.split(/[\s,，]+/).filter(Boolean);
+  if(!toks.length) throw new Error('需要一串整数，例如 3 1 7 0 4 1 6 3；可加前缀 max: 或 sm:');
+  const x = toks.map(t => {
+    const v = Number(t.replace('−', '-'));
+    if(!Number.isInteger(v)) throw new Error('“' + t + '” 不是整数');
+    if(op.key === 'sm' ? (v < 0 || v > 6) : Math.abs(v) > 99) throw new Error(op.key === 'sm' ? 'sm 模式下每个数在 0 到 6 之间（保证 s 是短小数）' : '每个数的绝对值不超过 99');
+    return v;
+  });
+  if(![4, 8, 16].includes(x.length)) throw new Error('长度是 ' + x.length + '：实验台只接受 4、8 或 16 个数（2 的幂）');
+  return {op, x, text: (op.key === 'add' ? '' : op.key + ': ') + x.join(' ')};
+}
+// parse a learner's answer; returns a value of the op's type, or throws with a hint
+function parseAnswer(op, str){
+  const t = String(str).trim().replace(/−/g, '-').replace(/[（）]/g, m => m === '（' ? '(' : ')');
+  const num = u => {
+    u = u.trim();
+    if(/^-\s*(∞|inf(inity)?)$/i.test(u)) return NEG;
+    let v;
+    const fr = /^(-?\d+)\s*\/\s*(\d+)$/.exec(u);
+    if(fr) v = +fr[1] / +fr[2]; else v = u === '' ? NaN : Number(u);
+    if(!Number.isFinite(v)) throw new Error('“' + u + '” 不是数（−∞ 写作 -inf）');
+    return v;
+  };
+  if(op.key === 'sm'){
+    const parts = t.replace(/^\(|\)$/g, '').split(/[,，]/);
+    if(parts.length !== 2) throw new Error('写成一对：m, s，例如 2, 0.5');
+    return {m: num(parts[0]), s: num(parts[1])};
+  }
+  return num(t);
+}
+
+// ---- the mechanism: Blelloch work-efficient exclusive scan, as a precomputed trace ----
+// node (d, j): left child end ai = 2^d(2j+1)-1, right end bi = 2^{d+1}(j+1)-1
+const log2 = n => Math.round(Math.log2(n));
+function nodesAt(n, d){ const out = []; for(let j = 0; j < n >> (d + 1); j++) out.push({ai: (1 << d) * (2 * j + 1) - 1, bi: (1 << (d + 1)) * (j + 1) - 1, j}); return out; }
+// phases: up d=0..L-1, clear, down d=L-1..0  (P = 2L+1 phases)
+function phaseList(n){ const L = log2(n), P = []; for(let d = 0; d < L; d++) P.push({kind: 'up', d}); P.push({kind: 'clear', d: L}); for(let d = L - 1; d >= 0; d--) P.push({kind: 'down', d}); return P; }
+// label of what a cell holds: sum over [lo,hi] (up-sweep) or prefix [0,upto) (down-sweep)
+function applyOp(op, a, lab, phase, nd, n){
+  if(phase.kind === 'up'){ a[nd.bi] = op.f(a[nd.ai], a[nd.bi]); lab[nd.bi] = {k: 'sum', lo: lab[nd.ai].lo, hi: lab[nd.bi].hi}; return 1; }
+  if(phase.kind === 'clear'){ a[n - 1] = op.e; lab[n - 1] = {k: 'pre', upto: 0}; return 0; }
+  const t = a[nd.ai], tl = lab[nd.ai];             // left child's up-sweep value (sum over [lo, mid])
+  a[nd.ai] = a[nd.bi];                              // left  <- parent's prefix
+  lab[nd.ai] = {k: 'pre', upto: lab[nd.bi].upto};
+  a[nd.bi] = op.f(a[nd.bi], t);                     // right <- parent's prefix ⊕ left sum  (order matters!)
+  lab[nd.bi] = {k: 'pre', upto: tl.hi + 1};
+  return 1;
+}
+// which write is asked in each phase (sampled; the rest of the level runs as one parallel batch)
+//   up: d=0 the first node's right end; higher levels the LAST node (a non-prefix range such as S[4,7]);
+//       the top level (a single node: just the total) auto-plays when L > 2.
+//   clear: asked only for max (what identity goes into the root?); auto-plays for + (e = 0 is obvious),
+//          for the deliberately wrong max0 preset, and for (m, s) (its identity is derived in the prose).
+//   down: internal levels t=0,1,2.. from the top:
+//   t=0 right of the only node, t odd right of the last node, t even left of node 1;
+//   the last level (d=0) asks the left copy of node 1 (no ⊕: A[2] takes the parent's prefix, auto-played one row up).
+function askOf(n, phase, op){
+  const L = log2(n);
+  if(phase.kind === 'up'){
+    if(phase.d === L - 1 && L > 2) return null;
+    return phase.d === 0 ? {node: 0, side: 'bi'} : {node: (n >> (phase.d + 1)) - 1, side: 'bi'};
+  }
+  if(phase.kind === 'clear') return op && op.key === 'max' ? {node: 0, side: 'bi'} : null;
+  const t = L - 1 - phase.d;
+  if(phase.d === 0 && L > 1) return {node: 1, side: 'ai'};
+  const m = n >> (phase.d + 1);
+  if(t === 0) return {node: 0, side: 'bi'};
+  if(t % 2 === 1) return {node: m - 1, side: 'bi'};
+  return {node: 1, side: 'ai'};
+}
+// candidate totals, shown as bare numbers in ascending order (the formulas behind them are not shown)
+function aggChoices(n){ const L = log2(n);
+  return [L, n - 1, 2 * (n - 1), n * L - (n - 1), n * L].sort((a, b) => a - b).map(v => ({id: String(v), label: String(v), v})); }
+function trace(inp){
+  const {op, x} = inp, n = x.length, L = log2(n), phases = phaseList(n);
+  const a = x.map(v => leafOf(op, v)), lab = x.map((_, i) => ({k: 'sum', lo: i, hi: i}));
+  const snap = (extra) => Object.assign({arr: a.slice(), lab: lab.map(o => ({...o}))}, extra);
+  const tdep = x.map(() => 0);          // longest ⊕-chain ending in each cell (instrumented, for the depth claim)
+  let rounds = 0;
+  const states = [], rowsAfter = [];
+  let adds = 0;
+  // the aggregate question (how many ⊕ in total?) is asked once, on the default + example with n = 8;
+  // after that run the prose derives W = 2(n − 1), so other presets start directly at the first write
+  if(op.key === 'add' && n === 8) states.push(snap({phase: 0, written: [], adds, rule: {kind: 'agg', choices: aggChoices(n)}}));
+  phases.forEach((ph, p) => {
+    const nodes = ph.kind === 'clear' ? [{ai: -1, bi: n - 1, j: 0}] : nodesAt(n, ph.d);
+    const ask = askOf(n, ph, op);
+    // group nodes into transitions: [before ask] [ask] [after ask]
+    const groups = [];
+    if(!ask) groups.push({nodes, ask: null});
+    else{
+      if(ask.node > 0) groups.push({nodes: nodes.slice(0, ask.node), ask: null});
+      groups.push({nodes: [nodes[ask.node]], ask});
+      if(ask.node + 1 < nodes.length) groups.push({nodes: nodes.slice(ask.node + 1), ask: null});
+    }
+    let written = [];
+    if(ph.kind !== 'clear') rounds++;
+    groups.forEach(g => {
+      const rule = {kind: 'op', phase: ph, p, nodes: g.nodes};
+      if(g.ask){
+        const nd = g.nodes[0], cell = nd[g.ask.side];
+        const a2 = a.slice(), l2 = lab.map(o => ({...o})); applyOp(op, a2, l2, ph, nd, n);
+        rule.ask = {cell, ans: a2[cell], side: g.ask.side};
+      }
+      states.push(snap({phase: p, written: written.slice(), adds, rule}));
+      g.nodes.forEach(nd => {
+        if(ph.kind === 'up') tdep[nd.bi] = Math.max(tdep[nd.ai], tdep[nd.bi]) + 1;
+        else if(ph.kind === 'clear') tdep[n - 1] = 0;
+        else { const tl = tdep[nd.ai]; tdep[nd.ai] = tdep[nd.bi]; tdep[nd.bi] = Math.max(tdep[nd.bi], tl) + 1; }
+        adds += applyOp(op, a, lab, ph, nd, n); written.push(...(ph.kind === 'down' ? [nd.ai, nd.bi] : [nd.bi])); });
+    });
+    rowsAfter.push({arr: a.slice(), lab: lab.map(o => ({...o}))});
+  });
+  states.push(snap({phase: phases.length, written: [], adds, done: true}));
+  states.forEach((s, k) => s.k = k);
+  return {op, x, n, L, phases, states, rowsAfter, adds, depth: rounds, chain: Math.max(...tdep), result: a.slice()};
+}
+
+// ---- Hillis–Steele (Kogge–Stone pattern) for the comparison, instrumented ----
+function hillisSteele(op, x){
+  let a = x.map(v => leafOf(op, v)), adds = 0, depth = 0;
+  const n = a.length;
+  for(let d = 1; d < n; d *= 2){
+    const b = a.slice();
+    for(let i = d; i < n; i++){ b[i] = op.f(a[i - d], a[i]); adds++; }
+    a = b; depth++;
+  }
+  return {inclusive: a, exclusive: [op.e].concat(a.slice(0, n - 1)), adds, depth};
+}
+function W_ratio1024(){ const r = workTable([1024])[0]; return r.hWork / r.bWork; }
+function workTable(ns){ return ns.map(n => {
+  const x = Array.from({length: n}, (_, i) => i % 7), b = trace({op: OPS.add, x}), h = hillisSteele(OPS.add, x);
+  return {n, bWork: b.adds, hWork: h.adds, bDepth: b.depth, hDepth: h.depth}; }); }
+
+// ---- independent oracle: sequential exclusive scan, and direct range reductions ----
+function oracleScan(op, x){
+  if(op.key === 'sm'){                                // direct definition: (max_{j<i} x_j, Σ_{j<i} 2^{x_j - M})
+    return x.map((_, i) => { if(i === 0) return {m: NEG, s: 0};
+      const M = Math.max(...x.slice(0, i)); return {m: M, s: x.slice(0, i).reduce((t, v) => t + Math.pow(2, v - M), 0)}; });
+  }
+  const out = []; let acc = op.e;
+  for(const v of x){ out.push(acc); acc = op.f(acc, v); }
+  return out;
+}
+function oracleRange(op, x, lo, hi){ return oracleScan(op, x.slice(lo, hi + 1).concat([op.key === 'sm' ? 0 : op.e]))[hi - lo + 1]; }
+function oraclePre(op, x, upto){ return upto === 0 ? op.e : oracleRange(op, x, 0, upto - 1); }
+
+const PRESETS = [
+  {name: '+ · 经典例子', src: '3 1 7 0 4 1 6 3'},
+  {name: '+ · n = 16', src: '2 5 1 4 3 0 6 2 1 3 5 0 4 2 1 3'},
+  {name: 'max', src: 'max: 3 1 7 0 4 1 6 3'},
+  {name: 'max · 全负', src: 'max: -5 -2 -8 -3 -6 -1 -7 -4'},
+  {name: '(m, s) · softmax', src: 'sm: 0 2 1 2 0 3 1 2'},
+  {name: 'max · 全负 · e = 0（错）', src: 'max0: -5 -2 -8 -3 -6 -1 -7 -4', notMonoid: true},
+];
+
+// ---- experiment 1: p processors in the work–depth model. Round t with w_t ⊕ takes ⌈w_t/p⌉ steps (exact),
+//      and Σ⌈w_t/p⌉ ≤ W/p + D (Brent bound). Both are model numbers: no memory or sync cost.
+function roundsB(n){ return phaseList(n).filter(ph => ph.kind !== 'clear').map(ph => n >> (ph.d + 1)); }
+function roundsHS(n){ const r = []; for(let s = 1; s < n; s *= 2) r.push(n - s); return r; }
+function brentOf(rounds, p){ const W = rounds.reduce((a, b) => a + b, 0), D = rounds.length;
+  return {W, D, steps: rounds.reduce((a, w) => a + Math.ceil(w / p), 0), bound: W / p + D}; }
+const BRENT_CASES = [[32, 32], [64, 32], [1024, 32], [1 << 20, 1024]];
+function brentCase(n, p){ const b = brentOf(roundsB(n), p), h = brentOf(roundsHS(n), p);
+  return {n, p, b, h, win: b.steps < h.steps ? 'B' : 'HS'}; }
+
+// shared-memory model for the deep node: a warp's 32 threads each touch a[2^{d+1}(j+1)-1] in up-sweep level d;
+// bank = word address mod 32; conflict degree = max over banks of distinct addresses
+function upsweepBankDegree(d){
+  const per = new Map();
+  for(let j = 0; j < 32; j++){ const w = (1 << (d + 1)) * (j + 1) - 1, b = w % 32; if(!per.has(b)) per.set(b, new Set()); per.get(b).add(w); }
+  return Math.max(...[...per.values()].map(s => s.size));
+}
+function mulberry32(a){ return function(){ a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+function check(c, msg){ if(!c) throw new Error('selfTest: ' + msg); }
+const lowbit = v => v & -v;
+function verify(inp, tag){
+  const T = trace(inp), op = inp.op, x = inp.x, n = x.length, L = log2(n), exp = oracleScan(op, x);
+  T.result.forEach((v, i) => check(eqVal(op, v, exp[i]), `${tag}: result[${i}] ${fmtVal(op, v)} vs ${fmtVal(op, exp[i])}`));
+  check(T.adds === 2 * (n - 1) && T.depth === 2 * L && T.chain === 2 * L - 1, `${tag}: adds ${T.adds}, rounds ${T.depth}, chain ${T.chain}`);
+  // Theorem 1.1 as an invariant on every snapshot: each cell equals the reduction its label claims
+  const checkLab = (arr, lab, where) => arr.forEach((v, i) => {
+    const l = lab[i], want = l.k === 'sum' ? oracleRange(op, x, l.lo, l.hi) : oraclePre(op, x, l.upto);
+    check(eqVal(op, v, want), `${tag} ${where}: cell ${i} label ${JSON.stringify(l)}`);
+    if(l.k === 'sum') check(l.hi === i, `${tag}: a sum ends at its own index`);
+  });
+  T.states.forEach(s => checkLab(s.arr, s.lab, 'state ' + s.k));
+  T.rowsAfter.forEach((r, p) => checkLab(r.arr, r.lab, 'phase ' + p));
+  // after up-sweep the array is a Fenwick tree: a[i] = ⊕ x over (i+1-lowbit(i+1), i]
+  const up = T.rowsAfter[L - 1];
+  for(let i = 0; i < n; i++){ check(up.lab[i].k === 'sum' && up.lab[i].lo === i + 1 - lowbit(i + 1), `${tag}: Fenwick at ${i}`); }
+  // final labels: cell i holds prefix [0, i)
+  T.rowsAfter[2 * L].lab.forEach((l, i) => check(l.k === 'pre' && l.upto === i, `${tag}: final label ${i}`));
+  // trace bookkeeping: answer of each asked write equals the next state's cell; back = k-1 is a pure index
+  T.states.forEach((s, k) => {
+    check(s.k === k, 'index');
+    if(s.rule && s.rule.ask) check(eqVal(op, T.states[k + 1].arr[s.rule.ask.cell], s.rule.ask.ans), `${tag}: ask at ${k}`);
+    if(s.rule && s.rule.kind === 'op' && s.rule.phase.kind === 'down' && s.rule.phase.d === 0 && L > 1 && s.rule.ask) check(s.rule.ask.side === 'ai' && s.rule.ask.cell === 2, `${tag}: last level asks the left copy A[2]`);
+    if(s.rule && s.rule.kind === 'op' && s.rule.phase.kind === 'clear') check(!!s.rule.ask === (op.key === 'max'), `${tag}: clear asked only for max`);
+  });
+  check((T.states[0].rule.kind === 'agg') === (op.key === 'add' && n === 8), `${tag}: agg question only on + with n = 8`);
+  if(T.states[0].rule.kind === 'agg'){
+    const ag = T.states[0].rule.choices; check(new Set(ag.map(c => c.v)).size === ag.length, `${tag}: agg choices distinct`);
+    check(ag.some(c => c.v === T.adds), `${tag}: agg answer among choices`);
+  }
+  // Hillis–Steele: same result, more work, half the depth
+  const H = hillisSteele(op, x);
+  H.exclusive.forEach((v, i) => check(eqVal(op, v, exp[i]), `${tag}: HS[${i}]`));
+  check(H.adds === n * L - (n - 1) && H.depth === L, `${tag}: HS counts`);
+  return T;
+}
+
+function selfTest(){
+  let cnt = 0;
+  PRESETS.forEach(p => { if(p.notMonoid) return; verify(parseInput(p.src), p.name); cnt++; });
+  // randomized: + and max on n = 2..256, sm on small logits, and NON-commutative concatenation
+  const rnd = mulberry32(20261110);
+  for(let it = 0; it < 300; it++){
+    const n = 1 << (1 + Math.floor(rnd() * 8));
+    const key = ['add', 'max', 'sm', 'cat'][it % 4], op = OPS[key];
+    const x = Array.from({length: n}, () => key === 'sm' ? Math.floor(rnd() * 7) : key === 'cat' ? 'abcdefghijklmnopqrstuvwxyz'[Math.floor(rnd() * 26)] : Math.floor(rnd() * 199) - 99);
+    verify({op, x}, `rand#${it} ${key} n=${n}`); cnt++;
+  }
+  // operand order: [a,b,c,d] with concatenation gives "abc" at index 3 (the reversed order would give "cab")
+  const C = trace({op: OPS.cat, x: ['a', 'b', 'c', 'd']});
+  check(C.result.join('|') === '|a|ab|abc', 'concat order ' + C.result.join('|'));
+  { // down-sweep written as in the paper's pseudocode (t ⊕ parent, i.e. S_left before P_parent): y3 becomes "cab"
+    const r = ['a', 'b', 'c', 'd'];
+    for(let d = 0; d < 2; d++) nodesAt(4, d).forEach(nd => { r[nd.bi] = r[nd.ai] + r[nd.bi]; });
+    r[3] = '';
+    for(let d = 1; d >= 0; d--) nodesAt(4, d).forEach(nd => { const t = r[nd.ai]; r[nd.ai] = r[nd.bi]; r[nd.bi] = t + r[nd.bi]; });
+    check(r.join('|') === '|a|ab|cab', 'paper-order concat ' + r.join('|')); }
+
+  // ---- numbers and step indices quoted in the prose ----
+  const D = trace(parseInput(PRESETS[0].src));
+  check(D.result.join(',') === '0,3,4,11,11,15,16,22', 'default result');
+  // Blelloch (1993) Fig. 1.4b, rows 1-7 verbatim
+  const fig = ['3,4,7,7,4,5,6,9', '3,4,7,11,4,5,6,14', '3,4,7,11,4,5,6,25', '3,4,7,11,4,5,6,0', '3,4,7,0,4,5,6,11', '3,0,7,4,4,11,6,16', '0,3,4,11,11,15,16,22'];
+  D.rowsAfter.forEach((r, p) => check(r.arr.join(',') === fig[p], 'Fig 1.4b row ' + (p + 1)));
+  check(D.states.length === 14, 'default trace has states 0..13, got ' + (D.states.length - 1));
+  const asked = D.states.filter(s => s.rule && (s.rule.ask || s.rule.kind === 'agg')).map(s => s.k);
+  check(asked.join(',') === '0,1,4,7,9,11', 'asked states ' + asked.join(','));
+  const ans = k => D.states[k].rule.ask;
+  check(ans(1).cell === 1 && ans(1).ans === 4, 'state 1 asks a[1]=4');
+  check(ans(4).cell === 7 && ans(4).ans === 14 && D.states[4].lab[5].lo === 4 && D.states[5].lab[7].lo === 4, 'state 4 asks a[7] = 5 + 9 = 14 = S[4,7]');
+  check(D.states[5].rule.phase.kind === 'up' && !D.states[5].rule.ask && D.states[6].arr[7] === 25, 'state 5: top up level (the total 25) auto-plays');
+  check(D.states[6].rule.phase.kind === 'clear' && D.states[6].arr[7] === 25 && !D.states[6].rule.ask && D.states[7].arr[7] === 0, 'state 6: root 25 -> identity 0, auto-played');
+  check(ans(7).cell === 7 && ans(7).ans === 11 && D.states[7].arr[3] === 11, 'state 7 asks a[7] = 0 + 11');
+  check(ans(9).cell === 7 && ans(9).ans === 16 && D.states[9].arr[7] === 11 && D.states[9].arr[5] === 5, 'state 9 asks a[7] = 11 + 5');
+  check(D.states[10].rule.phase.d === 0 && D.states[10].rule.nodes.length === 1 && !D.states[10].rule.ask && D.states[12].rule.nodes.length === 2 && !D.states[12].rule.ask, 'states 10, 12: rest of the last level auto');
+  // last question: the left copy A[2] <- parent's prefix A[3] = P[0,2) = 4 (A[3] was auto-played at d = 1), no ⊕
+  check(ans(11).cell === 2 && ans(11).ans === 4 && D.states[11].arr[2] === 7 && D.states[11].arr[3] === 4 && D.states[11].lab[3].upto === 2 && D.states[12].arr[3] === 11, 'state 11 asks the left copy A[2] = 4');
+  // prose: the last level's left child A[6] copies the parent's prefix 16 = P[0,6) without ⊕; the old x6 = 6 was consumed by the right child
+  check(D.states[12].arr[6] === 6 && D.states[12].arr[7] === 16 && D.states[13].arr[6] === 16 && D.states[13].arr[7] === 22 && D.states[13].lab[6].upto === 6, 'last level: A[6] = 16 copied, A[7] = 22');
+  check(D.states[13].done && D.adds === 14 && D.depth === 6 && D.chain === 5, 'default totals 14 adds, 6 rounds, chain 5');
+  // prose step numbers: state k asks, the write first shows at state k+1
+  check(D.states[5].arr[7] === 14 && D.states[6].arr[7] === 25 && D.states[7].arr[7] === 0 && D.states[10].arr[7] === 16, 'writes appear one state after the question');
+  // e ⊕ e never occurs on the sm presets (power-of-two n, finite logits); it does occur when two masked (−∞) leaves meet
+  { let hits = 0; const f0 = OPS.sm.f; const cnt = {...OPS.sm, f: (p, q) => { if(p.m === NEG && q.m === NEG) hits++; return f0(p, q); }};
+    trace({op: cnt, x: parseInput(PRESETS[4].src).x}); check(hits === 0, 'sm preset has no e ⊕ e');
+    trace({op: cnt, x: [NEG, NEG, 1, 2]}); check(hits > 0, 'masked leaves give e ⊕ e');
+    check(Number.isNaN(0 * Math.pow(2, NEG - NEG)) && 0 * Math.pow(2, NEG - 3) === 0, 'IEEE: (−∞)−(−∞) is NaN; e ⊕ finite is fine'); }
+  // experiment 1 bars: ⊕ per round for n = 16
+  const b16 = phaseList(16).filter(ph => ph.kind !== 'clear').map(ph => nodesAt(16, ph.d).length).join(',');
+  const h16 = [0, 1, 2, 3].map(k => 16 - (1 << k)).join(',');
+  check(b16 === '8,4,2,1,1,2,4,8' && h16 === '15,14,12,8', 'per-round bars ' + b16 + ' | ' + h16);
+  check(Math.abs((10 - 1) / 2 - W_ratio1024()) < 0.01, 'ratio tends to (L-1)/2');
+  check(D.states[0].rule.choices.map(c => c.v).join(',') === '3,7,14,17,24', 'agg choices n=8');
+  check(D.rowsAfter[2].arr.join(',') === '3,4,7,11,4,5,6,25', 'up-sweep result (Fenwick)');
+  const S16 = trace(parseInput(PRESETS[1].src));
+  check(S16.states.length - 1 === 17 && S16.adds === 30 && S16.states[0].rule.kind === 'op' && S16.states.filter(s => s.rule && (s.rule.ask || s.rule.kind === 'agg')).length === 7, 'n=16: 17 steps, 30 adds, 7 questions, no agg');
+  const W = workTable([8, 16, 32, 1024]);
+  const w = W.map(r => [r.n, r.bWork, r.hWork, r.bDepth, r.hDepth].join('/')).join(' ');
+  check(w === '8/14/17/6/3 16/30/49/8/4 32/62/129/10/5 1024/2046/9217/20/10', 'work table ' + w);
+  check(Math.round(W[3].hWork / W[3].bWork * 10) / 10 === 4.5, 'n=1024 ratio 4.5');
+  // experiment 1 cases: winner by exact steps Σ⌈w_t/p⌉ agrees with the Brent bound W/p + D; W and D match the table
+  const BC = BRENT_CASES.map(([n, p]) => brentCase(n, p));
+  check(BC.map(c => c.win).join(',') === 'HS,HS,B,B', 'brent winners ' + BC.map(c => c.win).join(','));
+  // n = 2p is the exception: the bound favours Blelloch (15.9 vs 16.0) but exact steps give Hillis–Steele 12 vs 11
+  check(BC[1].n === 64 && BC[1].p === 32 && BC[1].b.steps === 12 && BC[1].h.steps === 11 && BC[1].b.bound.toFixed(1) === '15.9' && BC[1].h.bound.toFixed(1) === '16.0', 'n = 2p: bound and exact count disagree');
+  BC.forEach(c => { check((c.n === 2 * c.p || (c.b.bound < c.h.bound) === (c.win === 'B')) && c.b.steps <= c.b.bound && c.h.steps <= c.h.bound, 'brent bound agrees at n=' + c.n);
+    check(c.b.W === 2 * (c.n - 1) && c.b.D === 2 * log2(c.n) && c.h.W === c.n * log2(c.n) - (c.n - 1) && c.h.D === log2(c.n), 'brent W, D at n=' + c.n); });
+  BC.filter(c => c.p >= c.n).forEach(c => check(c.b.steps === c.b.D && c.h.steps === c.h.D, 'p ≥ n gives T_p = D at n=' + c.n));
+  check(BC[0].b.steps === 10 && BC[0].h.steps === 5 && BC[2].b.steps === 72 && BC[2].h.steps === 289, 'brent steps (32,32) and (1024,32)');
+  const M = trace(parseInput(PRESETS[2].src));
+  check(M.result.map(fmtNum).join(',') === '−∞,3,3,7,7,7,7,7', 'max result');
+  check(M.states[0].rule.kind === 'op' && !M.states[4].rule.ask && M.states[5].rule.phase.kind === 'clear' && M.states[5].rule.ask.cell === 7 && M.states[5].rule.ask.ans === NEG, 'max: no agg question; the clear step asks the identity −∞');
+  check(M.states[6].arr[7] === NEG && M.states[6].rule.ask.cell === 7 && M.states[6].rule.ask.ans === 7, 'max: first down question A[7] = max(−∞, 7) = 7');
+  const MN = trace(parseInput(PRESETS[3].src));
+  check(MN.result.map(fmtNum).join(',') === '−∞,−5,−2,−2,−2,−2,−1,−1', 'max negatives');
+  // the wrong identity (0) would make every output 0 on the all-negative input
+  const WP = parseInput(PRESETS[5].src);
+  check(WP.op === OPS.max0 && WP.x.join(',') === parseInput(PRESETS[3].src).x.join(',') && parseInput(WP.text).op === OPS.max0, 'wrong-identity preset round-trips');
+  const wrong = trace(WP);
+  check(wrong.result.every(v => v === 0), 'max with identity 0 gives all zeros');
+  check(!wrong.states[5].rule.ask && wrong.states[6].rule.ask.cell === 7 && wrong.states[6].rule.ask.ans === 0 && wrong.states[6].arr[3] === -2, 'wrong identity: first down question A[7] = max(0, −2) = 0');
+  check(oracleScan(OPS.max0.oracle, WP.x).map(fmtNum).join(',') === '−∞,−5,−2,−2,−2,−2,−1,−1', 'wrong-identity oracle row is the real max-scan');
+  const SM = trace(parseInput(PRESETS[4].src));
+  check(SM.result.map(v => fmtVal(OPS.sm, v)).join(' ') === '(−∞, 0) (0, 1) (2, 1.25) (2, 1.75) (2, 2.75) (2, 3) (3, 2.5) (3, 2.75)', 'sm result ' + SM.result.map(v => fmtVal(OPS.sm, v)).join(' '));
+  check(SM.rowsAfter[2].arr[7].m === 3 && SM.rowsAfter[2].arr[7].s === 3.25, 'sm total (3, 3.25)');
+  { const we = smCombine({m: 0, s: 1}, {m: 1, s: 1}); check(we.m === 1 && we.s === 1.5, 'sm prose worked example (0,1)⊕(1,1) = (1, 1.5)'); }
+  { const asks = SM.states.filter(t => t.rule && t.rule.ask).map(t => t.rule.ask.ans);
+    check(!asks.some(v => v.s === 1.5), 'sm: no question shares the worked example s = 1.5');
+    check(new Set(asks.slice(0, 4).map(v => fmtVal(OPS.sm, v))).size === 4, 'sm: the four ⊕ questions have distinct answers'); }
+  // prose: y5 = (2, 3); at y6 the max moves to 3: 3·2^{2−3} + 1 = 2.5
+  check(SM.result[5].m === 2 && SM.result[5].s === 3 && eqVal(OPS.sm, smCombine(SM.result[5], {m: 3, s: 1}), {m: 3, s: 2.5}) && SM.result[6].m === 3 && SM.result[6].s === 2.5, 'sm prose y6 rescaling');
+  check(D.states[10].lab[7].upto === 6, 'state 9 writes P[0,6) into A[7]');
+  check(SM.states[0].rule.ask.cell === 1 && SM.states[0].rule.ask.ans.m === 2 && SM.states[0].rule.ask.ans.s === 1.25, 'sm: state 0 asks (0,1)⊕(2,1) = (2, 1.25)');
+  check([0,1,2,3,4].map(upsweepBankDegree).join(',') === '2,4,8,16,32', 'bank degrees ' + [0,1,2,3,4].map(upsweepBankDegree).join(','));
+  check(oracleScan(OPS.add, [1,0,1,1,0,1]).join(',') === '0,1,1,2,3,3', 'compaction pos example');
+  // answer parser accepts the forms the UI hints at
+  check(parseAnswer(OPS.max, '-inf') === NEG && parseAnswer(OPS.add, ' 11 ') === 11, 'parse answers');
+  const pa = parseAnswer(OPS.sm, '(3, 9/8)'); check(pa.m === 3 && pa.s === 1.125, 'parse pair');
+  return `selfTest ok: ${cnt} scans (5 presets + 300 random incl. non-commutative concat) match the sequential oracle; Fig. 1.4b rows and all quoted numbers agree`;
+}
+</script>
+<script>
+const $=s=>document.querySelector(s);
+// KaTeX renders to native MathML; placeholder colors are remapped to theme tokens so both themes work.
+const TEXCOL={'#000001':'var(--blue)','#000002':'var(--yellow)','#000003':'var(--teal)','#000004':'var(--red)'};
+function renderTex(){
+  document.querySelectorAll('.tex').forEach(el=>{
+    const tex=el.dataset.src||el.textContent; el.dataset.src=tex;
+    if(window.katex){ try{ katex.render(tex,el,{output:'mathml',displayMode:el.classList.contains('display'),throwOnError:false,colorIsTextColor:true});
+      el.querySelectorAll('[mathcolor]').forEach(n=>{const c=TEXCOL[n.getAttribute('mathcolor').toLowerCase()]; if(c){n.removeAttribute('mathcolor'); n.style.color=c;}}); return; }catch(e){} }
+    el.textContent=tex;
+  });
+}
+$('#openAll').addEventListener('click',()=>document.querySelectorAll('details.more').forEach(d=>d.open=true));
+$('#closeAll').addEventListener('click',()=>document.querySelectorAll('details.more').forEach(d=>d.open=false));
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+let T,k=0,answers={},aggGuess=null,revealed=false,flash=null,ansErr='';
+const presetBox=$('#presets');
+PRESETS.forEach((p,j)=>{const b=document.createElement('button');b.className='chip';b.textContent=p.name;b.dataset.p=j;b.addEventListener('click',()=>load(p.src));presetBox.append(b)});
+document.querySelectorAll('[data-load]').forEach(b=>b.addEventListener('click',()=>{load(PRESETS[+b.dataset.load].src);$('#lab').scrollIntoView({behavior:'smooth',block:'start'})}));
+$('#custom').addEventListener('submit',e=>{e.preventDefault();load($('#customInput').value)});
+
+function load(src){
+  let inp; try{ inp=parseInput(src); }catch(err){ const e=$('#err'); e.textContent=err.message; e.hidden=false; return; }
+  $('#err').hidden=true; $('#customInput').value=inp.text; T=trace(inp); resetRun();
+  presetBox.querySelectorAll('.chip').forEach(b=>b.setAttribute('aria-pressed',String(parseInput(PRESETS[+b.dataset.p].src).text===inp.text)));
+  render();
+}
+function resetRun(){ k=0; answers={}; aggGuess=null; revealed=false; flash=null; ansErr=''; }
+const last=()=>T.states.length-1;
+const predicting=()=>{ const s=T.states[k]; return $('#predict').checked&&!s.done&&(s.rule.kind==='agg'||!!s.rule.ask); };
+
+// ---- what a cell means: kind for colour, short range text ----
+function kindOf(l){ if(l.k==='sum') return l.lo===l.hi?'leaf':'sum'; return l.upto===0?'id':'pre'; }
+function rangeOf(l){ if(l.k==='sum') return l.lo===l.hi?'x'+l.lo:`S[${l.lo},${l.hi}]`; return l.upto===0?'e':`P[0,${l.upto})`; }
+const phaseName=ph=>ph.kind==='up'?`↑ up d=${ph.d}`:ph.kind==='clear'?'根 ← e':`↓ down d=${ph.d}`;
+function cellsOfNode(ph,nd){ return ph.kind==='down'?[nd.ai,nd.bi]:[nd.bi]; }
+function nodesOfPhase(ph){ return ph.kind==='clear'?[{ai:-1,bi:T.n-1}]:nodesAt(T.n,ph.d); }
+
+// ---- space-time diagram ----
+function geom(){ const CW=T.op.key==='sm'?84:46, G=6, LW=78, TOP=20, RH=30, RG=14, WG=22; return {CW,G,LW,TOP,RH,RG,WG,P:RH+RG+WG}; }
+function render(){
+  const s=T.states[k], pred=predicting(), prev=k>0?T.states[k-1]:null, g=geom(), n=T.n, P=T.phases.length;
+  $('#lab').classList.toggle('predicting',pred);
+  const curP=s.done?P:s.phase;
+  const X=i=>g.LW+i*(g.CW+g.G), Y=r=>g.TOP+r*g.P;
+  const rows=P+2, W=g.LW+n*(g.CW+g.G), H=g.TOP+rows*g.P-g.WG+4;
+  const nowCells=new Set(), prevRow=prev&&prev.rule.kind==='op'?prev.rule.p+1:-1;
+  if(prevRow>0) prev.rule.nodes.forEach(nd=>cellsOfNode(prev.rule.phase,nd).forEach(c=>nowCells.add(c)));
+  const tgt=pred&&s.rule.ask?{r:s.rule.p+1,c:s.rule.ask.cell}:null;
+  const fl=flash&&flash.kind==='val'?{r:prevRow,c:flash.cell,ok:flash.ok}:null;
+  let h='';
+  for(let i=0;i<n;i++) h+=`<text class="idx" x="${X(i)+g.CW/2}" y="${g.TOP-7}" text-anchor="middle">i=${i}</text>`;
+  const cell=(r,i,val,lab,cls,extra)=>{
+    const x=X(i),y=Y(r), kd=lab?kindOf(lab):'leaf';
+    const wrongPre=!!(T.op.oracle&&lab&&lab.k==='pre'&&val!==null&&!eqVal(T.op,val,oraclePre(T.op.oracle,T.x,lab.upto)));
+    if(wrongPre&&!cls) cls=kd+' bad';
+    let t=`<g class="${extra&&extra.faded?'faded':''}"><rect class="c ${cls||kd}" x="${x}" y="${y}" width="${g.CW}" height="${g.RH}" rx="5"/>`;
+    if(extra&&extra.q) t+=`<text class="q" x="${x+g.CW/2}" y="${y+g.RH/2}">?</text>`;
+    else if(val!==null) t+=`<text class="val" x="${x+g.CW/2}" y="${y+g.RH/2}">${esc(fmtVal(T.op,val))}</text>`;
+    if(lab&&!(extra&&extra.q)) t+=`<text class="rng ${kd}" x="${x+g.CW/2}" y="${y+g.RH+11}">${esc(rangeOf(lab))}${wrongPre?' ≠':''}</text>`;
+    return t+'</g>';
+  };
+  // row 0: input
+  h+=`<text class="rowlbl" x="0" y="${Y(0)+g.RH/2+4}">输入 x</text>`;
+  for(let i=0;i<n;i++) h+=cell(0,i,T.states[0].arr[i],{k:'sum',lo:i,hi:i});
+  // phase rows
+  T.phases.forEach((ph,p)=>{
+    const r=p+1, before=p===0?T.states[0]:T.rowsAfter[p-1];
+    h+=`<text class="rowlbl" x="0" y="${Y(r)+g.RH/2+4}">${esc(phaseName(ph))}</text>`;
+    if(ph.kind==='clear') h+=`<line class="sep" x1="0" x2="${W}" y1="${Y(r)-g.WG/2}" y2="${Y(r)-g.WG/2}"/>`;
+    if(p>curP){ for(let i=0;i<n;i++) h+=cell(r,i,null,null,'ghost'); return; }
+    const done=p<curP, written=new Set(done?[]:s.written), src=done?T.rowsAfter[p]:s;
+    const allW=new Set(); nodesOfPhase(ph).forEach(nd=>cellsOfNode(ph,nd).forEach(c=>allW.add(c)));
+    // wires for nodes already applied in this phase
+    nodesOfPhase(ph).forEach(nd=>{
+      const applied=done||written.has(nd.bi); if(!applied||ph.kind==='clear') return;
+      const isNow=r===prevRow&&nowCells.has(nd.bi), cls='w'+(isNow?' now':'');
+      const y1=Y(r-1)+g.RH+g.RG-2, y2=Y(r), cx=i=>X(i)+g.CW/2, my=(y1+y2)/2;
+      const path=(a,b,extra)=>`<path class="${cls}${extra||''}" d="M${cx(a)},${y1} C${cx(a)},${my} ${cx(b)},${my} ${cx(b)},${y2}"/>`;
+      if(ph.kind==='up'){ h+=path(nd.ai,nd.bi)+path(nd.bi,nd.bi); }
+      else{ h+=path(nd.bi,nd.ai,' copy')+path(nd.ai,nd.bi)+path(nd.bi,nd.bi); }
+    });
+    for(let i=0;i<n;i++){
+      if(tgt&&tgt.r===r&&i===tgt.c){ h+=cell(r,i,null,null,'target',{q:true}); continue; }
+      if(tgt&&tgt.r===r&&cellsOfNode(ph,s.rule.nodes[0]).includes(i)){ h+=cell(r,i,null,null,'ghost'); continue; }
+      const isW=done?allW.has(i):written.has(i);
+      let cls=null;
+      if(fl&&fl.r===r&&fl.c===i) cls=kindOf(src.lab[i])+' '+(fl.ok?'good':'bad');
+      else if(r===prevRow&&nowCells.has(i)) cls=kindOf(src.lab[i])+' now';
+      h+=cell(r,i,src.arr[i],src.lab[i],cls,{faded:!isW});
+    }
+  });
+  // oracle row (only at the end)
+  const ro=P+1;
+  h+=`<text class="rowlbl" x="0" y="${Y(ro)+g.RH/2+4}">${T.op.oracle?'正确结果':'顺序 scan'}</text>`;
+  if(s.done){ const o=oracleScan(T.op.oracle||T.op,T.x);
+    for(let i=0;i<n;i++){ h+=cell(ro,i,o[i],{k:'pre',upto:i},null,{}); h+=eqVal(T.op,o[i],T.result[i])?`<text class="ok" x="${X(i)+g.CW-6}" y="${Y(ro)+9}">✓</text>`:`<text class="ok bad" x="${X(i)+g.CW-6}" y="${Y(ro)+9}">✗</text>`; } }
+  else for(let i=0;i<n;i++) h+=cell(ro,i,null,null,'ghost');
+  const svg=$('#st'); svg.setAttribute('width',W); svg.setAttribute('height',H); svg.setAttribute('viewBox',`0 0 ${W} ${H}`); svg.innerHTML=h;
+  renderSide(s,pred,prev);
+  // keep the asked cell visible inside the horizontally scrolling diagram (phones)
+  if(tgt){ const sc=$('.scroll'), x0=X(tgt.c)-8, x1=X(tgt.c)+g.CW+8; if(x0<sc.scrollLeft||x1>sc.scrollLeft+sc.clientWidth) sc.scrollLeft=Math.max(0,x1-sc.clientWidth); }
+  // controls
+  $('#bBack').disabled=k===0; $('#bNext').disabled=k>=last(); $('#bEnd').disabled=k>=last();
+  $('#bNext').textContent=pred?'跳过，直接看答案 →':'下一步 →';
+  const st=$('#status'), where=`第 ${k}/${last()} 步`;
+  const res=`结束：⊕ 共 ${T.adds} 次，${T.depth} 轮`+(aggGuess!==null?`；开头你选了 ${aggGuess.label}${aggGuess.v===T.adds?' ✓':' ✗'}`:'');
+  const ftxt=flash&&flash.kind==='val'?(flash.ok?`<span class="good">✓ A[${flash.cell}] = ${esc(fmtVal(T.op,flash.ans))}</span>`:`<span class="bad">✗ 你填了 ${esc(fmtVal(T.op,flash.guess))}</span>，A[${flash.cell}] = ${esc(fmtVal(T.op,flash.ans))}`):flash&&flash.kind==='agg'?`已记下：${esc(flash.label)}，结尾揭晓`:'';
+  if(s.done) st.innerHTML=(ftxt?ftxt+' · ':'')+esc(res);
+  else st.innerHTML=(ftxt?ftxt+' · ':'')+where+(pred&&s.rule.ask?` · A[${s.rule.ask.cell}] 的新值是？`:pred?' · 先估计总的 ⊕ 次数':'');
+  // score: first attempt per state; the opening estimate counts once it has been revealed
+  const vals=Object.keys(answers).filter(key=>T.states[key].rule.kind!=='agg'||revealed).map(key=>answers[key]);
+  $('#score').textContent=vals.length?`预测 ${vals.filter(Boolean).length}/${vals.length}`:'';
+}
+function combText(a,b,r){
+  const f=v=>esc(fmtVal(T.op,v));
+  return T.op.sym==='max'?`max(${f(a)}, ${f(b)}) = ${f(r)}`:T.op.key==='sm'?`${f(a)} ⊕ ${f(b)} = ${f(r)}`:`${f(a)} + ${f(b)} = ${f(r)}`;
+}
+const ruleText=ph=>ph.kind==='up'?`A[b] ← A[a] ⊕ A[b]，b − a = 2<sup>d</sup> = ${1<<ph.d}`:ph.kind==='clear'?'A[n−1] ← e':`t ← A[a]; A[a] ← A[b]; A[b] ← A[b] ⊕ t，b − a = ${1<<ph.d}`;
+function renderSide(s,pred,prev){
+  const side=$('#side'), title=$('#sideTitle');
+  let h='';
+  if(pred&&s.rule.kind==='agg'){
+    title.textContent=`整个算法一共做几次 ⊕？（n = ${T.n}）`;
+    h=`<div class="choices">`+s.rule.choices.map(c=>`<button type="button" class="choice" data-c="${c.id}"><span>${c.label}</span></button>`).join('')+`</div>`;
+  } else if(pred&&s.rule.ask){
+    const ph=s.rule.phase;
+    title.textContent=`A[${s.rule.ask.cell}] 的新值是？`;
+    h=`<div class="calc"><div class="row"><span class="lbl">阶段</span><span>${esc(phaseName(ph))}</span></div>`+
+      `<div class="row"><span class="lbl">规则</span><span>${ruleText(ph)}</span></div>`+
+      `<div class="row"><span class="lbl">写入</span><span class="k-yellow">A[${s.rule.ask.cell}] ← ?</span></div></div>`+
+      `<form class="ansform" id="ansForm"><input id="ansInput" autocomplete="off" spellcheck="false" aria-label="预测的值"><button class="btn primary" type="submit">揭晓</button></form>`+
+      `<p class="hint">输入一个值。−∞ 写作 -inf；二元组写成 m, s，例如 2, 0.5；也可以写分数，如 9/8。</p>`+(ansErr?`<p class="err" style="margin:6px 0 0">${esc(ansErr)}</p>`:'');
+  } else if(s.done){
+    title.textContent='结果';
+    h=`<div class="calc"><div class="row"><span class="lbl">运算</span><span>${T.op.key==='add'?'+':T.op.sym==='max'?'max':'(m, s) ⊕'}，e = <span class="k-red">${esc(fmtVal(T.op,T.op.e))}</span></span></div>`+
+      `<div class="row"><span class="lbl">n</span><span>${T.n}，L = log₂n = ${T.L}</span></div>`+
+      `<div class="row"><span class="lbl">工作量</span><span>${T.adds} 次 ⊕ = 2(n − 1)</span></div><div class="row"><span class="lbl">深度</span><span>${T.depth} 轮 = 2·log₂n</span></div>`+
+      `<div class="row"><span class="lbl">输出 y</span><span class="k-teal">${T.result.map(v=>esc(fmtVal(T.op,v))).join(', ')}</span></div></div>`;
+  } else if(prev&&prev.rule.kind==='op'){
+    const ph=prev.rule.phase, a=prev.arr, nx=s.arr;
+    title.textContent=`刚才：${phaseName(ph)}`+(prev.rule.nodes.length>1?`，${prev.rule.nodes.length} 个节点并行`:'');
+    const lines=prev.rule.nodes.map(nd=>{
+      if(ph.kind==='clear') return `<div>A[${nd.bi}] ← e = <span class="k-red">${esc(fmtVal(T.op,T.op.e))}</span></div>`;
+      if(ph.kind==='up') return `<div>A[${nd.bi}] ← A[${nd.ai}] ⊕ A[${nd.bi}] = <span class="k-blue">${combText(a[nd.ai],a[nd.bi],nx[nd.bi])}</span></div>`;
+      return `<div>A[${nd.ai}] ← A[${nd.bi}] = <span class="k-teal">${esc(fmtVal(T.op,a[nd.bi]))}</span><br>A[${nd.bi}] ← A[${nd.bi}] ⊕ t = <span class="k-teal">${combText(a[nd.bi],a[nd.ai],nx[nd.bi])}</span></div>`;
+    }).join('');
+    h=`<div class="calc"><div class="row"><span class="lbl">规则</span><span>${ruleText(ph)}</span></div><div class="ops">${lines}</div></div>`;
+  } else {
+    title.textContent='输入';
+    h=`<div class="calc"><div class="row"><span class="lbl">运算</span><span>${T.op.key==='add'?'+':T.op.sym==='max'?'max':'(m, s) ⊕'}，e = <span class="k-red">${esc(fmtVal(T.op,T.op.e))}</span></span></div>`+
+      `<div class="row"><span class="lbl">n</span><span>${T.n}，L = log₂n = ${T.L}</span></div></div>`;
+  }
+  side.innerHTML=h;
+  side.querySelectorAll('.choice').forEach(b=>{ const c=s.rule.choices.find(x=>x.id===b.dataset.c); b.addEventListener('click',()=>guessAgg(c)); });
+  const f=$('#ansForm'); if(f) f.addEventListener('submit',e=>{e.preventDefault();guessVal($('#ansInput').value)});
+  const agg=aggGuess?`　开头的估计：${aggGuess.label}${revealed?(aggGuess.v===T.adds?' ✓':' ✗'):''}`:'';
+  $('#counter').textContent=`⊕ 已做 ${s.adds} 次${s.done?`（总计 ${T.adds}）`:''}`+agg;
+}
+function guessAgg(c){ const s=T.states[k]; if(!predicting()||s.rule.kind!=='agg') return;
+  if(!(k in answers)){ answers[k]=c.v===T.adds; aggGuess=c; }
+  flash={kind:'agg',label:aggGuess.label}; ansErr=''; k++; render(); }
+function guessVal(str){ const s=T.states[k]; if(!predicting()||!s.rule.ask) return;
+  let v; try{ v=parseAnswer(T.op,str); }catch(e){ ansErr=e.message; render(); const i=$('#ansInput'); if(i){i.value=str;i.focus();} return; }
+  const ok=eqVal(T.op,v,s.rule.ask.ans); if(!(k in answers)) answers[k]=ok;
+  flash={kind:'val',cell:s.rule.ask.cell,guess:v,ans:s.rule.ask.ans,ok}; ansErr=''; k++;
+  if(T.states[k].done) revealed=true; render(); }
+function step(d){ flash=null; ansErr=''; k=Math.max(0,Math.min(last(),k+d)); if(T.states[k].done) revealed=true; render(); }
+$('#bNext').addEventListener('click',()=>step(1));
+$('#bBack').addEventListener('click',()=>step(-1));
+$('#bReset').addEventListener('click',()=>{resetRun();render()});
+$('#bEnd').addEventListener('click',()=>step(last()));
+$('#predict').addEventListener('change',()=>{flash=null;render()});
+document.addEventListener('keydown',e=>{ if(e.target.closest('input,textarea'))return; if(e.key==='ArrowRight')step(1); if(e.key==='ArrowLeft')step(-1); });
+// ---- experiment 1: predict the faster algorithm for each (n, p); numbers appear only after the guess ----
+const pow2=v=>{const e=Math.log2(v); return Number.isInteger(e)&&e>=11?`2<sup>${e}</sup>`:String(v);};
+function renderCases(){
+  const box=$('#cases'); if(!box) return;
+  BRENT_CASES.forEach(([n,p])=>{
+    const row=document.createElement('div'); row.className='case';
+    row.innerHTML=`<span class="nq">n = ${pow2(n)}，p = ${pow2(p)}</span><button type="button" class="chip" data-a="B">Blelloch</button><button type="button" class="chip" data-a="HS">Hillis–Steele</button><span class="out" aria-live="polite"></span>`;
+    row.querySelectorAll('button').forEach(b=>b.addEventListener('click',()=>{
+      if(row.dataset.done) return; row.dataset.done='1';
+      const c=brentCase(n,p), ok=b.dataset.a===c.win, f=v=>(+v.toFixed(1)).toLocaleString('en-US');
+      b.classList.add(ok?'good':'bad');
+      row.querySelector('.out').innerHTML=`<span class="${ok?'good':'bad'}">${ok?'✓':'✗'}</span> T<sub>p</sub>：Blelloch ${c.b.steps.toLocaleString('en-US')}（上界 ${f(c.b.bound)}），Hillis–Steele ${c.h.steps.toLocaleString('en-US')}（上界 ${f(c.h.bound)}）`;
+    }));
+    box.append(row);
+  });
+}
+renderCases();
+renderTex();
+load(PRESETS[0].src);
+</script>

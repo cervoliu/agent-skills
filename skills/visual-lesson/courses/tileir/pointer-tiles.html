@@ -1,0 +1,711 @@
+<meta charset="utf-8">
+<title>指针 tile 与地址算术</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Noto+Sans+SC:wght@400;500;700&family=Noto+Serif+SC:wght@600;900&display=swap">
+<style>
+/* Layout: one reading column (≤720px) interleaved with wide "stage" widgets (≤1080px); sticky top bar */
+/* Semantic colors (keep consistent between formulas and widget): blue = coordinates / environment,
+   yellow = strides / current focus, red = stack / continuation, teal = closures / secondary, green = correct, red = wrong */
+:root{
+  --bg:#f3f5f6; --panel:#ffffff; --stage:#e9eef1; --ink:#1a1e23; --muted:#5a6570; --line:#d3dae0;
+  --blue:#1b7aa0; --yellow:#a07400; --teal:#0d7c66; --red:#c0392b; --green:#3b8226; --brown:#985a1c;
+  --f-body:"Noto Sans SC", -apple-system, "PingFang SC", system-ui, sans-serif;
+  --f-head:"Noto Serif SC", "Songti SC", serif;
+  --f-mono:"JetBrains Mono", ui-monospace, Menlo, monospace;
+}
+@media (prefers-color-scheme: dark){ :root:not([data-theme="light"]){
+  --bg:#101317; --panel:#171b21; --stage:#0b0e11; --ink:#e7e5e0; --muted:#97a1ab; --line:#29303a;
+  --blue:#58c4dd; --yellow:#f0d25a; --teal:#5cd0b3; --red:#fc6255; --green:#83c167; --brown:#d1955b; color-scheme:dark } }
+:root[data-theme="dark"]{
+  --bg:#101317; --panel:#171b21; --stage:#0b0e11; --ink:#e7e5e0; --muted:#97a1ab; --line:#29303a;
+  --blue:#58c4dd; --yellow:#f0d25a; --teal:#5cd0b3; --red:#fc6255; --green:#83c167; --brown:#d1955b; color-scheme:dark }
+
+body{background:var(--bg);color:var(--ink);font-family:var(--f-body);font-size:16px;line-height:1.75;
+  padding-left:max(16px, env(safe-area-inset-left, 0px));padding-right:max(16px, env(safe-area-inset-right, 0px))}
+body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top, 0px);z-index:10;background:var(--bg)}
+.top{position:sticky;top:env(safe-area-inset-top, 0px);z-index:5;background:var(--bg);border-bottom:1px solid var(--line);
+  display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;justify-content:space-between;padding-block:10px;max-width:1080px;margin:0 auto}
+.crumb{font-size:13px;color:var(--muted);letter-spacing:.04em}
+.crumb b{color:var(--ink);font-weight:500}
+main{max-width:1080px;margin:0 auto;padding-block:8px 80px}
+.col{max-width:720px;margin:0 auto}
+.kicker{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--blue);margin:40px 0 4px}
+h1{font-family:var(--f-head);font-weight:900;font-size:clamp(30px,5vw,44px);line-height:1.2;margin:0 0 12px;text-wrap:balance}
+h2{font-family:var(--f-head);font-weight:600;font-size:22px;margin:48px 0 8px;text-wrap:balance}
+h3{font-size:12px;font-weight:500;letter-spacing:.1em;color:var(--muted);margin:0 0 8px}
+p{margin:10px 0}
+.lede{font-size:18px;color:var(--muted)}
+code,.mono{font-family:var(--f-mono);font-size:.9em}
+.tex.display{display:block;overflow-x:auto;padding:6px 0;margin:6px 0;font-size:1.12em}
+math{font-family:"STIX Two Math","Cambria Math","Latin Modern Math",math}
+.k-blue{color:var(--blue)} .k-yellow{color:var(--yellow)} .k-teal{color:var(--teal)} .k-red{color:var(--red)}
+.takeaway{border-top:2px solid var(--ink);border-bottom:1px solid var(--line);padding:10px 0;margin:24px 0;font-weight:500}
+pre.code{font-family:var(--f-mono);font-size:13px;line-height:1.6;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 12px;overflow-x:auto}
+ul.plain{padding-left:1.2em;margin:8px 0} ul.plain li{margin:4px 0}
+.loadrow{margin:12px 0 4px}
+
+/* content tree: expandable nodes sit right under the paragraph they deepen; nesting draws the tree */
+details.more{margin:10px 0;border-left:1px solid var(--line);padding-left:14px}
+details.more>summary{cursor:pointer;list-style:none;color:var(--blue);font-weight:500;font-size:15px;padding:2px 0;display:flex;gap:8px;align-items:baseline}
+details.more>summary::-webkit-details-marker{display:none}
+details.more>summary::before{content:"+";font-family:var(--f-mono);color:var(--muted);width:1ch;flex:none}
+details.more[open]>summary::before{content:"−"}
+details.more>summary:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+details.more>.body{padding:2px 0 6px}
+details.more>.body>p:first-child{margin-top:4px}
+details.more details.more>summary{font-size:14.5px}
+.treebtns{display:flex;gap:6px}
+
+/* stage widget (stepper) */
+.stage{background:var(--stage);border:1px solid var(--line);border-radius:14px;padding:18px;margin:24px 0;position:relative}
+.stage-head{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:14px}
+.chip{font:inherit;font-size:13px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:4px 10px;cursor:pointer}
+.chip[aria-pressed="true"]{border-color:var(--blue);color:var(--blue)}
+.chip:focus-visible,.btn:focus-visible,.choice:focus-visible,input:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+#custom{display:flex;gap:6px;flex:1 1 260px;min-width:0}
+#custom input{flex:1;min-width:0;font-family:var(--f-mono);font-size:13px;padding:4px 8px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--ink)}
+.err{color:var(--red);font-size:13px;margin:0 0 10px}
+.pane{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px;min-width:0}
+.lab{display:grid;grid-template-columns:minmax(0,1fr) 260px;gap:14px;align-items:start}
+@media (max-width:760px){.lab{grid-template-columns:minmax(0,1fr)}}
+.choices{display:grid;gap:6px}
+.choice{font:inherit;text-align:left;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:6px 10px;cursor:default}
+.predicting .choice{cursor:pointer}
+.predicting .choice:hover{border-color:var(--yellow)}
+.choice.fired{border-color:var(--ink);box-shadow:0 0 0 1px var(--ink)}
+.choice.good{border-color:var(--green);box-shadow:0 0 0 2px var(--green)}
+.choice.bad{border-color:var(--red);box-shadow:0 0 0 2px var(--red)}
+.controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:16px}
+.btn{font:inherit;font-size:14px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:5px 12px;cursor:pointer}
+.btn.primary{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.btn:disabled{opacity:.4;cursor:default}
+.toggle{display:flex;gap:6px;align-items:center;font-size:14px;margin-left:4px}
+.status{flex:1 1 220px;font-size:14px;color:var(--muted);min-width:0}
+.status .good{color:var(--green)} .status .bad{color:var(--red)}
+.score{font-family:var(--f-mono);font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
+.prereq{font-size:13px;color:var(--muted);margin:-2px 0 0}
+.prereq:empty{display:none}
+.prereq a,.dag a{color:var(--blue)}
+.dag{margin-top:56px;border-top:1px solid var(--line);padding-top:14px;display:grid;gap:6px;font-size:13px;color:var(--muted)}
+.dag .row{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline}
+.dag .lbl{min-width:3.5em}
+.dag .none{opacity:.7}
+@media (prefers-reduced-motion: reduce){*{animation:none!important;transition:none!important}}
+/* lesson widgets. Semantic colors: blue = pointers / addresses, teal = coordinates m, k, yellow = stride N, red = type error / undefined */
+p code,li code,.body code{overflow-wrap:anywhere}
+#presets{display:flex;flex-wrap:wrap;gap:6px}
+@media (min-width:761px){.lab{grid-template-columns:minmax(0,1fr) 300px}}
+.stack{display:grid;gap:14px;margin-top:14px}
+.scroll{overflow-x:auto}
+.choice{font-size:13.5px;cursor:pointer}
+.listing{font-family:var(--f-mono);font-size:12px;line-height:1.6;width:max-content;min-width:100%}
+.ln{display:flex;gap:10px;align-items:baseline;padding:0 6px;border-radius:5px;white-space:pre}
+.ln .no{color:var(--muted);width:1.6em;text-align:right;flex:none}
+.ln.next{background:color-mix(in oklab, var(--yellow) 18%, var(--panel))}
+.ln.done{color:var(--muted)}
+.ln.bad{color:var(--red)}
+.side{font-size:14px;display:grid;gap:10px}
+.side .sec{border-top:1px solid var(--line);padding-top:8px}
+.side .sec:first-child{border-top:0;padding-top:0}
+.side code{font-size:12px;overflow-wrap:anywhere}
+.side .good{color:var(--green)} .side .bad,.status .bad{color:var(--red)} .status .good{color:var(--green)}
+.numrow{display:flex;gap:6px;margin-top:6px}
+.numrow input{width:7em;font-family:var(--f-mono);font-size:14px;padding:3px 8px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--ink)}
+/* value cards */
+.cards{display:flex;flex-wrap:wrap;gap:8px;align-items:flex-start}
+.card{border:1px solid var(--line);border-radius:8px;padding:5px 7px;background:var(--panel);font-size:11.5px}
+.card.just{border-color:var(--ink);box-shadow:0 0 0 1px var(--ink)}
+.card.use{border-style:dashed;border-color:var(--muted)}
+.card .nm{font-family:var(--f-mono);font-weight:600;font-size:12px}
+.card .ty{font-family:var(--f-mono);color:var(--muted);font-size:10.5px;margin-bottom:3px}
+.g{display:inline-grid;gap:2px}
+.g span{min-width:24px;padding:0 3px;text-align:center;background:var(--stage);border-radius:3px;font-family:var(--f-mono);font-size:11px;line-height:1.7;font-variant-numeric:tabular-nums}
+.g.ptr span{color:var(--blue)}
+.g span.hit{outline:2px solid var(--yellow);outline-offset:-1px}
+.errc{color:var(--red);font-family:var(--f-mono);font-size:11px;padding:4px 6px;border-radius:4px;
+  background:repeating-linear-gradient(45deg,transparent 0 4px,color-mix(in oklab, var(--red) 22%, transparent) 4px 6px)}
+.choice .g{margin-top:3px}
+/* memory map */
+.mapwrap{display:flex;gap:4px;width:max-content}
+.rowlab{display:grid;gap:2px;font-family:var(--f-mono);font-size:9.5px;color:var(--muted);text-align:right}
+.rowlab span{display:flex;align-items:center;justify-content:flex-end;padding-right:2px}
+.map{display:grid;gap:2px}
+.mcell{border:1px solid var(--line);border-radius:3px;background:var(--panel);color:var(--muted);padding:0;font-family:var(--f-mono);font-size:8.5px;display:grid;place-items:center;cursor:default}
+.mcell.fp{background:color-mix(in oklab, var(--blue) 30%, var(--panel));color:var(--ink);border-color:var(--blue)}
+.predicting .mcell{cursor:pointer}
+.predicting .mcell:hover{border-color:var(--yellow)}
+.mcell.good{box-shadow:0 0 0 2px var(--green);border-color:var(--green)}
+.mcell.bad{box-shadow:0 0 0 2px var(--red);border-color:var(--red)}
+.mcell:focus-visible{outline:2px solid var(--blue);outline-offset:1px}
+</style>
+
+<div class="top">
+  <div class="crumb">Tile IR 课程 · <b>指针 tile</b></div>
+  <div class="treebtns"><button class="chip" id="openAll">全部展开</button><button class="chip" id="closeAll">全部收起</button></div>
+</div>
+
+<main>
+<div class="col">
+  <p class="kicker">CUDA Tile IR · Pointer tiles</p>
+  <h1>指针 tile：用 iota、reshape、broadcast、offset 拼出一块地址</h1>
+  <p class="lede">一个 tile 程序要读一整块数据时，先得把这块数据的地址作为一个“指针 tile”算出来。Tile IR 不做隐式广播，所以每一步的形状都要显式对齐。这一课只讲这条流水线：</p>
+  <div class="tex display">\color{#000001}{P} = \operatorname{offset}\big(\operatorname{broadcast}(\operatorname{reshape}(\color{#000001}{A})),\ \text{idx}\big),\qquad \text{idx 由 iota、reshape、broadcast、muli、addi 算出}</div>
+  <p class="prereq"><!--PREREQ--><!--/PREREQ--></p>
+
+  <h2>问题：一个块要读哪 16 个地址</h2>
+  <p>设 A 是一个 16×16 的 <code>f32</code> 矩阵，行主序存放：元素 A[m, k] 在 A 之后第 <span class="tex">\color{#000003}{m}\cdot\color{#000002}{16}+\color{#000003}{k}</span> 个元素处。把它切成 4×4 的 tile，由一个 4×4 的 tile block 网格处理，每个块负责一块。块 (b<sub>x</sub>, b<sub>y</sub>) 怎样写出“我那一块的 16 个地址”？</p>
+  <p>在 Tile IR 里，这些词的意思是：</p>
+  <ul class="plain">
+    <li><b>tile</b>：形状在编译期就确定的、不可变的 N 维数组，类型写作 <code>tile&lt;4x4xi32&gt;</code>。rank 0 的 tile（<code>tile&lt;i32&gt;</code>）就是一个标量。</li>
+    <li><b class="k-blue">指针</b>是 tile 的一种元素类型：<code>ptr&lt;f32&gt;</code> 指向全局内存里一个 <code>f32</code>。kernel 拿到的 A 是一个 rank-0 的 <code>tile&lt;ptr&lt;f32&gt;&gt;</code>。</li>
+    <li><b class="k-blue">指针 tile</b> <code>tile&lt;4x4xptr&lt;f32&gt;&gt;</code> 是 16 个各自独立的指针，可以交给 <code>load_ptr_tko</code> 一次读 16 个地址。</li>
+    <li><code>get_tile_block_id</code> 返回本块在网格里的坐标，每个坐标是一个 rank-0 的 <code>tile&lt;i32&gt;</code>。</li>
+  </ul>
+<pre class="code">%result1, %res_token1 = load_ptr_tko weak %ptr, %mask, %padding token=%token0
+    : tile&lt;ptr&lt;f32&gt;&gt;, tile&lt;i1&gt;, tile&lt;f32&gt; -&gt; tile&lt;f32&gt;, token</pre>
+  <p>上面是规范里 <code>load_ptr_tko</code> 的写法（这个例子的指针是 rank 0），它读指针 tile 指到的每个地址，得到同形状的数据 tile。<code>%mask</code> 是可选的同形状布尔 tile，只读它为真的位置；被屏蔽的位置取 <code>%padding</code> 的值。<code>weak</code> 和 token 属于内存模型：<code>weak</code> 表示这个位置没有并发访问，token 用来给内存操作排序。本课只关心第一个操作数：读之前要先有那个指针 tile。</p>
+  <details class="more"><summary>指针 tile 可以指向任意一组地址</summary><div class="body">
+    <p>Type System 一章（6.5.1）的说明：指针 tile 通常用来对一批位置做 load 或 store；相邻两个指针不必指向相邻的内存，同一个位置甚至可以在一个指针 tile 里出现多次。所以它适合 gather/scatter。代价是编译器只看到 16 个任意地址，看不出“这是一个 stride 为 16 的矩形”。把形状和 stride 交给编译器的写法是 tensor view，见“Tensor View 与 Partition View”。</p>
+    <p>规范要求指针带类型：<code>ptr&lt;E&gt;</code> 记住它指向的元素类型 E，并且不支持嵌套指针（6.3、6.7.4）。</p>
+  </div></details>
+
+  <h2>出处：Programming Model 的两段代码</h2>
+  <p>规范的 Programming Model 一章用两个例子示范这条流水线。3.1.2 节做 128 元素的向量加法：先用 <code>iota</code> 得到 0…127，把标量指针 reshape 成 <code>tile&lt;1xptr&lt;f32&gt;&gt;</code>，再 broadcast 成 128 份相同的 base，最后 <code>offset</code> 逐元素加上 0…127。</p>
+<pre class="code">%offset = iota : tile&lt;128xi32&gt;
+%a_ptr_base_tensor = reshape %a_ptr_base_scalar : tile&lt;ptr&lt;f32&gt;&gt; -&gt; tile&lt;1xptr&lt;f32&gt;&gt;
+%a_ptr = broadcast %a_ptr_base_tensor : tile&lt;1xptr&lt;f32&gt;&gt; -&gt; tile&lt;128xptr&lt;f32&gt;&gt;
+%a_tensor = offset %a_ptr, %offset : tile&lt;128xptr&lt;f32&gt;&gt;, tile&lt;128xi32&gt; -&gt; tile&lt;128xptr&lt;f32&gt;&gt;</pre>
+  <p>四行的类型标注都取自规范。3.2.3 节把同样的套路用到 4096×4096 的行主序 GEMM：块 <code>block_x</code> 的 A tile 行坐标是 <code>block_x * 64 + arange(0, 64)</code>，K 坐标是 <code>arange(0, 64)</code>，偏移是 <span class="tex">\color{#000003}{m}\cdot\color{#000002}{4096}+\color{#000003}{k}</span>。本课的实验台就是这段代码按 16×16 矩阵、4×4 tile 缩小后的样子。</p>
+  <p>写过 Triton 或 NumPy 的人会认出 <code>base + rows[:, None] * stride + cols[None, :]</code> 这种写法。区别在于那里形状不同的数组会被自动广播，Tile IR 不会。</p>
+
+  <h2>四个操作</h2>
+  <p><b>iota</b> 生成一个 rank-1 tile，值从 0 数到 n−1。规范要求元素个数不超过元素类型能表示的最大值。</p>
+  <div class="tex display">\operatorname{iota}_n[i] = i,\qquad 0\le i &lt; n</div>
+  <p><b>reshape</b> 只改变下标方式：概念上先把源 tile 按行主序摊成一维，再按行主序填进新形状。元素个数和元素类型都不变，数据的顺序也不变。记 <span class="tex">\operatorname{ravel}_S</span> 为形状 S 的行主序线性下标（最后一维变化最快），则</p>
+  <div class="tex display">\operatorname{reshape}_{S\to S'}(X)[\,\vec\jmath\,] = X[\,\vec\imath\,]\quad\text{当}\quad \operatorname{ravel}_{S'}(\vec\jmath) = \operatorname{ravel}_{S}(\vec\imath),\qquad |S| = |S'|</div>
+  <details class="more"><summary>行主序 ravel 的公式，以及 rank-0 的例外</summary><div class="body">
+    <p>形状 <span class="tex">S=(s_0,\dots,s_{r-1})</span> 的行主序线性下标是混合进制数：</p>
+    <div class="tex display">\operatorname{ravel}_S(i_0,\dots,i_{r-1}) = \sum_{d=0}^{r-1} i_d \prod_{e&gt;d} s_e</div>
+    <p>规范在 reshape 的定义里说明，行主序只是“按约定”用来定义结果的，不是在规定 tile 在硬件里怎样存放（后半句是推断）。</p>
+    <p>规范把 rank-0 tile 单列为一个例外：标量恰好含一个元素，它可以 reshape 成任何元素个数为 1 的形状，例如规范的例子</p>
+<pre class="code">%cst = constant &lt;i8: 0&gt; : tile&lt;i8&gt;
+%0 = reshape %cst : tile&lt;i8&gt; -&gt; tile&lt;1x1x1xi8&gt;</pre>
+    <p>按上面的公式看，rank-0 的形状是空积，<span class="tex">|()| = 1</span>，所以这个例外和“元素个数不变”是一致的；规范特意写出来，是因为 rank 从 0 变成了任意值。</p>
+  </div></details>
+  <p><b>broadcast</b> 把每个大小为 1 的维复制到目标大小，<b>不改变秩</b>。要改秩，先 reshape。</p>
+  <div class="tex display">\operatorname{broadcast}_{S\to S'}(X)[i_0,\dots,i_{r-1}] = X[i'_0,\dots,i'_{r-1}],\qquad i'_d = \begin{cases} 0 &amp; s_d = 1\\ i_d &amp; s_d = s'_d\end{cases},\qquad s_d\in\{1,\ s'_d\}</div>
+  <p><b>offset</b> 让指针 tile 前进：逐元素地 <span class="tex">\color{#000001}{P}[\vec\imath] = \color{#000001}{\text{ptr}}[\vec\imath] \oplus \text{off}[\vec\imath]</span>，单位是<b>所指元素</b>，不是字节。<code>ptr</code>、<code>offset</code> 和结果三者形状必须相同。</p>
+  <div class="tex display">\text{字节位移} = \text{off}\cdot\operatorname{sizeof}(E),\qquad \operatorname{sizeof}(\texttt{f32}) = 4</div>
+  <details class="more"><summary>offset 的整数解释与溢出</summary><div class="body">
+    <p>规范把 <code>ptr</code> 当作无符号整数，把 <code>offset</code> 当作有符号整数。位移的计算按有符号不得溢出（回绕），指针加法按无符号不得溢出；一旦溢出，<b class="k-red">结果未定义</b>。</p>
+    <p>还有一种更隐蔽的情形发生在 offset 之前。<code>muli</code>、<code>addi</code> 的默认语义是溢出时回绕，这本身有定义。设想把 3.2.3 的矩阵换成 65536×65536：</p>
+    <div class="tex display">m\cdot 65536 = m\cdot 2^{16} &gt; 2^{31}-1 \iff m \ge 2^{15}</div>
+    <p>后一半的行（<span class="tex">m \ge 2^{15} = 32768</span>）偏移超出 <code>i32</code> 的范围，<code>muli</code> 回绕后得到一个完全不同的数（这里是负数），offset 照常把它加到 A 上，指针就指错了地方。4096×4096 的 GEMM 没有这个问题：最大偏移 <span class="tex">4096^2-1 = 16\,777\,215</span> 远小于 <span class="tex">2^{31}-1</span>。</p>
+    <details class="more"><summary>overflow 属性是假设，不是检查</summary><div class="body">
+      <p><code>addi</code>、<code>muli</code> 带一个 <code>overflow</code> 属性，取值 <code>none</code>、<code>no_signed_wrap</code>、<code>no_unsigned_wrap</code>、<code>no_wrap</code>。它告诉编译器“这里不会回绕”，编译器可以据此优化；如果运行时还是回绕了，行为未定义。Tile IR 的整数类型是无符号性中立的（signless），符号只体现在这类属性和个别操作上。</p>
+    </div></details>
+    <p>亚字节类型 <code>f4E2M1FN</code> 另有约束：两个元素共用一个字节，offset 必须是偶数，奇数 offset 是未定义行为。细节见“亚字节类型的打包”。</p>
+  </div></details>
+  <p><b>muli / addi</b> 是逐元素的整数乘法和加法，两个操作数形状必须相同。</p>
+  <p>规范在 Operations 一章开头写明：Tile IR 方言里的操作<b>不做隐式广播</b>，要求操作数同形状的操作，操作数必须显式地 broadcast 或 reshape 成同一形状。它举的例子正是 offset：指针和偏移必须先 reshape 或 broadcast 成同一形状。</p>
+  <details class="more"><summary>为什么规范不做隐式广播</summary><div class="body">
+    <p>规范只陈述了规则，没有给理由。下面是推断。</p>
+    <p>隐式广播要靠一组对齐规则（例如 NumPy 从最后一维开始对齐、缺的维补 1）。每次相加都要套一遍规则，对错要看上下文。Tile IR 是供编译器生成和读取的中间表示，每个 tile 的形状都写在类型里，没有隐式广播时，每条语句的结果形状只由它自己的类型标注决定，类型检查是局部的。代价落在前端：cuTile 之类的前端负责把用户写的自动广播展开成显式的 reshape + broadcast，正如本课实验台里的清单。</p>
+  </div></details>
+  <details class="more"><summary>tile 的每一维都必须是 2 的幂</summary><div class="body">
+    <p>Type System 一章（6.7.7）：tile 的形状必须完全静态，并且只支持 2 的幂的维度。所以 4×4、8×2、1×4 都可以，3×3 不行。iota 的长度、broadcast 的目标形状、reshape 的目标形状都受这条约束；本课实验台的自定义输入也会拒绝不是 2 的幂的 tile 边长。</p>
+    <p>矩阵本身（16、4096）是普通的整数常量，只出现在 stride 里，不受这个限制。</p>
+  </div></details>
+
+  <p>把这些拼起来，块 (b<sub>x</sub>, b<sub>y</sub>) 的指针 tile 是</p>
+  <div class="tex display">\color{#000001}{P}[i,j] = \color{#000001}{A} \oplus \big(\,\color{#000003}{(b_x T + i)}\cdot \color{#000002}{N} + \color{#000003}{(b_y T + j)}\,\big),\qquad 0\le i,j &lt; T</div>
+  <p>其中 T = 4 是 tile 边长，N = 16 是矩阵的行 stride。<span class="tex">\color{#000003}{m_i=b_xT+i}</span> 是行坐标，<span class="tex">\color{#000003}{k_j=b_yT+j}</span> 是列坐标。公式里的“+”在 IR 里要写成一串语句，每一步都要让两边形状相同。</p>
+
+  <h2>实验台</h2>
+  <p>默认例子：16×16 行主序矩阵 A，tile 4×4，块 (b<sub>x</sub>, b<sub>y</sub>) = (2, 1)。清单是按 3.2.3 的写法缩小的构造：<code>m</code> 一支与 3.2.3 逐条对应；3.2.3 里 A 的 K 坐标直接是 arange，这里给它也加上 <code>b_y·4</code>，让块坐标的两个分量都起作用，这是本课的推广。问题是：每条形状语句之后，元素排成什么样？最后的 16 个指针落在内存的哪里？</p>
+  <p>实验台是一个逐条求值的模型：只演示一个块，所有值都立即算出。指针显示为 <code>A⊕n</code>，意思是 A 之后第 n 个 <code>f32</code> 元素；A 本身的数值不重要。用单个值写出整块常量（<code>constant &lt;i32: 16&gt; : tile&lt;4x4xi32&gt;</code>，3.2.3 有同样的写法）时，规范规定整个 tile 的每格都等于这个值（Operations 9.3.3 <code>constant</code>）。</p>
+</div>
+
+<section class="stage" id="lab" aria-label="指针 tile 实验台">
+  <div class="stage-head">
+    <div role="group" aria-label="预设" id="presets"></div>
+    <form id="custom"><input id="customInput" aria-label="自定义：N / T / bx,by 行主序或列主序" spellcheck="false"><button class="chip" type="submit">载入</button></form>
+  </div>
+  <p class="err" id="err" hidden></p>
+  <div class="lab">
+    <div class="pane"><h3>tile kernel（本课构造）· 黄底 = 下一条语句 · 红字 = 类型错误</h3><div class="scroll"><div class="listing" id="listing"></div></div></div>
+    <div class="pane side" id="side"></div>
+  </div>
+  <div class="stack">
+    <div class="pane"><h3>SSA 值 · 实框 = 刚算出 · 虚框 = 下一条的操作数 · A⊕n = A 之后第 n 个 f32</h3><div class="scroll"><div class="cards" id="cards"></div></div></div>
+    <div class="pane" id="mapPane"><h3 id="mapTitle">A 所在的内存 · 每格一个 f32，按地址每 N 个折一行 · 格中数字 = A 之后第几个元素 · 蓝 = 指针 tile 指到的格</h3><div class="scroll"><div class="mapwrap"><div class="rowlab" id="rowlab"></div><div class="map" id="map"></div></div></div></div>
+  </div>
+  <div class="controls">
+    <button class="btn" id="bReset" title="重置">⟲</button>
+    <button class="btn" id="bBack" title="上一步 (←)">← 上一步</button>
+    <button class="btn primary" id="bNext" title="下一步 (→)">下一步 →</button>
+    <button class="btn" id="bEnd">跳到结尾</button>
+    <label class="toggle"><input type="checkbox" id="predict" checked> 先预测</label>
+    <span class="status" id="status" aria-live="polite"></span>
+    <span class="score" id="score"></span>
+  </div>
+</section>
+
+<div class="col">
+  <h2>实验一：块偏移加 stride，得到二维地址 tile</h2>
+  <p>默认程序。<code>m</code> 一支先在 rank 0 上算出 <span class="tex">b_x\cdot 4</span>，reshape 成 <code>tile&lt;1xi32&gt;</code>，broadcast 成 4 份，加上 iota；再 reshape 成一列 <code>tile&lt;4x1xi32&gt;</code>，broadcast 成 4×4，乘 stride。<code>k</code> 一支对称，只是 reshape 成一行 <code>tile&lt;1x4xi32&gt;</code>。两支相加得到元素偏移 <code>%off</code>，再加到 broadcast 过的 A 上。问题：一列 broadcast 成 4×4 和一行 broadcast 成 4×4，结果有什么不同？这 16 个指针在内存里排成什么形状？</p>
+  <div class="loadrow"><button class="chip" data-load="0">在实验台载入实验一</button></div>
+  <p><code>%mb</code> 的第 i 行全是 <span class="tex">\color{#000003}{m_i}</span>：<code>tile&lt;4x1&gt;</code> 的第 1 维大小为 1，broadcast 沿这一维复制，所以每行内部相同。<code>%kb</code> 反过来，每列全是 <span class="tex">\color{#000003}{k_j}</span>，例如 <code>%kb[2][1] = k_1 = 5</code>。于是</p>
+  <div class="tex display">\text{off}[i,j] = \color{#000003}{(8+i)}\cdot\color{#000002}{16} + \color{#000003}{(4+j)},\qquad \text{off}[0,0] = 132,\quad \text{off}[3,2] = 11\cdot 16 + 6 = 182</div>
+  <p>在内存图上，16 个指针是 4 段、每段 4 个连续元素，段与段相隔一个 stride 16：{132…135}、{148…151}、{164…167}、{180…183}，正好是矩阵的第 8–11 行、第 4–7 列。最后一步是单位：<code>%ptr[1][3] = A⊕151</code>，按字节是 A 之后 <span class="tex">151\cdot 4 = 604</span> 字节。offset 只管元素，乘 4 是硬件按 <code>f32</code> 的大小做的。</p>
+
+  <h2>实验二：列主序，stride 换到另一边</h2>
+  <p>同一个块，A 改为列主序存放：A[m, k] 在 A 之后第 <span class="tex">\color{#000003}{m}+\color{#000003}{k}\cdot\color{#000002}{16}</span> 个元素。清单里乘 stride 的那条语句从 <code>m</code> 一支挪到了 <code>k</code> 一支。问题：同样一块 4×4，现在落在内存图的哪里？</p>
+  <div class="loadrow"><button class="chip" data-load="1">在实验台载入实验二</button></div>
+  <p>偏移变成 <span class="tex">(8+i) + (4+j)\cdot 16</span>：左上角是 72，<code>%off[3][2] = 11 + 6·16 = 107</code>，<code>%ptr[1][3] = A⊕121</code>，即 484 字节。内存图上的足迹是第 4–7 行、第 8–11 列：沿 i 方向的 4 个指针现在是连续的，沿 j 方向相隔 16。</p>
+  <p>这不是默认 tile 的简单转置（转置的左上角仍是 132）。准确的关系是</p>
+  <div class="tex display">\text{off}^{\text{列主序}}_{(b_x,b_y)}[i,j] = \text{off}^{\text{行主序}}_{(b_y,b_x)}[j,i]</div>
+  <p>即交换 stride 等于在内存图上关于对角线做镜像：列主序下块 (2, 1) 的足迹，正是行主序下块 (1, 2) 的足迹。读进来的数据 tile 形状不变，仍是 A 的第 8–11 行、第 4–7 列，变的只是这 16 个元素在内存里的位置。</p>
+
+  <h2>实验三：reshape 不是转置</h2>
+  <p>把 iota 生成的 0…7 reshape 成 2×4，再 reshape 成 4×2；另一条路对 2×4 做 <code>permute [1, 0]</code>，结果也是 4×2。最后把 permute 的结果 reshape 回一维。问题：两个 4×2 一样吗？</p>
+  <div class="loadrow"><button class="chip" data-load="2">在实验台载入实验三</button></div>
+  <p>不一样。reshape 保持行主序的数据顺序，2×4 变 4×2 只是把 0…7 重新按每行 2 个排：<code>[[0,1],[2,3],[4,5],[6,7]]</code>。permute 交换两个维度，第 i 行是原来的第 i 列：<code>[[0,4],[1,5],[2,6],[3,7]]</code>，所以 <code>%c[3][0] = 3</code>。把它摊平得到 <code>[0,4,1,5,2,6,3,7]</code>，数据顺序真的变了。</p>
+  <div class="tex display">\operatorname{reshape}: \operatorname{ravel}\ \text{不变};\qquad \operatorname{permute}_{\pi}(X)[\vec\jmath] = X[\vec\imath],\ \ i_{\pi(d)} = j_d</div>
+  <p>同样的区别对指针 tile 一样成立：把 2×4 的指针 tile reshape 成 4×2，16 个地址按行主序原样重排，而 permute 会改变它们的排列。permute 的公式是本课的推断：规范的例子 <code>permute %arg0 [2, 0, 1] : tile&lt;2x4x8xf16&gt; -&gt; tile&lt;8x2x4xf16&gt;</code> 与“结果第 d 维取源的第 π(d) 维”一致；二维的 <code>[1, 0]</code> 无论按哪种方向理解都是转置。</p>
+  <details class="more"><summary>为什么它容易混</summary><div class="body">
+    <p>NumPy 的 <code>reshape</code> 默认也按行主序（C 序），和这里相同；容易出错的是把“形状从 2×4 变成 4×2”当成转置。只看类型，<code>tile&lt;4x2xi32&gt;</code> 分不出是哪一个，必须看产生它的操作。</p>
+  </div></details>
+
+  <h2>实验四：形状不匹配</h2>
+  <p>几条看起来“意思很明显”的语句：把长度 4 的 iota broadcast 到长度 8；把它直接 broadcast 成 4×4；把一个 <code>tile&lt;1xptr&lt;f32&gt;&gt;</code> 直接和长度 4 的偏移做 offset。问题：哪些能通过类型检查？</p>
+  <div class="loadrow"><button class="chip" data-load="3">在实验台载入实验四</button></div>
+  <p>三条都是类型错误。broadcast 4 → 8：第 0 维大小是 4 不是 1，broadcast 不会把 4 个元素复制成 8 个。4 → 4×4：broadcast 不改变秩。offset 的 <code>tile&lt;1xptr&gt;</code> 和 <code>tile&lt;4xi32&gt;</code>：offset 要求形状相同，不会把 1 自动扩成 4。修正都是显式补一步：先 reshape 成 <code>tile&lt;1x4xi32&gt;</code> 再 broadcast，先把 A broadcast 成 <code>tile&lt;4xptr&lt;f32&gt;&gt;</code> 再 offset，后者就是 3.1.2 的写法。</p>
+  <p>真实的编译器遇到第一条类型错误就会拒绝整个模块，这个程序根本不会执行。实验台把它当作逐条的类型检查：出错的语句结果标为红色斜线，不给任何数值，后面的语句照常检查。</p>
+
+  <h2>小结</h2>
+  <p class="takeaway">指针 tile = offset(broadcast(reshape(A)), 偏移)。没有隐式广播：reshape 改秩、不改数据顺序；broadcast 只扩展大小为 1 的维、不改秩；offset 逐元素相加、以元素计、形状必须相同。</p>
+  <div class="tex display">\color{#000001}{P}[i,j] = \color{#000001}{A}\oplus\big(\color{#000003}{m_i}\cdot\color{#000002}{s_m} + \color{#000003}{k_j}\cdot\color{#000002}{s_k}\big),\qquad (s_m,s_k) = \begin{cases}(N,1) &amp; \text{行主序}\\ (1,N) &amp; \text{列主序}\end{cases}</div>
+  <p>四个实验分别对应：一列和一行 broadcast 的方向、stride 决定足迹在内存里的形状、reshape 与 permute 对数据顺序的不同作用、三种形状错误。</p>
+
+  <h2>接下来</h2>
+  <p>手写地址算术的问题在于，形状和 stride 被拆进了十几条整数语句，编译器只看到 16 个任意的指针，也不知道哪些地址越界。Tensor view 把 (指针, 形状, stride) 打包成一个值，partition view 再把它切成 tile，load 只需要给出 tile 下标，见“Tensor View 与 Partition View”。在 K 循环里每次让指针前进 64 个元素，用的是循环携带值，见“循环携带值与分块 GEMM”。<code>f4E2M1FN</code> 的 offset 为什么必须是偶数，见“亚字节类型的打包”。</p>
+
+  <!-- generated by courses/build_nav.py from the course manifest; do not hand-edit -->
+  <nav class="dag" aria-label="课程图"><!--DAGNAV--><div class="row"><span class="lbl">前置</span><span class="none">无，可以直接开始</span></div><div class="row"><span class="lbl">后续</span><a href="https://claude.ai/artifact/7ZCp6ktCCd11G48Z9WtEaG">Tensor View 与 Partition View</a></div><div class="row"><span class="lbl">课程图</span><a href="https://claude.ai/artifact/P6bRuZv252BbRi3M7QFpPj">Tile IR 课程</a></div><!--/DAGNAV--></nav>
+</div>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
+<script id="logic">
+// ---- pure logic: no DOM. A per-statement evaluator for a straight-line Tile IR fragment. ----
+// Values: {shape:[...], elt:'i32'|'ptr<f32>', data:[...] row-major}  or {err:'message'} for ill-typed statements.
+// Pointer data are element offsets from the kernel argument A (A itself = 0).
+const isPow2=n=>Number.isInteger(n)&&n>0&&(n&(n-1))===0;
+const prod=s=>s.reduce((a,b)=>a*b,1);
+const tyStr=(s,e)=>`tile<${s.length?s.join('x')+'x':''}${e}>`;
+function rowStrides(s){ const st=new Array(s.length); let a=1; for(let d=s.length-1;d>=0;d--){ st[d]=a; a*=s[d]; } return st; }
+function unravel(l,s){ const st=rowStrides(s); return s.map((_,d)=>Math.floor(l/st[d])%s[d]); }
+function ravel(ix,s){ const st=rowStrides(s); return ix.reduce((a,v,d)=>a+v*st[d],0); }
+const sameShape=(a,b)=>a.length===b.length&&a.every((v,i)=>v===b[i]);
+const at=(v,ix)=>v.data[ravel(ix,v.shape)];
+
+const KEY={ rp:'重塑与转置', bad:'形状不匹配' };
+function parseInput(src){
+  const s=String(src).trim();
+  if(s===KEY.rp) return {kind:'rp'};
+  if(s===KEY.bad) return {kind:'bad'};
+  const m=/^(\d+)\s*\/\s*(\d+)\s*\/\s*(\d+)\s*[,，]\s*(\d+)\s*(行主序|列主序|row|col)?$/i.exec(s);
+  if(!m) throw new Error('格式是“N / T / bx,by 行主序或列主序”，例如 16 / 4 / 2,1 行主序；也可以输入“重塑与转置”或“形状不匹配”');
+  const N=+m[1],T=+m[2],bx=+m[3],by=+m[4],col=/列|col/i.test(m[5]||'');
+  if(!isPow2(T)) throw new Error(`tile 边长 ${T} 不是 2 的幂；Tile IR 只支持 2 的幂的 tile 维度`);
+  if(T<2||T>8) throw new Error('实验台只画 T = 2、4、8');
+  if(!N||N%T) throw new Error(`N = ${N} 必须是 T = ${T} 的正整数倍，矩阵才能恰好切成 tile`);
+  if(N>32) throw new Error(`N = ${N} 太大，内存图最多画 32×32`);
+  if(bx>=N/T||by>=N/T) throw new Error(`块坐标必须小于 N/T = ${N/T}`);
+  return {kind:'addr',N,T,bx,by,col};
+}
+function cfgText(c){ return c.kind==='rp'?KEY.rp:c.kind==='bad'?KEY.bad:`${c.N} / ${c.T} / ${c.bx},${c.by} ${c.col?'列主序':'行主序'}`; }
+
+// ---- programs ----
+// stmt: {text, op, res:[names], args:[names], to:shape, elt, ...attrs, ask}
+function program(c){
+  const P=[]; const A={shape:[],elt:'ptr<f32>',data:[0]};
+  const add=(text,o)=>P.push({text,...o});
+  if(c.kind==='addr'){
+    const {N,T}=c, t1=`tile<${T}xi32>`, t2=`tile<${T}x${T}xi32>`, tp=`tile<${T}x${T}xptr<f32>>`;
+    const s2=[Math.min(2,T-1),Math.min(1,T-1)];
+    add('%bx, %by, %bz = get_tile_block_id : tile<i32>',{op:'bid',res:['%bx','%by','%bz'],args:[],bid:[c.bx,c.by,0]});
+    add(`%tile_size = constant <i32: ${T}> : tile<i32>`,{op:'const',res:['%tile_size'],args:[],to:[],v:T});
+    add(`%stride = constant <i32: ${N}> : ${t2}`,{op:'const',res:['%stride'],args:[],to:[T,T],v:N});
+    add(`%r = iota : ${t1}`,{op:'iota',res:['%r'],args:[],to:[T]});
+    add('%m0 = muli %bx, %tile_size : tile<i32>',{op:'muli',res:['%m0'],args:['%bx','%tile_size'],to:[]});
+    add('%m0r = reshape %m0 : tile<i32> -> tile<1xi32>',{op:'reshape',res:['%m0r'],args:['%m0'],to:[1]});
+    add(`%m0b = broadcast %m0r : tile<1xi32> -> ${t1}`,{op:'broadcast',res:['%m0b'],args:['%m0r'],to:[T]});
+    add(`%m = addi %m0b, %r : ${t1}`,{op:'addi',res:['%m'],args:['%m0b','%r'],to:[T]});
+    add(`%mr = reshape %m : ${t1} -> tile<${T}x1xi32>`,{op:'reshape',res:['%mr'],args:['%m'],to:[T,1]});
+    add(`%mb = broadcast %mr : tile<${T}x1xi32> -> ${t2}`,{op:'broadcast',res:['%mb'],args:['%mr'],to:[T,T],ask:c.col?undefined:{kind:'grid'}});   // column-major preset: same question as the default, so not asked again
+    if(!c.col) add(`%mo = muli %mb, %stride : ${t2}`,{op:'muli',res:['%mo'],args:['%mb','%stride'],to:[T,T],ask:{kind:'num',at:s2}});
+    add('%k0 = muli %by, %tile_size : tile<i32>',{op:'muli',res:['%k0'],args:['%by','%tile_size'],to:[]});
+    add('%k0r = reshape %k0 : tile<i32> -> tile<1xi32>',{op:'reshape',res:['%k0r'],args:['%k0'],to:[1]});
+    add(`%k0b = broadcast %k0r : tile<1xi32> -> ${t1}`,{op:'broadcast',res:['%k0b'],args:['%k0r'],to:[T]});
+    add(`%k = addi %k0b, %r : ${t1}`,{op:'addi',res:['%k'],args:['%k0b','%r'],to:[T]});
+    add(`%kr = reshape %k : ${t1} -> tile<1x${T}xi32>`,{op:'reshape',res:['%kr'],args:['%k'],to:[1,T]});
+    add(`%kb = broadcast %kr : tile<1x${T}xi32> -> ${t2}`,{op:'broadcast',res:['%kb'],args:['%kr'],to:[T,T],ask:c.col?undefined:{kind:'num',at:s2}});
+    if(c.col) add(`%ko = muli %kb, %stride : ${t2}`,{op:'muli',res:['%ko'],args:['%kb','%stride'],to:[T,T],ask:{kind:'num',at:s2}});
+    if(c.col) add(`%off = addi %mb, %ko : ${t2}`,{op:'addi',res:['%off'],args:['%mb','%ko'],to:[T,T],ask:{kind:'mem',at:[T-1,T-2]}});
+    else add(`%off = addi %mo, %kb : ${t2}`,{op:'addi',res:['%off'],args:['%mo','%kb'],to:[T,T],ask:{kind:'mem',at:[T-1,T-2]}});
+    add('%A1 = reshape %A : tile<ptr<f32>> -> tile<1x1xptr<f32>>',{op:'reshape',res:['%A1'],args:['%A'],to:[1,1]});
+    add(`%Ab = broadcast %A1 : tile<1x1xptr<f32>> -> ${tp}`,{op:'broadcast',res:['%Ab'],args:['%A1'],to:[T,T]});
+    add(`%ptr = offset %Ab, %off : ${tp}, ${t2} -> ${tp}`,{op:'offset',res:['%ptr'],args:['%Ab','%off'],to:[T,T],ask:{kind:'bytes',at:[1,T-1]}});
+    return {P,env0:{'%A':A},N,sig:'entry @a_tile_ptrs(%A: tile<ptr<f32>>) {'};
+  }
+  if(c.kind==='rp'){
+    add('%v = iota : tile<8xi32>',{op:'iota',res:['%v'],args:[],to:[8]});
+    add('%a = reshape %v : tile<8xi32> -> tile<2x4xi32>',{op:'reshape',res:['%a'],args:['%v'],to:[2,4],ask:{kind:'grid'}});
+    add('%b = reshape %a : tile<2x4xi32> -> tile<4x2xi32>',{op:'reshape',res:['%b'],args:['%a'],to:[4,2],ask:{kind:'grid'}});
+    add('%c = permute %a [1, 0] : tile<2x4xi32> -> tile<4x2xi32>',{op:'permute',res:['%c'],args:['%a'],to:[4,2],perm:[1,0],ask:{kind:'num',at:[3,0]}});
+    add('%d = reshape %c : tile<4x2xi32> -> tile<8xi32>',{op:'reshape',res:['%d'],args:['%c'],to:[8],ask:{kind:'num',at:[2]}});
+    return {P,env0:{},N:0,sig:'entry @reshape_vs_permute() {'};
+  }
+  // shape errors
+  add('%r = iota : tile<4xi32>',{op:'iota',res:['%r'],args:[],to:[4]});
+  add('%w = broadcast %r : tile<4xi32> -> tile<8xi32>',{op:'broadcast',res:['%w'],args:['%r'],to:[8],ask:{kind:'legal',opts:[
+    {id:'rep',label:'合法：[0,1,2,3,0,1,2,3]'},{id:'dup',label:'合法：[0,0,1,1,2,2,3,3]'},{id:'err',label:'类型错误'}],legal:null}});
+  add('%x = broadcast %r : tile<4xi32> -> tile<4x4xi32>',{op:'broadcast',res:['%x'],args:['%r'],to:[4,4],ask:{kind:'legal',opts:[
+    {id:'rows',label:'合法：每一行都是 [0,1,2,3]'},{id:'cols',label:'合法：每一列都是 [0,1,2,3]'},{id:'err',label:'类型错误'}],legal:null}});
+  add('%r1 = reshape %r : tile<4xi32> -> tile<1x4xi32>',{op:'reshape',res:['%r1'],args:['%r'],to:[1,4]});
+  add('%x2 = broadcast %r1 : tile<1x4xi32> -> tile<4x4xi32>',{op:'broadcast',res:['%x2'],args:['%r1'],to:[4,4]});
+  add('%A1 = reshape %A : tile<ptr<f32>> -> tile<1xptr<f32>>',{op:'reshape',res:['%A1'],args:['%A'],to:[1]});
+  add('%p_bad = offset %A1, %r : tile<1xptr<f32>>, tile<4xi32> -> tile<4xptr<f32>>',{op:'offset',res:['%p_bad'],args:['%A1','%r'],to:[4],ask:{kind:'legal',opts:[
+    {id:'auto',label:'合法：自动扩成 A⊕0 … A⊕3'},{id:'one',label:'合法：只得到 A⊕0'},{id:'err',label:'类型错误'}],legal:null}});
+  add('%Ab = broadcast %A1 : tile<1xptr<f32>> -> tile<4xptr<f32>>',{op:'broadcast',res:['%Ab'],args:['%A1'],to:[4]});
+  add('%p = offset %Ab, %r : tile<4xptr<f32>>, tile<4xi32> -> tile<4xptr<f32>>',{op:'offset',res:['%p'],args:['%Ab','%r'],to:[4],ask:{kind:'legal',opts:[
+    {id:'elem',label:'合法：A 之后第 0、1、2、3 个元素'},{id:'byte',label:'合法：A 之后第 0、1、2、3 个字节'},{id:'err',label:'类型错误'}],legal:'elem'}});
+  return {P,env0:{'%A':A},N:16,sig:'entry @shape_errors(%A: tile<ptr<f32>>) {'};
+}
+
+// ---- evaluator ----
+function evalStmt(env,s){
+  const E=msg=>({err:msg});
+  const arg=i=>env[s.args[i]];
+  for(const a of s.args){ const v=env[a]; if(!v) return E(`${a} 未定义`); if(v.err) return E(`${a} 本身是类型错误`); }
+  switch(s.op){
+    case 'bid': return null;
+    case 'const': return {shape:s.to,elt:'i32',data:new Array(prod(s.to)).fill(s.v)};
+    case 'iota': { const n=s.to[0]; return {shape:[n],elt:'i32',data:Array.from({length:n},(_,i)=>i)}; }
+    case 'muli': case 'addi': {
+      const x=arg(0),y=arg(1);
+      if(!sameShape(x.shape,y.shape)) return E(`${s.op} 的两个操作数形状不同：${tyStr(x.shape,x.elt)} 与 ${tyStr(y.shape,y.elt)}`);
+      if(!sameShape(x.shape,s.to)) return E(`结果类型与操作数形状不符`);
+      const f=s.op==='muli'?(a,b)=>Math.imul(a,b):(a,b)=>(a+b)|0;   // i32, default wrap-around
+      return {shape:x.shape,elt:'i32',data:x.data.map((a,i)=>f(a,y.data[i]))};
+    }
+    case 'reshape': {
+      const x=arg(0);
+      if(prod(x.shape)!==prod(s.to)) return E(`reshape 不能改变元素个数：${prod(x.shape)} → ${prod(s.to)}`);
+      return {shape:s.to,elt:x.elt,data:x.data.slice()};          // row-major order is kept as is
+    }
+    case 'broadcast': {
+      const x=arg(0);
+      if(x.shape.length!==s.to.length) return E(`broadcast 不改变秩：源是 rank ${x.shape.length}，结果是 rank ${s.to.length}；先 reshape`);
+      for(let d=0;d<s.to.length;d++) if(x.shape[d]!==s.to[d]&&x.shape[d]!==1) return E(`broadcast 只扩展大小为 1 的维：第 ${d} 维是 ${x.shape[d]}，不能变成 ${s.to[d]}`);
+      const n=prod(s.to), data=new Array(n);
+      for(let l=0;l<n;l++){ const ix=unravel(l,s.to).map((v,d)=>x.shape[d]===1?0:v); data[l]=x.data[ravel(ix,x.shape)]; }
+      return {shape:s.to,elt:x.elt,data};
+    }
+    case 'permute': {
+      const x=arg(0), p=s.perm;
+      if(x.shape.length<2) return E('permute 的源至少是 rank 2');
+      if(p.length!==x.shape.length||[...p].sort().some((v,i)=>v!==i)) return E('permutation 必须恰好列出每个维一次');
+      const to=p.map(d=>x.shape[d]); if(!sameShape(to,s.to)) return E(`结果形状应为 ${tyStr(to,x.elt)}`);
+      const n=prod(to), data=new Array(n);
+      for(let l=0;l<n;l++){ const j=unravel(l,to), i=[]; p.forEach((d,k)=>{ i[d]=j[k]; }); data[l]=x.data[ravel(i,x.shape)]; }
+      return {shape:to,elt:x.elt,data};
+    }
+    case 'offset': {
+      const p=arg(0), o=arg(1);
+      if(!sameShape(p.shape,o.shape)||!sameShape(p.shape,s.to)) return E(`offset 要求 ptr、offset、结果形状相同：${tyStr(p.shape,p.elt)}、${tyStr(o.shape,o.elt)}、${tyStr(s.to,p.elt)}`);
+      return {shape:p.shape,elt:p.elt,data:p.data.map((a,i)=>a+o.data[i])};
+    }
+  }
+  throw new Error('unknown op '+s.op);
+}
+function explain(s,v){
+  if(s.op==='bid') return `块坐标 (bx, by, bz) = (${s.bid.join(', ')})`;
+  if(v&&v.err) return v.err;
+  switch(s.op){
+    case 'const': return s.to.length?`单值常量：每格都是 ${s.v}`:`标量 ${s.v}`;
+    case 'iota': return `iota：0 … ${s.to[0]-1}`;
+    case 'muli': return '逐元素相乘（i32，默认溢出回绕）';
+    case 'addi': return '逐元素相加（i32，默认溢出回绕）';
+    case 'reshape': return `元素数 ${prod(s.to)} 不变，行主序顺序不变，只换下标方式`;
+    case 'broadcast': return '大小为 1 的维沿该维复制，秩不变';
+    case 'permute': return `结果第 d 维取源的第 [${s.perm.join(', ')}][d] 维`;
+    case 'offset': return '逐元素 ptr ⊕ offset，单位是 f32 元素';
+  }
+  return '';
+}
+function trace(c){
+  const {P,env0,N,sig}=program(c);
+  const states=[{env:{...env0},k:0}];
+  let env={...env0};
+  P.forEach((s,i)=>{
+    let out;
+    if(s.op==='bid'){ out=null; env={...env}; s.res.forEach((r,j)=>env[r]={shape:[],elt:'i32',data:[s.bid[j]]}); }
+    else { out=evalStmt(env,s); env={...env,[s.res[0]]:out}; }
+    states[i].note=explain(s,out);
+    states.push({env,k:i+1});
+  });
+  states[states.length-1].done=true;
+  return {cfg:c,P,states,N,sig};
+}
+// what the learner must answer before statement i runs (null = no question)
+function answerOf(T,i){
+  const s=T.P[i]; if(!s||!s.ask) return null;
+  const v=T.states[i+1].env[s.res[0]], a=s.ask;
+  if(a.kind==='num') return {kind:'num',val:at(v,a.at)};
+  if(a.kind==='mem') return {kind:'mem',val:at(v,a.at)};
+  if(a.kind==='bytes') return {kind:'bytes',val:4*at(v,a.at)};
+  if(a.kind==='legal') return {kind:'legal',val:v.err?'err':a.legal};
+  if(a.kind==='grid'){ const opts=gridOptions(T,i); return {kind:'grid',val:opts.find(o=>o.data.join()===v.data.join()).id,opts}; }
+}
+// candidate result grids for a reshape / broadcast question (correct one plus look-alikes), fixed shuffled order
+function gridOptions(T,i){
+  const s=T.P[i], x=T.states[i].env[s.args[0]], to=s.to, n=prod(to), o=[];
+  const fill=f=>Array.from({length:n},(_,l)=>f(unravel(l,to)));
+  if(s.op==='broadcast'){             // source is a column T x 1
+    o.push({id:'rowconst',data:fill(([r])=>x.data[r])});
+    o.push({id:'colconst',data:fill(([,q])=>x.data[q])});
+    o.push({id:'onecol',data:fill(([r,q])=>q===0?x.data[r]:0)});
+  } else {                            // reshape of row-major data
+    o.push({id:'rowmajor',data:x.data.slice()});
+    // look-alike: read the source in column-major order and fill the target in column-major order
+    const cs=x.shape.length===2?x.shape:[x.data.length,1], colFlat=[];
+    for(let q=0;q<cs[1];q++) for(let r=0;r<cs[0];r++) colFlat.push(x.data[r*cs[1]+q]);
+    o.push({id:'colmajor',data:fill(([r,q])=>colFlat[q*to[0]+r])});
+    if(x.shape.length===2&&to[0]===x.shape[1]&&to[1]===x.shape[0]) o.push({id:'transpose',data:fill(([r,q])=>x.data[q*x.shape[1]+r])});
+  }
+  const uniq=[]; o.forEach(z=>{ if(!uniq.some(u=>u.data.join()===z.data.join())) uniq.push(z); });
+  const rot=(i*5+1)%uniq.length; return uniq.slice(rot).concat(uniq.slice(0,rot)).map(z=>({...z,shape:to}));
+}
+
+// ---- oracle: independent closed forms and nested-array implementations ----
+function closedOff(c,i,j){ const m=c.bx*c.T+i, k=c.by*c.T+j; return c.col?m+k*c.N:m*c.N+k; }
+function nest(flat,shape){ if(!shape.length) return flat[0]; const n=prod(shape.slice(1)); return Array.from({length:shape[0]},(_,i)=>nest(flat.slice(i*n,(i+1)*n),shape.slice(1))); }
+function flatten(x){ return Array.isArray(x)?x.flatMap(flatten):[x]; }
+function getN(x,ix){ return ix.reduce((a,i)=>a[i],x); }
+function chunk(list,shape){ if(!shape.length) return list[0]; const n=list.length/shape[0]; return Array.from({length:shape[0]},(_,i)=>chunk(list.slice(i*n,(i+1)*n),shape.slice(1))); }
+function allIdx(shape){ let out=[[]]; for(const s of shape){ const nx=[]; out.forEach(p=>{ for(let i=0;i<s;i++) nx.push([...p,i]); }); out=nx; } return out; }
+function oracleLegal(op,from,to,other){
+  if(op==='broadcast') return from.length===to.length&&from.every((s,d)=>s===1||s===to[d]);
+  if(op==='offset') return sameShape(from,other)&&sameShape(from,to);
+  if(op==='reshape') return prod(from)===prod(to);
+}
+const PRESET_SRC=['16 / 4 / 2,1 行主序','16 / 4 / 2,1 列主序',KEY.rp,KEY.bad];
+function selfTest(){
+  const fails=[], ok=(c,m)=>{ if(!c) fails.push(m); };
+  const finalPtr=T=>T.states.at(-1).env['%ptr'];
+  // 1. statement-by-statement simulation vs closed form, presets + random configs
+  const cfgs=[parseInput(PRESET_SRC[0]),parseInput(PRESET_SRC[1])];
+  let seed=7; const rnd=n=>{ seed=(Math.imul(seed,1103515245)+12345)>>>0; return (seed>>>8)%n; };
+  for(let t=0;t<300;t++){ const T=[2,4,8][rnd(3)], q=1+rnd(Math.floor(32/T)), N=T*q; cfgs.push(parseInput(`${N} / ${T} / ${rnd(q)},${rnd(q)} ${rnd(2)?'列主序':'行主序'}`)); }
+  for(const c of cfgs){
+    const T=trace(c), P=finalPtr(T);
+    ok(P&&!P.err&&sameShape(P.shape,[c.T,c.T]),'ptr shape '+cfgText(c));
+    for(let i=0;i<c.T;i++) for(let j=0;j<c.T;j++) ok(at(P,[i,j])===closedOff(c,i,j),`closed form ${cfgText(c)} [${i},${j}]`);
+    ok(Object.values(T.states.at(-1).env).every(v=>!v.err),'no type errors '+cfgText(c));
+    // column-major footprint = mirrored row-major footprint of block (by,bx)
+    if(c.col){ const r=finalPtr(trace({...c,col:false,bx:c.by,by:c.bx})); for(let i=0;i<c.T;i++) for(let j=0;j<c.T;j++) ok(at(P,[i,j])===at(r,[j,i]),'mirror '+cfgText(c)); }
+    for(let i=0;i<T.P.length;i++){ const a=answerOf(T,i); if(a&&a.kind==='grid') ok(a.opts.filter(o=>o.id===a.val).length===1&&a.opts.length>=2,'grid options '+i); }
+  }
+  // 2. reshape / broadcast / permute vs nested-array implementations on random shapes
+  for(let t=0;t<300;t++){
+    const r=1+rnd(3), sh=Array.from({length:r},()=>[1,2,4][rnd(3)]), n=prod(sh), data=Array.from({length:n},()=>rnd(100));
+    const X={shape:sh,elt:'i32',data}, nested=nest(data,sh);
+    // reshape to a random factorisation of n
+    const to=[]; let rest=n; while(rest>1&&to.length<3){ const f=[2,4].filter(f=>rest%f===0); if(!f.length) break; const g=f[rnd(f.length)]; to.push(g); rest/=g; } if(rest>1||!to.length) to.push(rest);
+    const Y=evalStmt({'%x':X},{op:'reshape',args:['%x'],to});
+    const Yn=chunk(flatten(nested),to);
+    ok(allIdx(to).every(ix=>at(Y,ix)===getN(Yn,ix)),'reshape vs flatten-unflatten '+sh+'->'+to);
+    // broadcast: expand random size-1 dims
+    const bt=sh.map(s=>s===1?[1,2,4][rnd(3)]:s), B=evalStmt({'%x':X},{op:'broadcast',args:['%x'],to:bt});
+    ok(allIdx(bt).every(ix=>at(B,ix)===getN(nested,ix.map((v,d)=>sh[d]===1?0:v))),'broadcast '+sh+'->'+bt);
+    // permute (rank >= 2): random permutation; check element mapping X[i] -> Y[j] with i[perm[d]] = j[d]
+    if(r>=2){ const perm=[...Array(r).keys()].sort(()=>rnd(2)-0.5); const pt=perm.map(d=>sh[d]);
+      const Z=evalStmt({'%x':X},{op:'permute',args:['%x'],to:pt,perm});
+      ok(allIdx(sh).every(i=>at(Z,perm.map(d=>i[d]))===getN(nested,i)),'permute '+sh+' '+perm); }
+  }
+  // spec example: permute [2,0,1] on 2x4x8 -> 8x2x4 ; rank-0 reshape to 1x1x1
+  { const X={shape:[2,4,8],elt:'f16',data:new Array(64).fill(0)}; const Z=evalStmt({'%x':X},{op:'permute',args:['%x'],to:[8,2,4],perm:[2,0,1]}); ok(!Z.err&&Z.shape.join()==='8,2,4','permute spec example'); }
+  { const Z=evalStmt({'%x':{shape:[],elt:'i8',data:[0]}},{op:'reshape',args:['%x'],to:[1,1,1]}); ok(!Z.err,'rank-0 reshape'); }
+  // 3. legality verdicts of experiment 4 against the independent rules
+  { const T=trace(parseInput(KEY.bad));
+    T.P.forEach((s,i)=>{ const env=T.states[i].env, v=T.states[i+1].env[s.res[0]];
+      if(s.op==='iota') return;
+      const from=env[s.args[0]].shape, other=s.args[1]?env[s.args[1]].shape:null;
+      ok(!v.err===oracleLegal(s.op,from,s.to,other),'legality '+s.text); });
+    const verdicts=T.P.map((s,i)=>T.states[i+1].env[s.res[0]].err?'bad':'ok').join();
+    ok(verdicts==='ok,bad,bad,ok,ok,ok,bad,ok,ok','exp4 verdicts '+verdicts);
+    ok(answerOf(T,1).val==='err'&&answerOf(T,2).val==='err'&&answerOf(T,6).val==='err'&&answerOf(T,8).val==='elem','exp4 answers');
+    ok(T.states.at(-1).env['%p'].data.join()==='0,1,2,3','exp4 %p');
+    ok(T.states.at(-1).env['%x2'].data.join()==='0,1,2,3,0,1,2,3,0,1,2,3,0,1,2,3','exp4 %x2 rows'); }
+  // 4. numbers quoted in the prose
+  { const T=trace(parseInput(PRESET_SRC[0])), E=T.states.at(-1).env;
+    ok(E['%m'].data.join()==='8,9,10,11'&&E['%k'].data.join()==='4,5,6,7','m,k');
+    ok(at(E['%kb'],[2,1])===5,'kb[2][1]=5');
+    ok(at(E['%off'],[0,0])===132&&at(E['%off'],[3,2])===182,'off 132 / 182');
+    ok(at(E['%ptr'],[1,3])===151&&151*4===604,'ptr[1][3]=151, 604 bytes');
+    ok([...E['%ptr'].data].sort((a,b)=>a-b).join()==='132,133,134,135,148,149,150,151,164,165,166,167,180,181,182,183','row-major footprint');
+    for(let i=0;i<4;i++) for(let j=0;j<4;j++) ok(at(E['%mb'],[i,j])===E['%m'].data[i],'mb rows constant');
+    const asks=T.P.map((_,i)=>answerOf(T,i)).filter(Boolean).map(a=>a.kind+':'+a.val).join(' ');
+    ok(asks==='grid:rowconst num:160 num:5 mem:182 bytes:604','default asks '+asks); }
+  { const T=trace(parseInput(PRESET_SRC[1])), E=T.states.at(-1).env;
+    ok(at(E['%off'],[0,0])===72&&at(E['%off'],[3,2])===107,'col 72 / 107');
+    ok(at(E['%ptr'],[1,3])===121&&121*4===484,'col ptr[1][3]=121, 484 bytes');
+    const fp=[...E['%ptr'].data]; ok(fp.every(a=>Math.floor(a/16)>=4&&Math.floor(a/16)<=7&&a%16>=8&&a%16<=11)&&fp.length===16,'col footprint rows 4-7 cols 8-11');
+    const asks=T.P.map((_,i)=>answerOf(T,i)).filter(Boolean).map(a=>a.kind+':'+a.val).join(' ');
+    ok(asks==='num:80 mem:107 bytes:484','col asks '+asks); }
+  { const T=trace(parseInput(KEY.rp)), E=T.states.at(-1).env;
+    ok(E['%b'].data.join()==='0,1,2,3,4,5,6,7'&&E['%c'].data.join()==='0,4,1,5,2,6,3,7','b,c data');
+    ok(at(E['%c'],[3,0])===3&&E['%d'].data[2]===1,'c[3][0]=3, d[2]=1');
+    const asks=T.P.map((_,i)=>answerOf(T,i)).filter(Boolean).map(a=>a.kind+':'+a.val).join(' ');
+    ok(asks==='grid:rowmajor grid:rowmajor num:3 num:1','rp asks '+asks);
+    const g=answerOf(T,2).opts.map(o=>o.id).sort().join(); ok(g==='colmajor,rowmajor,transpose','rp grid options '+g); }
+  ok(4096*4096-1===16777215&&16777215<2**31-1&&65536*65536===2**32,'overflow numbers');
+  return fails;
+}
+if(typeof module!=='undefined'&&!globalThis.document){ const f=selfTest(); console.log(f.length?'FAIL\n'+f.slice(0,20).join('\n'):'self-test ok: closed form vs simulation on 2 presets + 300 random configs; reshape/broadcast/permute vs nested arrays on 300 random shapes; exp4 legality vs independent rules; all quoted numbers');
+  for(const s of PRESET_SRC){ const T=trace(parseInput(s)); console.log(s,'| stmts',T.P.length,'| asks',T.P.map((_,i)=>answerOf(T,i)).map((a,i)=>a?i+':'+a.kind+'='+a.val:'').filter(Boolean).join(' ')); } }
+</script>
+<script>
+const $=s=>document.querySelector(s);
+const TEXCOL={'#000001':'var(--blue)','#000002':'var(--yellow)','#000003':'var(--teal)','#000004':'var(--red)'};
+function renderTex(){
+  document.querySelectorAll('.tex').forEach(el=>{
+    const tex=el.dataset.src||el.textContent; el.dataset.src=tex;
+    if(window.katex){ try{ katex.render(tex,el,{output:'mathml',colorIsTextColor:true,displayMode:el.classList.contains('display'),throwOnError:false});
+      el.querySelectorAll('[mathcolor]').forEach(n=>{const c=TEXCOL[n.getAttribute('mathcolor').toLowerCase()]; if(c){n.removeAttribute('mathcolor'); n.style.color=c;}}); return; }catch(e){} }
+    el.textContent=tex;
+  });
+}
+$('#openAll').addEventListener('click',()=>document.querySelectorAll('details.more').forEach(d=>d.open=true));
+$('#closeAll').addEventListener('click',()=>document.querySelectorAll('details.more').forEach(d=>d.open=false));
+
+const PRESETS=[{name:'默认：行主序',src:PRESET_SRC[0]},{name:'列主序',src:PRESET_SRC[1]},{name:'reshape 与 permute',src:PRESET_SRC[2]},{name:'形状不匹配',src:PRESET_SRC[3]}];
+let T,k=0,score={ok:0,n:0},flash=null;
+const presetBox=$('#presets');
+PRESETS.forEach((p,j)=>{const b=document.createElement('button');b.className='chip';b.textContent=p.name;b.dataset.p=j;b.addEventListener('click',()=>load(p.src));presetBox.append(b)});
+document.querySelectorAll('[data-load]').forEach(b=>b.addEventListener('click',()=>{load(PRESETS[+b.dataset.load].src);$('#lab').scrollIntoView({behavior:'smooth',block:'start'})}));
+$('#custom').addEventListener('submit',e=>{e.preventDefault();load($('#customInput').value)});
+
+function load(src){
+  let c; try{ c=parseInput(src); }catch(err){ const e=$('#err'); e.textContent=err.message; e.hidden=false; return; }
+  $('#err').hidden=true; T=trace(c); $('#customInput').value=cfgText(c);
+  k=0; score={ok:0,n:0}; flash=null;
+  presetBox.querySelectorAll('.chip').forEach(b=>b.setAttribute('aria-pressed',String(PRESETS[+b.dataset.p].src===cfgText(c))));
+  render();
+}
+const last=()=>T.states.length-1;
+const predicting=()=>$('#predict').checked&&k<last()&&!!T.P[k].ask;
+const esc=s=>String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+const ixs=a=>a.map(v=>`[${v}]`).join('');
+function cellTxt(v,x){ return v.elt.startsWith('ptr')?`A⊕${x}`:String(x); }
+function gridHtml(v,hit){
+  const sh=v.shape, cols=sh.length?sh[sh.length-1]:1;
+  const hl=hit?ravel(hit,sh):-1;
+  return `<span class="g${v.elt.startsWith('ptr')?' ptr':''}" style="grid-template-columns:repeat(${cols},auto)">`+v.data.map((x,l)=>`<span${l===hl?' class="hit"':''}>${cellTxt(v,x)}</span>`).join('')+'</span>';
+}
+function render(){
+  const s=T.states[k], pred=predicting(), st=T.P[k], prevSt=k>0?T.P[k-1]:null;
+  $('#lab').classList.toggle('predicting',pred);
+  // listing
+  const lines=[`<div class="ln"><span class="no"></span><span>${esc(T.sig)}</span></div>`];
+  T.P.forEach((p,i)=>{ const v=i<k?T.states[i+1].env[p.res[0]]:null;
+    const cl=i===k?' next':(i<k?(v&&v.err?' bad':' done'):'');
+    lines.push(`<div class="ln${cl}"><span class="no">${i}</span><span>  ${esc(p.text)}</span></div>`); });
+  lines.push('<div class="ln"><span class="no"></span><span>  return</span></div><div class="ln"><span class="no"></span><span>}</span></div>');
+  $('#listing').innerHTML=lines.join('');
+  // value cards
+  const ask=pred?st.ask:null, justRes=prevSt?prevSt.res:[], useArgs=st&&!s.done?st.args:[];
+  const names=Object.keys(s.env);
+  $('#cards').innerHTML=names.map(n=>{ const v=s.env[n];
+    const cl='card'+(justRes.includes(n)?' just':'')+(useArgs.includes(n)?' use':'');
+    if(v.err) return `<div class="${cl}"><div class="nm">${esc(n)}</div><div class="errc">类型错误</div></div>`;
+    const hit=flash&&flash.cell&&justRes.includes(n)?flash.cell:null;
+    return `<div class="${cl}"><div class="nm">${esc(n)}</div><div class="ty">${esc(tyStr(v.shape,v.elt))}</div>${gridHtml(v,hit)}</div>`; }).join('');
+  // memory map
+  const mp=$('#mapPane'); mp.hidden=!T.N;
+  if(T.N){
+    const N=T.N, cell=N>16?15:22;
+    let ptrV=null; names.forEach(n=>{ const v=s.env[n]; if(v&&!v.err&&v.elt.startsWith('ptr')&&n!=='%A'&&v.data.length>1) ptrV=v; });
+    const fp=new Set(ptrV?ptrV.data:[]);
+    $('#map').style.gridTemplateColumns=`repeat(${N},${cell}px)`;
+    $('#map').innerHTML=Array.from({length:N*N},(_,a)=>{
+      let cl='mcell'; if(fp.has(a)) cl+=' fp';
+      if(flash&&flash.kind==='mem'){ if(a===flash.ans) cl+=' good'; else if(a===flash.guess) cl+=' bad'; }
+      return `<button type="button" class="${cl}" data-a="${a}" style="height:${cell}px" ${pred&&ask.kind==='mem'?'':'tabindex="-1"'} aria-label="A 之后第 ${a} 个元素">${N>16?'':a}</button>`; }).join('');
+    $('#rowlab').innerHTML=Array.from({length:N},(_,r)=>`<span style="height:${cell}px">${r*N}</span>`).join('');
+    $('#mapTitle').textContent=`A 所在的内存 · 每格一个 f32，按地址每 ${N} 个折一行，行首 = 该行第一个元素的序号${N>16?'':' · 格中数字 = A 之后第几个元素'} · 蓝 = 当前指针 tile 指到的格`;
+  }
+  // side pane
+  let h='';
+  if(s.done){
+    const fin=T.P.filter((p,i)=>T.states[i+1].env[p.res[0]].err).length;
+    h+=`<div class="sec"><h3>结束</h3>${T.cfg.kind==='bad'?`<span class="bad">${fin} 条语句类型错误</span>：真实编译器会拒绝整个模块。`:T.cfg.kind==='rp'?'reshape 保持行主序数据顺序；permute 交换维度。':`<code>%ptr</code> 的 ${T.cfg.T*T.cfg.T} 个指针都已算出，蓝格是它们在内存里的位置。`}</div>`;
+  } else {
+    h+=`<div class="sec"><h3>下一条语句（第 ${k} 行）</h3><code>${esc(st.text)}</code></div>`;
+    if(pred){
+      const a=st.ask, r=st.res[0];
+      h+='<div class="sec"><h3>先预测</h3>';
+      if(a.kind==='grid'){ const opts=answerOf(T,k).opts; h+=`<code>${esc(r)}</code> 的值是哪一个？<div class="choices">`+opts.map(o=>`<button type="button" class="choice" data-g="${o.id}">${gridHtml({shape:o.shape,elt:'i32',data:o.data})}</button>`).join('')+'</div>'; }
+      else if(a.kind==='num') h+=`<code>${esc(r)}${ixs(a.at)}</code> = ?<form class="numrow" id="numForm"><input id="numIn" inputmode="numeric" aria-label="你的答案" autocomplete="off"><button class="btn" type="submit">确定</button></form>`;
+      else if(a.kind==='mem') h+=`<code>${esc(r)}${ixs(a.at)}</code> 是 A 之后第几个元素？在下方内存图上选出它。`;
+      else if(a.kind==='bytes'){ const v=T.states[k].env; const offv=at(v[st.args[1]],a.at); const opts=[offv,4*offv,8*offv];
+        h+=`<code>${esc(r)}${ixs(a.at)}</code> 的字节地址比 A 多多少？<div class="choices">`+opts.map(x=>`<button type="button" class="choice" data-b="${x}">${x} 字节</button>`).join('')+'</div>'; }
+      else if(a.kind==='legal') h+='这条语句能通过类型检查吗？结果是？<div class="choices">'+a.opts.map(o=>`<button type="button" class="choice" data-l="${o.id}">${esc(o.label)}</button>`).join('')+'</div>';
+      h+='</div>';
+    }
+  }
+  if(k>0){
+    const pv=T.states[k].env[prevSt.res[0]];
+    h+=`<div class="sec"><h3>刚才 · 第 ${k-1} 行</h3>${pv&&pv.err?'<span class="bad">':''}${esc(T.states[k-1].note)}${pv&&pv.err?'</span>':''}`;
+    if(flash) h+=`<br>${flash.ok?'<span class="good">✓ 对了</span>':`<span class="bad">✗ 你的答案：${esc(flash.guessTxt)}</span>`}，答案：${esc(flash.ansTxt)}`;
+    h+='</div>';
+  }
+  $('#side').innerHTML=h;
+  // controls
+  $('#bBack').disabled=k===0; $('#bNext').disabled=k>=last(); $('#bEnd').disabled=k>=last();
+  $('#bNext').textContent=pred?'不答，直接看答案 →':'下一步 →';
+  $('#status').textContent=`第 ${k}/${last()} 步`;
+  $('#score').textContent=score.n?`预测 ${score.ok}/${score.n}`:'';
+  const ni=$('#numIn'); if(ni&&!matchMedia('(hover: none)').matches) ni.focus({preventScroll:true});
+}
+const LEGALTXT=id=>{ const o=T.P[k].ask.opts.find(o=>o.id===id); return o?o.label:id; };
+function answer(guess){
+  if(!predicting()) return;
+  const a=answerOf(T,k), st=T.P[k], okk=String(guess)===String(a.val);
+  let guessTxt=String(guess), ansTxt=String(a.val);
+  if(a.kind==='grid'){ guessTxt='另一种排列'; ansTxt='实框中的排列'; }
+  if(a.kind==='legal'){ guessTxt=LEGALTXT(guess); ansTxt=LEGALTXT(a.val); }
+  if(a.kind==='bytes'){ guessTxt+=' 字节'; ansTxt+=' 字节'; }
+  if(a.kind==='mem'){ guessTxt='第 '+guess+' 个'; ansTxt='第 '+a.val+' 个'; }
+  score.n++; if(okk) score.ok++;
+  flash={ok:okk,kind:a.kind,guess:+guess,ans:a.val,guessTxt,ansTxt,cell:st.ask.at||null};
+  k++; render();
+}
+$('#side').addEventListener('click',e=>{ const b=e.target.closest('[data-g],[data-b],[data-l]'); if(!b) return; answer(b.dataset.g||b.dataset.b||b.dataset.l); });
+$('#side').addEventListener('submit',e=>{ e.preventDefault(); const v=$('#numIn').value.trim(); if(!/^-?\d+$/.test(v)){ $('#numIn').setCustomValidity('请输入一个整数'); $('#numIn').reportValidity(); return; } answer(+v); });
+$('#map').addEventListener('click',e=>{ const b=e.target.closest('.mcell'); if(!b||!predicting()||T.P[k].ask.kind!=='mem') return; answer(+b.dataset.a); });
+function step(d){ flash=null; k=Math.max(0,Math.min(last(),k+d)); render(); }
+$('#bNext').addEventListener('click',()=>step(1));
+$('#bBack').addEventListener('click',()=>step(-1));
+$('#bReset').addEventListener('click',()=>{k=0;flash=null;score={ok:0,n:0};render()});
+$('#bEnd').addEventListener('click',()=>{flash=null;k=last();render()});
+$('#predict').addEventListener('change',()=>{flash=null;render()});
+document.addEventListener('keydown',e=>{ if(e.target.closest('input,textarea'))return; if(e.key==='ArrowRight')step(1); if(e.key==='ArrowLeft')step(-1); });
+renderTex();
+load(PRESETS[0].src);
+</script>

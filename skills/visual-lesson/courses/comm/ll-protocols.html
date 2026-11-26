@@ -1,0 +1,901 @@
+<meta charset="utf-8">
+<title>Simple、LL 与 LL128</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Noto+Sans+SC:wght@400;500;700&family=Noto+Serif+SC:wght@600;900&display=swap">
+<style>
+/* Layout: one reading column (≤720px) interleaved with wide "stage" widgets (≤1080px); sticky top bar */
+/* Semantic colors: blue = data, yellow = flag / step, teal = judged usable by the receiver,
+   red = stale data (previous lap) read as if new, green = correct prediction */
+:root{
+  --bg:#f3f5f6; --panel:#ffffff; --stage:#e9eef1; --ink:#1a1e23; --muted:#5a6570; --line:#d3dae0;
+  --blue:#1b7aa0; --yellow:#a07400; --teal:#0d7c66; --red:#c0392b; --green:#3b8226; --brown:#985a1c;
+  --f-body:"Noto Sans SC", -apple-system, "PingFang SC", system-ui, sans-serif;
+  --f-head:"Noto Serif SC", "Songti SC", serif;
+  --f-mono:"JetBrains Mono", ui-monospace, Menlo, monospace;
+}
+@media (prefers-color-scheme: dark){ :root:not([data-theme="light"]){
+  --bg:#101317; --panel:#171b21; --stage:#0b0e11; --ink:#e7e5e0; --muted:#97a1ab; --line:#29303a;
+  --blue:#58c4dd; --yellow:#f0d25a; --teal:#5cd0b3; --red:#fc6255; --green:#83c167; --brown:#d1955b; color-scheme:dark } }
+:root[data-theme="dark"]{
+  --bg:#101317; --panel:#171b21; --stage:#0b0e11; --ink:#e7e5e0; --muted:#97a1ab; --line:#29303a;
+  --blue:#58c4dd; --yellow:#f0d25a; --teal:#5cd0b3; --red:#fc6255; --green:#83c167; --brown:#d1955b; color-scheme:dark }
+
+body{background:var(--bg);color:var(--ink);font-family:var(--f-body);font-size:16px;line-height:1.75;
+  padding-left:max(16px, env(safe-area-inset-left, 0px));padding-right:max(16px, env(safe-area-inset-right, 0px))}
+body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top, 0px);z-index:10;background:var(--bg)}
+.top{position:sticky;top:env(safe-area-inset-top, 0px);z-index:5;background:var(--bg);border-bottom:1px solid var(--line);
+  display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;justify-content:space-between;padding-block:10px;max-width:1080px;margin:0 auto}
+.crumb{font-size:13px;color:var(--muted);letter-spacing:.04em}
+.crumb b{color:var(--ink);font-weight:500}
+main{max-width:1080px;margin:0 auto;padding-block:8px 80px}
+.col{max-width:720px;margin:0 auto}
+.kicker{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--blue);margin:40px 0 4px}
+h1{font-family:var(--f-head);font-weight:900;font-size:clamp(30px,5vw,44px);line-height:1.2;margin:0 0 12px;text-wrap:balance}
+h2{font-family:var(--f-head);font-weight:600;font-size:22px;margin:48px 0 8px;text-wrap:balance}
+h3{font-size:12px;font-weight:500;letter-spacing:.1em;color:var(--muted);margin:0 0 8px}
+p{margin:10px 0}
+.lede{font-size:18px;color:var(--muted)}
+code,.mono{font-family:var(--f-mono);font-size:.9em}
+p code,li code,.body code{overflow-wrap:anywhere}
+.tex.display{display:block;overflow-x:auto;padding:6px 0;margin:6px 0;font-size:1.12em}
+math{font-family:"STIX Two Math","Cambria Math","Latin Modern Math",math}
+.k-blue{color:var(--blue)} .k-yellow{color:var(--yellow)} .k-teal{color:var(--teal)} .k-red{color:var(--red)}
+.takeaway{border-top:2px solid var(--ink);border-bottom:1px solid var(--line);padding:10px 0;margin:24px 0;font-weight:500}
+pre.code{font-family:var(--f-mono);font-size:13px;line-height:1.6;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 12px;overflow-x:auto}
+ul.plain{padding-left:1.2em;margin:8px 0} ul.plain li{margin:4px 0}
+.loadrow{margin:12px 0 4px}
+table.tbl{border-collapse:collapse;font-size:14px;margin:10px 0;min-width:100%}
+table.tbl th,table.tbl td{border-bottom:1px solid var(--line);padding:4px 8px;text-align:left;white-space:nowrap}
+table.tbl th{font-weight:500;color:var(--muted);font-size:13px}
+.tblwrap{overflow-x:auto}
+
+/* content tree */
+details.more{margin:10px 0;border-left:1px solid var(--line);padding-left:14px}
+details.more>summary{cursor:pointer;list-style:none;color:var(--blue);font-weight:500;font-size:15px;padding:2px 0;display:flex;gap:8px;align-items:baseline}
+details.more>summary::-webkit-details-marker{display:none}
+details.more>summary::before{content:"+";font-family:var(--f-mono);color:var(--muted);width:1ch;flex:none}
+details.more[open]>summary::before{content:"−"}
+details.more>summary:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+details.more>.body{padding:2px 0 6px}
+details.more>.body>p:first-child{margin-top:4px}
+details.more details.more>summary{font-size:14.5px}
+.treebtns{display:flex;gap:6px}
+
+/* stage widget (stepper) */
+.stage{background:var(--stage);border:1px solid var(--line);border-radius:14px;padding:18px;margin:24px 0;position:relative}
+.stage-head{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:14px}
+#presets{display:flex;flex-wrap:wrap;gap:6px}
+.chip{font:inherit;font-size:13px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:4px 10px;cursor:pointer}
+.chip[aria-pressed="true"]{border-color:var(--blue);color:var(--blue)}
+.chip:focus-visible,.btn:focus-visible,.choice:focus-visible,input:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+#custom{display:flex;gap:6px;flex:1 1 260px;min-width:0}
+#custom input{flex:1;min-width:0;font-family:var(--f-mono);font-size:13px;padding:4px 8px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--ink)}
+.err{color:var(--red);font-size:13px;margin:0 0 10px}
+.pane{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px;min-width:0}
+.lab{display:grid;grid-template-columns:minmax(0,1fr) 280px;gap:14px;align-items:start}
+@media (max-width:760px){.lab{grid-template-columns:minmax(0,1fr)}}
+.choices{display:grid;gap:6px;grid-template-columns:repeat(auto-fill,minmax(76px,1fr))}
+.choices .wide{grid-column:1/-1}
+.choice{font:inherit;font-family:var(--f-mono);font-size:14px;text-align:center;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:6px 8px;cursor:default}
+.choice.wide{font-family:var(--f-body);text-align:left}
+.predicting .choice{cursor:pointer}
+.predicting .choice:hover{border-color:var(--yellow)}
+.choice.fired{border-color:var(--ink);box-shadow:0 0 0 1px var(--ink)}
+.choice.good{border-color:var(--green);box-shadow:0 0 0 2px var(--green)}
+.choice.bad{border-color:var(--red);box-shadow:0 0 0 2px var(--red)}
+.controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:16px}
+.btn{font:inherit;font-size:14px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:5px 12px;cursor:pointer}
+.btn.primary{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.btn:disabled{opacity:.4;cursor:default}
+.toggle{display:flex;gap:6px;align-items:center;font-size:14px;margin-left:4px}
+.status{flex:1 1 220px;font-size:14px;color:var(--muted);min-width:0}
+.status .good{color:var(--green)} .status .bad{color:var(--red)}
+.score{font-family:var(--f-mono);font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
+.prereq{font-size:13px;color:var(--muted);margin:-2px 0 0}
+.prereq:empty{display:none}
+.prereq a,.dag a{color:var(--blue)}
+.dag{margin-top:56px;border-top:1px solid var(--line);padding-top:14px;display:grid;gap:6px;font-size:13px;color:var(--muted)}
+.dag .row{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline}
+.dag .lbl{min-width:3.5em}
+.dag .none{opacity:.7}
+@media (prefers-reduced-motion: reduce){*{animation:none!important;transition:none!important}}
+
+/* lesson widget: receive slots as 8-byte words, 16 words (128 B) per row */
+.run{margin:0 0 16px}
+.run:last-child{margin-bottom:0}
+.run.idle{opacity:.55}
+.rhead{display:flex;flex-wrap:wrap;gap:2px 12px;align-items:baseline;font-size:13px;margin-bottom:4px}
+.rhead .nm{font-weight:700;font-size:14px}
+.rhead .meta{color:var(--muted);font-family:var(--f-mono);font-size:12px}
+.scroll{overflow-x:auto;padding-bottom:4px}
+.grid{display:grid;grid-template-columns:repeat(16,24px);gap:2px;width:max-content}
+.w{position:relative;height:30px;border:1px solid var(--line);border-radius:4px;background:color-mix(in oklab, var(--muted) 14%, var(--panel));
+  font-family:var(--f-mono);font-size:10px;line-height:1;display:flex;flex-direction:column;align-items:center;justify-content:center;color:var(--muted);box-sizing:border-box}
+.w.new{background:color-mix(in oklab, var(--blue) 30%, var(--panel));color:var(--ink)}
+.w.pad{background:transparent;border-style:dashed}
+.w .f{font-size:10px;color:var(--muted)}
+.w .f.cur{color:var(--yellow);font-weight:600}
+.w.flagw{border:2px solid var(--yellow)}
+.w.arr{box-shadow:0 0 0 2px var(--ink);z-index:1}
+.w.ok::after{content:"";position:absolute;left:1px;right:1px;bottom:-5px;height:3px;border-radius:2px;background:var(--teal)}
+.w.stale{background:color-mix(in oklab, var(--red) 35%, var(--panel));color:var(--ink)}
+.grid.ll .w:nth-child(odd){border-top-right-radius:0;border-bottom-right-radius:0;margin-right:-1px}
+.grid.ll .w:nth-child(even){border-top-left-radius:0;border-bottom-left-radius:0;margin-right:3px}
+.grid.ll{column-gap:0;row-gap:3px}
+.tailbox{display:inline-flex;gap:8px;align-items:center;margin-top:6px;font-family:var(--f-mono);font-size:12px}
+.tailbox .tv{border:2px solid var(--yellow);border-radius:4px;padding:1px 6px;color:var(--muted)}
+.tailbox .tv.cur{color:var(--yellow);font-weight:600}
+.tailbox .tv.arr{box-shadow:0 0 0 2px var(--ink)}
+.rfoot{font-family:var(--f-mono);font-size:12px;color:var(--muted);margin-top:6px}
+.rfoot .u{color:var(--teal)} .rfoot .s{color:var(--red)}
+.legend{display:flex;flex-wrap:wrap;gap:4px 12px;font-size:12px;color:var(--muted);margin:0 0 10px}
+.legend i{display:inline-block;width:12px;height:12px;border-radius:3px;vertical-align:-2px;margin-right:4px;border:1px solid var(--line)}
+.who{font-size:14px;margin:0 0 8px}
+.calc{font-size:13px;line-height:1.7;margin-top:12px;border-top:1px solid var(--line);padding-top:8px}
+.calc .no{color:var(--red)} .calc .yes{color:var(--teal)}
+.sum{margin-top:10px;font-size:12.5px;overflow-x:auto}
+.sum table{border-collapse:collapse;width:100%}
+.sum th,.sum td{border-bottom:1px solid var(--line);padding:2px 4px;text-align:right;font-family:var(--f-mono);white-space:nowrap}
+.sum th:first-child,.sum td:first-child{text-align:left}
+.sum th{font-family:var(--f-body);font-weight:500;color:var(--muted)}
+</style>
+
+<div class="top">
+  <div class="crumb">分布式通信课程 · <b>Simple、LL 与 LL128</b></div>
+  <div class="treebtns"><button class="chip" id="openAll">全部展开</button><button class="chip" id="closeAll">全部收起</button></div>
+</div>
+
+<main>
+<div class="col">
+  <p class="kicker">NCCL · 协议</p>
+  <h1>Simple、LL 与 LL128：数据到了没有</h1>
+  <p class="lede">数据写进对端的缓冲区之后，接收方要判断它是不是已经完整到达。NCCL 有三种做法：等一个计数器（Simple），每 16 字节一行、8 字节数据配两个 4 字节 flag（LL），每 120 字节数据配一个 8 字节 flag（LL128）。三种做法在线上字节数、延迟和对硬件的要求上各有代价。</p>
+  <p class="prereq"><!--PREREQ-->前置：<a href="https://claude.ai/artifact/AGnnpWYjxSMwKS2G2BdPgo">连接 FIFO：step 计数与 8 槽信用</a><!--/PREREQ--></p>
+
+  <h2>问题：480 字节，也要等一次 fence 和一次计数</h2>
+  <p>同一个 ring AllReduce，NCCL 编译了三份 kernel，区别只在 <code>Primitives</code> 的协议模板参数（<code>src/device/all_reduce.h</code>）：</p>
+<pre class="code">struct RunWorkColl&lt;ncclFuncAllReduce, T, RedOp, NCCL_ALGO_RING, NCCL_PROTO_LL&gt;    { ... runRing&lt;T, RedOp, ProtoLL&gt;(...); };
+struct RunWorkColl&lt;ncclFuncAllReduce, T, RedOp, NCCL_ALGO_RING, NCCL_PROTO_LL128&gt; { ... runRing&lt;T, RedOp, ProtoLL128&gt;(...); };
+// Simple 版本用 ProtoSimple&lt;ALLREDUCE_CHUNKSTEPS/ALLREDUCE_SLICESTEPS, ALLREDUCE_SLICESTEPS&gt;</pre>
+  <p>算法代码（谁发给谁、发几轮）完全相同，不同的是每一次 send / recv 在底层怎样告诉对方“数据到了”。“连接 FIFO：step 计数与 8 槽信用”讲的是 Simple 的做法：发送方写完整个 slice，<code>fence.acq_rel.sys</code>，再把 <span class="k-yellow">tail</span> 计数写到接收方；接收方轮询到 <span class="tex">\color{#000002}{\mathrm{tail}} \ge \mathrm{step} + S</span> 才去读数据（<span class="tex">S</span> = 一个 slice 占的 step 数）。</p>
+  <p>大消息时这很划算：一个 slice 可能有几百 KiB，只多写 8 字节的计数。小消息时就不划算了。假设一个 rank 每一步只需要转发 480 字节，它仍要做完整的三件事：</p>
+  <ul class="plain">
+    <li>480 字节写出去；</li>
+    <li>fence：等这些写入对系统可见，才能继续；</li>
+    <li>tail 写出去，接收方看到它，再回头读那 480 字节。</li>
+  </ul>
+  <p>fence 和 tail 是两段串行的延迟，跟数据量无关。NCCL 自己的代价模型给每种协议每一步记的硬件延迟（<code>src/tuning/cost_model.cc</code>，NVLink 上的 ring，单位 µs）是：</p>
+  <div class="tblwrap"><table class="tbl">
+    <tr><th>NVLink · Ring</th><th>LL</th><th>LL128</th><th>Simple</th></tr>
+    <tr><td>hwLatencies（每步）</td><td>0.6</td><td>1.9</td><td>3.4</td></tr>
+    <tr><td>带宽系数（<code>ring.cc</code>）</td><td>× 0.5</td><td>× 0.92</td><td>× 1</td></tr>
+  </table></div>
+  <p>LL 每步的延迟不到 Simple 的五分之一，代价是带宽减半。这一课讲这张表背后的机制：接收方怎样在<b>不等计数器</b>的情况下知道数据到了。</p>
+  <details class="more"><summary>代价模型的完整形状</summary><div class="body">
+    <p><code>ncclTuningGetTime</code>（<code>src/tuning/tuning_general.cc</code>）给每个 (算法, 协议) 组合算一个时间，取最小者：</p>
+    <div class="tex display">t = \text{lat}\cdot \text{latCount} + \frac{\text{nBytes}}{1000\cdot \text{bw}},\qquad \text{lat 单位 µs},\ \text{bw 单位 GB/s}</div>
+    <p>ring 的 lat 是 <code>baseLatencies</code>（Ring 一行：LL 6.6、LL128 14.0、Simple 8.4）加上每一步的 <code>hwLatencies</code> 乘以步数（<code>ring.cc</code>）。带宽一项：LL 取 <code>min(llMaxBw, busBw * .5)</code>，LL128 取 <code>busBw * 0.92</code>（源码注释写着 <code>120.0/128.0</code>）并受每通道上限约束。所以小消息时 lat 项占优，LL 胜出；大消息时 bytes/bw 项占优，Simple 或 LL128 胜出。</p>
+    <p>注意 LL128 的 base latency 是三者中最高的。实验台的模型不包含这一点：真实 LL128 以 warp 为单位，每次写满 2 KiB。</p>
+  </div></details>
+
+  <h2>来源：把“到了”写进数据本身</h2>
+  <p>Simple 的计数器之所以需要 fence，是因为数据和计数是两次独立的写入，接收方看到计数时必须保证数据也已经可见。LL（Low Latency）换了一个思路：既然问题出在“两次写入”，那就只写一次。每一次存储同时带上数据和一个 <span class="k-yellow">flag</span>，接收方读到 flag 对了，同一次存储里的数据自然也到了，不需要 fence，也不需要计数。</p>
+  <p>代价是 flag 本身也要占带宽。LL 每 16 字节一行：8 字节数据 + 两个 4 字节 flag，线上字节翻倍；LL128 把比例降到 8/128，前提是同一 warp 里 8 个 lane 各写 16 字节、合起来的那 128 字节在对端整体可见，不会被拆开。</p>
+  <p>这两种协议都出自 NVIDIA 的 NCCL 团队，公开资料里没找到专门描述它们的论文，先后顺序可以从 release notes 看出来。LL 加入得较早：NCCL 2.3.7 的 release notes 已经在为多节点“微调 LL threshold”。LL128 晚一些，NCCL 2.5.6 的 release notes（页面日期 2019 年 11 月）写的是 “Added the LL128 Protocol for better performance on small operations”。同一版本还加入了按代价模型在算法和协议之间切换的 tuning，也就是开头那张 hwLatencies 表所属的代价模型。<code>NCCL_PROTO</code> 也是从 2.5 起可以在 <code>LL</code>、<code>LL128</code>、<code>Simple</code> 中选择。用 RDMA write 把消息直接写进对端缓冲区、让接收方轮询内存来发现到达，这种做法也不是 NCCL 首创：MPI 在 InfiniBand 上早就这样做，例如 Liu、Wu、Kini、Wyckoff、Panda 在 ICS 2003 发表的 MVAPICH 设计（“High Performance RDMA-Based MPI Implementation over InfiniBand”）。</p>
+  <p>和“连接 FIFO：step 计数与 8 槽信用”的关系：三种协议用同样的 8 槽环形结构（每种协议一块自己的缓冲）和同一套 step / head 计数。发送方写之前仍然要等 <span class="tex">\mathrm{head} + 8 \ge \mathrm{step} + 1</span>，接收方读完仍然写回 head。变的只是“接收方怎样知道可以读了”这一半：Simple 看 tail，LL / LL128 看 flag，LL 的代码里根本没有 tail。</p>
+  <details class="more"><summary>LL 发送方仍然等 head</summary><div class="body">
+    <p><code>prims_ll.h</code> 的 <code>waitSend</code>：</p>
+<pre class="code">while (sendConnHeadCache + NCCL_STEPS &lt; sendConnHead + 1) {
+  sendConnHeadCache = *sendConnHeadPtr;
+  ...
+}</pre>
+    <p>这正是 Simple 的发送条件，<span class="tex">S = 1</span>：LL 每一步就是一个 slice。接收方 <code>postRecv</code> 里 <code>*recvConnHeadPtr = recvConnHead += 1</code> 归还一个槽。flag 解决的是“数据到了没有”，head 解决的是“槽空了没有”，两件事互不替代。</p>
+  </div></details>
+  <p>NVLink、PCIe 这些互连本身怎样传输写请求，是“高性能网络与互联”课程的内容。这里只需要一个前提：一次较宽的存储能不能作为一个整体被对端看到，取决于平台。LL 的源码注释（下面引用）只假设 8 字节写是原子的。</p>
+
+  <h2>定义：三种判定</h2>
+  <p>设接收方当前要读第 step 步的槽。三种协议的“可以读了”分别是：</p>
+  <div class="tex display">\begin{aligned}
+  \text{Simple}:&amp;\quad \text{整个 slice 可读} \iff \color{#000002}{\mathrm{tail}} \ge \mathrm{step}+S\\
+  \text{LL}:&amp;\quad \text{第 } l \text{ 行的 8 字节可读} \iff \color{#000002}{\mathrm{flag1}_l} = \color{#000002}{\mathrm{flag2}_l} = \mathrm{step}+1\\
+  \text{LL128}:&amp;\quad \text{第 } l \text{ 行的 120 字节可读} \iff \color{#000002}{\mathrm{flag}_l} = \mathrm{step}+1
+  \end{aligned}</div>
+  <p>flag 的值是 <span class="tex">\mathrm{step}+1</span>，不是布尔值。LL 的 <code>recvFlag(i)</code> 返回 <code>NCCL_LL_FLAG(recvStep[i] + 1)</code>，LL128 的返回 <code>recvStep[i] + 1</code>。判定是逐行独立的：Simple 只有一个判定（整个 slice），LL 和 LL128 每行一个。</p>
+  <p>线上字节 <span class="tex">W</span> 和数据占比 <span class="tex">\eta</span>（数据字节 / 线上字节）由每行的组成直接算出来。消息长 <span class="tex">n</span> 字节：</p>
+  <div class="tex display">W_{\text{Simple}} = n + 8,\qquad W_{\text{LL}} = 16\cdot\frac{n}{8} = 2n,\qquad W_{\text{LL128}} = 128\cdot\left\lceil\frac{n}{120}\right\rceil</div>
+  <div class="tex display">\eta_{\text{LL}} = \frac{\color{#000001}{8}}{16} = \frac12,\qquad \eta_{\text{LL128}} \xrightarrow{\ n\to\infty\ } \frac{\color{#000001}{120}}{128} = \frac{15}{16} = 93.75\%</div>
+  <p>Simple 的 8 字节是 tail 计数；三种协议都要回送 head，这部分流量没有计入。</p>
+
+  <h3 style="margin-top:20px">LL：16 字节一行，两个 flag</h3>
+  <p>LL 的一行是 <code>union ncclLLFifoLine</code>（<code>src/include/nccl_device/impl/ll__types.h</code>）：</p>
+<pre class="code">union ncclLLFifoLine {
+  // Flags follow data so that a partial network receive cannot expose a flag before its data. This assumes
+  // contiguous network writes or eight-byte write atomicity.
+  struct { uint32_t data1; uint32_t flag1; uint32_t data2; uint32_t flag2; };
+  uint64_t v[2];
+  int4 i4;
+};</pre>
+  <p>发送方用一条 <code>st.volatile.global.v4.u32</code> 把 <span class="k-blue">data1</span>、<span class="k-yellow">flag1</span>、<span class="k-blue">data2</span>、<span class="k-yellow">flag2</span> 一次写出。接收方用 <code>ld.volatile.global.v4.u32</code> 读整行，循环到两个 flag 都对：</p>
+<pre class="code">do {
+  asm volatile("ld.volatile.global.v4.u32 {%0,%1,%2,%3}, [%4];" ...);
+} while ((flag1 != flag) || (flag2 != flag));
+uint64_t val64 = data1 + (((uint64_t)data2) &lt;&lt; 32);</pre>
+  <p>为什么一行要两个 flag？注释说明了假设：只依赖 <b>8 字节写的原子性</b>（或者网络按顺序连续写入）。16 字节的存储在路上可能裂成两个 8 字节，各自带一个 flag，各自能自证到达。如果只有一个 flag，裂开后 flag 那一半先到，另一半的数据就会被当成已到。</p>
+  <details class="more"><summary>“flags follow data”：flag 放在高地址那一半</summary><div class="body">
+    <p>每个 8 字节里 data 在低 4 字节、flag 在高 4 字节。注释的另一种情形是网络接收方按地址顺序连续写入：如果写到一半被打断，已写入的总是一个前缀。flag 在每 8 字节的末尾，所以前缀里能看到的 flag，它前面的 data 一定也已经写入。两种保证（8 字节原子，或按地址连续）任一成立，判定都是安全的。</p>
+  </div></details>
+  <details class="more"><summary>flag 为什么是 step + 1</summary><div class="body">
+    <p>源码直接写 <code>recvStep[i] + 1</code>，没有注释说明。一个合理的推测：缓冲区刚分配时 flag 字段大概率是 0，如果第 0 步的 flag 是 0，接收方会把从未写过的行当成已到。加 1 之后第 0 步期待 1，初始的 0 不会匹配。（这是推断，不是源码注释。）</p>
+  </div></details>
+  <details class="more"><summary>flag 回绕与 NCCL_LL_CLEAN_MASK</summary><div class="body">
+    <p>LL 的 flag 是 32 位：<code>#define NCCL_LL_FLAG(a) ((uint32_t)(a))</code>，step 是 64 位，所以 flag 每 <span class="tex">2^{32}</span> 步回绕一次。如果某一行很久没被写过（小消息只写槽的前几行），它残留的旧 flag 有可能恰好等于回绕后的新 flag。</p>
+    <p>NCCL 的对策写在 <code>incSend</code> 里：</p>
+<pre class="code">// LL Cleanup : write all flags in the slice to make sure we don't have
+// data corruption when flag loops over.
+if ((sendStep[i] &amp; NCCL_LL_CLEAN_MASK) == NCCL_LL_CLEAN_MASK) {
+  for (int o = offset; o &lt; stepLines; o += nthreads) storeLL(sendPtr(i) + o, 0, sendFlag(i));
+}</pre>
+    <p><code>NCCL_LL_CLEAN_MASK = 0x7ffffff8</code>。条件成立当且仅当 step 的第 3 到第 30 位全为 1：每 <span class="tex">2^{31}</span> 步出现一次，连续 8 步，正好覆盖 8 个槽各一次（<code>device.h</code> 里有 <code>static_assert(NCCL_LL_CLEAN_MASK % NCCL_STEPS == 0)</code>）。这 8 步里发送方把槽中没装数据的行也写上当前 flag。推论：任何一行的 flag 距今不超过约 <span class="tex">2^{31}</span> 步，而相等需要相差 <span class="tex">2^{32}</span> 的整数倍，所以不会误认。（这个推论是从代码推出来的，源码只给了注释里的目的。）</p>
+    <p>头文件还有一个 <code>TEST_LL_CLEANUP</code> 宏，把 flag 改成模 <code>0x100</code>，让回绕在测试里很快发生。</p>
+  </div></details>
+
+  <h3 style="margin-top:20px">LL128：128 字节一行，一个 flag</h3>
+  <p>LL128 的一行 128 字节由一个 warp 里相邻的 8 个 lane 共同写出，每个 lane 用一条 <code>st.volatile.global.v2.u64</code> 写 16 字节（<code>op128.h</code> 的 <code>store128</code>）。<code>tid % 8 == 7</code> 的 lane 是 flag 线程，它的第二个 8 字节写 flag（<code>prims_ll128.h</code>）：</p>
+<pre class="code">store128(ptr + u * WARP_SIZE, v[u], flagThread ? flag : v[u + 1]);</pre>
+  <p>于是一行 = 15 个 8 字节数据 + 1 个 8 字节 flag，常量写在 <code>ll128__types.h</code>：<code>NCCL_LL128_LINESIZE 128</code>、<code>NCCL_LL128_DATAELEMS (NCCL_LL128_LINEELEMS - 1)</code>。接收方只检查 flag 线程读到的那个 8 字节。</p>
+  <p>只检查一个 flag 就放行整行的另外 120 字节，前提是这 128 字节作为一个整体可见：flag 可见时同一行的数据也都可见。NCCL 把它当作平台相关的性质处理：只在满足条件的平台上默认启用 LL128（大致是：节点内要求 NVLink 直连或只经过一个中间 GPU，计算能力至少 7.0）。NCCL 文档对 <code>NCCL_PROTO</code> 的说明是：在不支持 LL128 的平台上启用它可能导致数据损坏。</p>
+  <details class="more"><summary>LL128 在 warp 里的布局</summary><div class="body">
+    <p>每个 lane 一次处理 8 个 <code>uint64_t</code>（<code>NCCL_LL128_SHMEM_ELEMS_PER_THREAD 8</code>），分 4 次 <code>store128</code>（循环变量 u = 0, 2, 4, 6），每次写到 <code>ptr + u * WARP_SIZE</code>，相邻两次相隔 64 个 <code>uint64_t</code>，即 512 字节。一次 store128 里 32 个 lane 正好写出连续的 512 字节，也就是 4 行；4 次一共 16 行、2048 字节，其中 1920 字节是数据：</p>
+    <div class="tex display">\texttt{WireWordPerSlice} = 32\times 8 = 256\ \text{words},\qquad \texttt{DataEltPerSlice} = (256 - 256/16)\cdot\tfrac{8}{\text{sizeof}(T)}</div>
+    <p>接收方以 warp 为单位等待：同一个 warp 把 16 行都读一遍，任何一个 flag 线程看到的 flag 不对，<code>__any_sync</code> 就让整个 warp 重读；全部对了以后，再把 16 行重新读一遍才使用。源码没有注释这次重读的原因；一个合理的解释是，第一遍里其他 lane 读数据的时刻可能早于 flag 线程看到新 flag 的时刻。</p>
+    <p>两个推论。第一，消费粒度实际是 2 KiB 而不是 128 字节：实验台按行判定只是模型。第二，发送循环不看元素个数，总是写满 4 次 store128，<code>waitSend</code> 报告的字节数也是 <code>WireWordPerSlice</code> 的整数倍，所以一个 warp 哪怕只有几十字节要发，线上也是 2 KiB。这很可能是 LL128 小消息延迟高于 LL 的原因之一（推断，源码没有这样说）。</p>
+    <details class="more"><summary>数据在寄存器里的排列</summary><div class="body">
+      <p>flag 线程每 16 字节只能带 8 字节数据，所以源数据不是按顺序一行一行填的。<code>loadRegsBegin</code> 用下标 <code>g * WARP_SIZE - 4 * (g / 2) + wid - (g % 2) * (wid / 8)</code> 读 16 字节单元，flag 线程在奇数 g 上不读；<code>loadRegsFinish</code> 再把 flag 线程的后一半数据挪到空出来的寄存器。结果是：消息的字节顺序和线上 128 字节行的顺序并不一一对应。实验台把消息的第 <span class="tex">120l</span> 到 <span class="tex">120l+119</span> 字节画在第 <span class="tex">l</span> 行，是简化。</p>
+    </div></details>
+  </div></details>
+  <details class="more"><summary>NCCL 在哪些平台默认启用 LL128</summary><div class="body">
+    <p><code>NCCL_PROTO</code> 没有显式要求 LL128 时，<code>isLL128Enabled</code>（<code>src/tuning/cost_model.cc</code>）决定是否启用，条件大意：</p>
+    <ul class="plain">
+      <li>节点内路径不差于 <code>PATH_NVB</code>（NVLink，或经过一个中间 GPU 的 NVLink）；</li>
+      <li>跨节点路径：sm90 及以上（Rubin 还要求驱动版本足够新）且 <code>NCCL_LL128_C2C</code> 未关闭时不差于 <code>PATH_PXN</code>，否则不差于 <code>PATH_PXB</code>；</li>
+      <li>计算能力至少 7.0；不同计算能力的 GPU 混用时要求都在 9.0 以上；</li>
+      <li>排除一个特例：sm90 + CUDA 11.8 + ring AllReduce + 2 个 rank。</li>
+    </ul>
+    <p>文档对默认值的描述是：支持 LL128 的平台上等价于 <code>LL,LL128,Simple</code>，否则是 <code>LL,Simple</code>。</p>
+  </div></details>
+  <details class="more"><summary>跨节点时 LL128 也写 tail</summary><div class="body">
+    <p>当连接挂着 <code>connFifo</code>（也就是另一端是主机上的 proxy 线程，例如走网络时），LL128 的 <code>postSend</code> 会先 <code>__threadfence_system()</code>（sm90 以下用 <code>__threadfence()</code>），再写 tail。proxy 在 <code>net.cc</code> 里看到 tail 之后，如果缓冲区在主机内存、又没有 GPUDirect RDMA，还要把每行的 flag 再检查一遍，注释是 “the GPU only called threadfence()”。LL 则没有 tail，proxy 直接逐行检查两个 flag。这一段属于“Proxy 线程与网络插件”。</p>
+  </div></details>
+
+  <h2>实验台的模型</h2>
+  <p>实验台模拟一个接收槽。<b>这是一个模型</b>，以下几点是它的假设：</p>
+  <ul class="plain">
+    <li>槽在上一圈（8 步之前）已经装过同样长度的数据，旧 flag = <span class="tex">\color{#000002}{1}</span>；当前 step = 8，期待的 flag = <span class="tex">\color{#000002}{8+1=9}</span>。</li>
+    <li>链路每“拍”运 128 字节。写入单元整体到达：Simple 和 LL 是 8 字节，LL128 是 128 字节的整行（实验三除外）。单元大体按发送顺序到达，但相互之间会错位（按发送位置加一个 0–96 字节的随机偏移排序）。</li>
+    <li>Simple 发完数据后，fence 要等这些写入完成，记作空等 2 拍，第 3 拍 tail 到达。这个 2 是模型常数，不来自源码。</li>
+    <li>LL128 按 128 字节一行逐行判定，消息的第 <span class="tex">120l</span> 到 <span class="tex">120l+119</span> 字节画在第 <span class="tex">l</span> 行，最后一行可能不满。真实 kernel 以 warp 为单位：一次写满 16 行（2 KiB），等 16 个 flag 都对了才一起用，而且消息字节在各 lane 之间是打乱排列的。</li>
+    <li>接收方在第 0 拍（什么都还没到）轮询一次，之后每拍结束轮询一次。判定可用的数据立刻被读走；如果那时数据还是上一圈的，就是读到了旧数据。</li>
+  </ul>
+
+  <h2>实验台</h2>
+  <p>默认例子：同一段 480 字节消息，依次用 Simple、LL、LL128 发送。实验台把槽画成 8 字节一格，一格称为一个“字”。Simple 的字全是数据，另加一个 tail；LL 每 16 字节一行，一行两个字，每个字是 4 B 数据 + 4 B flag，称为“半行”；LL128 每 128 字节一行，16 个字里最后一个是 flag。关键是每一拍的单元到达之后，接收方按自己协议的规则能用多少字节，以及这个数和“真正到了多少数据”为什么不一样。</p>
+</div>
+
+<section class="stage" id="lab" aria-label="协议判定实验台">
+  <div class="stage-head">
+    <div role="group" aria-label="预设" id="presets"></div>
+    <form id="custom"><input id="customInput" aria-label="自定义：协议 字节数 [tear] [bool] [wire] [seed=N]，多段用分号隔开" spellcheck="false"><button class="chip" type="submit">载入</button></form>
+  </div>
+  <p class="err" id="err" hidden></p>
+  <div class="lab">
+    <div class="pane">
+      <h3>接收槽 · 每格 8 字节，每排 128 字节 · LL 每格 = 4 B 数据 + 4 B flag（下方数字是 flag 值），两格一行 · LL128 每排末格是 flag</h3>
+      <div class="legend"><span><i style="background:color-mix(in oklab, var(--muted) 14%, var(--panel))"></i>上一圈旧数据</span><span><i style="background:color-mix(in oklab, var(--blue) 30%, var(--panel))"></i>本步新数据</span><span><i style="border:2px solid var(--yellow)"></i>flag / tail</span><span><i style="box-shadow:0 0 0 2px var(--ink)"></i>本拍到达</span><span><i style="background:var(--teal)"></i>揭晓后：已判定可用</span><span><i style="background:color-mix(in oklab, var(--red) 35%, var(--panel))"></i>揭晓后：读到旧数据</span></div>
+      <div id="view"></div>
+    </div>
+    <div class="pane"><h3 id="choicesTitle">下一拍</h3><p class="who" id="who"></p><div class="choices" id="choices"></div><div class="calc" id="calc"></div><div class="sum" id="sum"></div></div>
+  </div>
+  <div class="controls">
+    <button class="btn" id="bReset" title="重置">⟲</button>
+    <button class="btn" id="bBack" title="上一步 (←)">← 上一步</button>
+    <button class="btn primary" id="bNext" title="下一步 (→)">下一步 →</button>
+    <button class="btn" id="bEnd">跳到结尾</button>
+    <label class="toggle"><input type="checkbox" id="predict" checked> 先预测</label>
+    <span class="status" id="status" aria-live="polite"></span>
+    <span class="score" id="score"></span>
+  </div>
+</section>
+
+<div class="col">
+  <p>默认例子的结果：</p>
+  <div class="tblwrap"><table class="tbl">
+    <tr><th>480 B</th><th>线上字节</th><th>第一次可用</th><th>全部可用</th></tr>
+    <tr><td>Simple</td><td>488</td><td>拍 7</td><td>拍 7</td></tr>
+    <tr><td>LL</td><td>960</td><td>拍 1</td><td>拍 8</td></tr>
+    <tr><td>LL128</td><td>512</td><td>拍 1</td><td>拍 4</td></tr>
+  </table></div>
+  <ul class="plain">
+    <li><b>Simple</b>：60 个数据字在第 1–4 拍全部到达（16 + 16 + 16 + 12 个），可第 4 拍结束时接收方能用的仍是 0。第 5、6 拍是 fence 的空等，第 7 拍 <span class="k-yellow">tail</span> 从 8 变成 9，满足 <span class="tex">\color{#000002}{9} \ge 8 + 1</span>，480 字节一次全部可用。</li>
+    <li><b>LL</b>：第 1 拍到了 16 个半行，其中 64 字节是数据，碰到了 10 行，但两半都到的只有第 0–5 行，接收方能用 <span class="tex">6 \times 8 = \color{#000003}{48}</span> 字节。另外 4 行只到了一半，flag 一个是 9、一个还是 1，必须等。数据边到边用，第 8 拍用完。</li>
+    <li><b>LL128</b>：每拍一整行，每拍加 120 字节，第 4 拍用完；线上只比数据多 32 字节。</li>
+  </ul>
+  <p>三者判定“到了”的粒度分别是 480、8、120 字节。粒度越细，越早能开始用；但每个粒度单元都要带一个 flag，粒度越细，flag 占的比例越大。</p>
+
+  <h2>实验一：线上字节，比例与取整</h2>
+  <p>换成 136 字节，三种协议各发一次，比较线上字节。问题：LL128 的线上字节是数据的多少倍？和 LL 比呢？</p>
+  <div class="loadrow"><button class="chip" data-load="1">在实验台载入实验一</button></div>
+  <p>按上面的公式：</p>
+  <div class="tex display">W_{\text{Simple}} = 136 + 8 = 144,\qquad W_{\text{LL}} = 2\times 136 = 272,\qquad W_{\text{LL128}} = 128\cdot\left\lceil \tfrac{136}{120}\right\rceil = 256</div>
+  <p>LL 的比例永远是 2。LL128 的 <span class="tex">128/120</span> 只是渐近值：136 字节要占两行，第二行只装了 16 字节数据，线上是数据的 <span class="tex">256/136 \approx 1.88</span> 倍，几乎和 LL 一样。消息恰好是 120 的整数倍时才达到 <span class="tex">15/16</span>。实验台里 Simple 第 5 拍才可用，LL 第 3 拍用完，LL128 第 2 拍用完。</p>
+  <p>真实的 LL128 kernel 取整得更狠：一个 warp 不管有多少数据都写满 16 行，线上至少 2048 字节。所以对很小的消息，LL128 线上字节比 LL 多得多。NCCL 的代价模型除了开头那张表里每步的 hwLatencies，还给每次调用记一个与步数无关的固定延迟 baseLatencies（ring：LL 6.6 µs、LL128 14.0 µs、Simple 8.4 µs），LL128 的比 LL 高一倍多。</p>
+
+  <h2>实验二：小消息时 LL 先完成</h2>
+  <p>64 字节，只比较 Simple 和 LL。问题：哪一个先能用到数据？差几拍？</p>
+  <div class="loadrow"><button class="chip" data-load="2">在实验台载入实验二</button></div>
+  <p>Simple 第 1 拍数据就到齐了，接下来空等 2 拍 fence，第 4 拍 tail 到达才可用；LL 的 128 字节第 1 拍全部到达，当拍用完。</p>
+  <p>在这个模型里，两者完成的拍数可以直接写出来（<span class="tex">B = 128</span> 字节/拍，fence 2 拍，tail 1 拍）：</p>
+  <div class="tex display">T_{\text{Simple}}(n) = \left\lceil \frac{n}{B} \right\rceil + 2 + 1,\qquad T_{\text{LL}}(n) = \left\lceil \frac{2n}{B} \right\rceil</div>
+  <p>LL 用两倍的字节换掉固定的 3 拍。<span class="tex">n \le 320</span> 时 LL 严格更早，<span class="tex">n</span> 到 448 为止持平或更早，480 字节时 LL 晚 1 拍（8 对 7），正是默认例子。真实 NCCL 的分界点由上面那张代价模型表决定，形状相同：Simple 每步延迟大、带宽系数大，LL 每步延迟小、带宽系数小，消息越小越偏向 LL。</p>
+  <p>这个实验没有放 LL128。实验台里的 LL128 按 128 字节一行计费，会显得和 LL 一样快；真实 kernel 的 2 KiB warp 粒度和更高的 baseLatencies 不在模型里。</p>
+
+  <h2>实验三：LL128 的一行被撕开</h2>
+  <p>把 LL128 的前提拿掉：128 字节的一行在链路上被拆成 16 个 8 字节，各自乱序到达，就像 LL 的半行一样。接收方的规则不变，仍然只看每行最后那个 flag。问题：每一拍新判定可用的数据里，有多少字节其实还是上一圈的？</p>
+  <div class="loadrow"><button class="chip" data-load="3">在实验台载入实验三</button></div>
+  <p>第 1 拍到达的 16 个字里有第 0 行的 flag（字 15），于是接收方判定第 0 行的 120 字节可用。但字 11、12 还没到，读到的是上一圈的数据：<span class="k-red">16 字节旧数据</span>。同一拍里第 1 行已经到了两个字，它们反而不会被读。第 2 拍第 1 行的字 27、30 缺席（16 字节），第 3 拍第 2 行的字 46 缺席（8 字节），一共读错 <span class="tex">\color{#000004}{40}</span> 字节，而 flag 判定本身每一次都“正确”。</p>
+  <p>LL 不怕同样的拆分，因为它的每个 8 字节都带着自己的 flag。LL128 把 15 个 8 字节的有效性押在一个 flag 上，这一押只有在平台保证 128 字节整体可见时才成立；不满足的平台，NCCL 默认不启用 LL128，文档警告强行打开可能导致数据损坏。</p>
+
+  <h2>实验四：flag 为什么是 step 而不是布尔值</h2>
+  <p>假设 LL 的 flag 只表示“有数据”，永远写 1。槽每 8 步复用一次，上一圈留下的每一行 flag 也是 1。同一段 96 字节先用 step + 1 做 flag 发一次，再用这种布尔 flag 发一次。问题：用 step + 1 时，哪一拍之后全部可用？换成布尔 flag，第 0 拍什么都还没到时，接收方判定多少字节可用？</p>
+  <div class="loadrow"><button class="chip" data-load="4">在实验台载入实验四</button></div>
+  <p>布尔 flag：接收方第 0 拍轮询，什么都还没到，两个 flag 却都等于期待的 1，96 字节全部判定可用，全部是旧数据。</p>
+  <p>同一个例子用 step + 1 做 flag：旧行的 flag 是 1，期待的是 9，第 0 拍能用 0 字节，第 1 拍 48，第 2 拍 96，一个字节都不错。布尔 flag 要正确，接收方读完还得把 flag 清零，那是每行一次额外的写；用单调的 step 当 flag，“上一圈”和“这一圈”天然不同，不需要清。这和“连接 FIFO：step 计数与 8 槽信用”里用单调计数而不用取模指针是同一个道理。</p>
+  <p>代价是 flag 有限宽：32 位的 LL flag 每 <span class="tex">2^{32}</span> 步回绕一次，所以 NCCL 每 <span class="tex">2^{31}</span> 步把每个槽里所有行的 flag 重写一遍（<code>NCCL_LL_CLEAN_MASK</code>）。</p>
+
+  <h2>小结</h2>
+  <p class="takeaway">Simple：数据之后 fence 再写 tail，接收方看计数；LL：每 8 字节自带 flag = step + 1，线上翻倍、不要 fence；LL128：每 128 字节一行、一个 flag，效率 15/16，但要求平台保证同一 warp 写出的这 128 字节整体可见、不被撕开。</p>
+  <p>四个实验对应四条性质：线上字节 <span class="tex">n+8,\ 2n,\ 128\lceil n/120\rceil</span>，LL128 的比例要取整；固定的 fence + tail 延迟让小消息偏向 LL；一个 flag 管多少字节，就要求多少字节整体可见；flag 必须区分“这一圈”和“上一圈”，所以用 step。</p>
+
+  <h2>接下来</h2>
+  <p>这一课的两端都是 GPU kernel，flag 由对端 GPU 直接写进来。跨节点时数据先落到网卡和主机线程手里，LL 的 flag（以及网卡不能直接写 GPU 显存、只能落到主机内存时 LL128 的 flag）要由 proxy 检查，数据和 flag 由网络写入，“Proxy 线程与网络插件”讲这条路径。</p>
+  <p>“数据之后再写一个通知，接收方轮询通知”在 NVSHMEM 里是一组显式的原语：“put 何时可见：fence、quiet 与 signal”讲单边 put 何时对远端可见、fence 与 quiet 各保证什么，以及 signal 怎样把数据和通知绑在一起。“DeepEP 低延迟模式：槽位与计数信号”里，接收区按专家和源 rank 预先分好格，发送方写完 token 再写一个计数，接收方轮询这个计数。</p>
+
+  <!-- generated by courses/build_nav.py from the course manifest; do not hand-edit -->
+  <nav class="dag" aria-label="课程图"><!--DAGNAV--><div class="row"><span class="lbl">前置</span><a href="https://claude.ai/artifact/AGnnpWYjxSMwKS2G2BdPgo">连接 FIFO：step 计数与 8 槽信用</a></div><div class="row"><span class="lbl">后续</span><span class="none">暂无</span></div><div class="row"><span class="lbl">课程图</span><a href="https://claude.ai/artifact/B9k9pchXJe79NvPswMgE77">分布式通信课程</a></div><!--/DAGNAV--></nav>
+</div>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
+<script id="logic">
+// ---- pure logic: no DOM. Extract this block and run it with node. ----
+// MODEL of one receive slot of an NCCL connection (prims_simple.h / prims_ll.h / prims_ll128.h), reduced to:
+//  * the slot is reused every NCCL_STEPS = 8 steps; it still holds the previous lap's data and flags;
+//  * the current step is 8, so the expected flag is step + 1 = 9 and the previous lap's flag is 1;
+//  * the link carries BW bytes per tick; write units arrive whole, in a jittered order (model);
+//  * Simple: data words in any order, then FENCE_TICKS idle ticks (fence waits for the data), then the tail;
+//  * the receiver polls once before anything arrives, then once after every tick.
+const NSTEPS = 8, CUR_STEP = 8;
+const FLAG_NEW = CUR_STEP + 1, FLAG_OLD = CUR_STEP + 1 - NSTEPS;   // NCCL_LL_FLAG(step + 1)
+const BW = 128, JITTER = 96, FENCE_TICKS = 2;
+const LL128_LINE = 128, LL128_DATA = 120, LL_LINE = 16, LL_DATA = 8;
+const PROTOS = ['Simple', 'LL', 'LL128'];
+
+const PRESETS = [
+  {name:'默认：480 B × 三种协议', src:'Simple 480; LL 480 seed=4; LL128 480'},
+  {name:'实验一：136 B 的线上字节', src:'Simple 136 wire; LL 136 wire seed=2; LL128 136 wire'},
+  {name:'实验二：64 B 的延迟', src:'Simple 64; LL 64 seed=1'},
+  {name:'实验三：LL128 行被撕开', src:'LL128 480 tear seed=5'},
+  {name:'实验四：布尔 flag', src:'LL 96 seed=3; LL 96 bool seed=3'},
+];
+
+function parseInput(src){
+  const parts = String(src).split(';').map(s => s.trim()).filter(Boolean);
+  if(!parts.length) throw new Error('至少写一段，例如 “LL 480”；多段用分号隔开，例如 “Simple 480; LL 480”');
+  if(parts.length > 4) throw new Error('最多 4 段，你写了 ' + parts.length + ' 段');
+  return parts.map((p, i) => {
+    const tok = p.split(/[\s,]+/).filter(Boolean);
+    const where = '第 ' + (i + 1) + ' 段 “' + p + '”：';
+    const proto = PROTOS.find(x => x.toLowerCase() === (tok[0] || '').toLowerCase());
+    if(!proto) throw new Error(where + '开头要写协议名 Simple、LL 或 LL128');
+    let n = null, tear = false, bool = false, wireq = false, seed = 1;
+    for(const t of tok.slice(1)){
+      let m;
+      if(/^\d+$/.test(t)){ n = +t; continue; }
+      if((m = /^seed=(\d+)$/i.exec(t))){ seed = +m[1]; continue; }
+      if(/^tear$/i.test(t)){ tear = true; continue; }
+      if(/^bool$/i.test(t)){ bool = true; continue; }
+      if(/^wire$/i.test(t)){ wireq = true; continue; }
+      throw new Error(where + '不认识 “' + t + '”：只认消息字节数、tear、bool、wire、seed=数字');
+    }
+    if(n === null) throw new Error(where + '要写消息字节数，例如 ' + proto + ' 480');
+    if(n < 8 || n > 480 || n % 8) throw new Error(where + '消息字节数必须是 8 的倍数，范围 8–480（你写的是 ' + n + '）');
+    if(tear && proto !== 'LL128') throw new Error(where + 'tear（把 128 字节行撕成 8 字节到达）只对 LL128 有意义');
+    if(bool && proto === 'Simple') throw new Error(where + 'bool（布尔 flag）只对 LL / LL128 有意义，Simple 没有 flag');
+    if(seed > 99999) throw new Error(where + 'seed 太大，用 0–99999');
+    if(wireq && (tear || bool)) throw new Error(where + 'wire（只问线上字节）不能和 tear、bool 一起用');
+    return {proto, n, tear, bool, wireq, seed};
+  });
+}
+
+// ---- layout: the slot as 8-byte words; "lines" are the units the receiver judges ----
+function layout(run){
+  const {proto, n} = run;
+  if(proto === 'Simple'){
+    const W = n / 8;
+    return {nWords: W, lines: [{words: range(0, W), flagWords: [], dataWords: range(0, W), dataBytes: n, bytesPerDataWord: 8}],
+            units: range(0, W).map(w => ({pos: 8 * w, size: 8})), wire: n + 8};
+  }
+  if(proto === 'LL'){
+    const L = n / LL_DATA;
+    const lines = range(0, L).map(l => ({words: [2 * l, 2 * l + 1], flagWords: [2 * l, 2 * l + 1], dataWords: [2 * l, 2 * l + 1], dataBytes: 8, bytesPerDataWord: 4}));
+    return {nWords: 2 * L, lines, units: range(0, 2 * L).map(w => ({pos: 8 * w, size: 8})), wire: 2 * n};
+  }
+  const L = Math.ceil(n / LL128_DATA);
+  const lines = range(0, L).map(l => { const db = Math.min(LL128_DATA, n - LL128_DATA * l);
+    return {words: range(16 * l, 16 * l + 16), flagWords: [16 * l + 15], dataWords: range(16 * l, 16 * l + db / 8), dataBytes: db, bytesPerDataWord: 8}; });
+  const units = run.tear ? range(0, 16 * L).map(w => ({pos: 8 * w, size: 8})) : range(0, L).map(l => ({pos: 128 * l, size: 128}));
+  return {nWords: 16 * L, lines, units, wire: 128 * L};
+}
+function range(a, b){ const r = []; for(let i = a; i < b; i++) r.push(i); return r; }
+function mulberry32(a){ return function(){ a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+
+// arrival schedule: ticks[t] (t >= 1) = units arriving in tick t; tick 0 is the poll before anything arrives
+function schedule(run){
+  const lay = layout(run), rnd = mulberry32(run.seed * 7919 + 17);
+  const keyed = lay.units.map((u, i) => ({u, key: u.pos + JITTER * rnd(), i}));
+  keyed.sort((a, b) => a.key - b.key || a.i - b.i);
+  const ticks = [[]]; let cur = [], used = 0;
+  for(const {u} of keyed){
+    if(used + u.size > BW){ ticks.push(cur); cur = []; used = 0; }
+    cur.push(u); used += u.size;
+  }
+  if(cur.length) ticks.push(cur);
+  if(run.proto === 'Simple'){
+    for(let f = 0; f < FENCE_TICKS; f++) ticks.push([]);
+    ticks.push([{tail: true, pos: -1, size: 8}]);
+  }
+  return ticks;
+}
+
+// simulate(run, ticks): snaps[j] = state after transition j (j = 0: before the first poll)
+function simulate(run, ticks){
+  const lay = layout(run), isNew = Array(lay.nWords).fill(false);
+  let tail = false, wire = 0;
+  const judged = lay.lines.map(() => false);
+  let judgedBytes = 0, staleBytes = 0;
+  const staleWords = new Set();
+  const flagOK = w => isNew[w] || run.bool;     // bool mode: old flag 1 equals the expected 1
+  const snap = (tick, arrived, newly) => ({tick, arrived, newly, isNew: isNew.slice(), tail, wire, judged: judged.slice(),
+    judgedBytes, staleBytes, staleWords: [...staleWords], ...measures()});
+  function measures(){
+    let dataArrived = 0, touched = 0;
+    lay.lines.forEach(L => { for(const w of L.dataWords) if(isNew[w]) dataArrived += L.bytesPerDataWord;
+      if(L.words.some(w => isNew[w])) touched += L.dataBytes; });
+    return {dataArrived, touched};
+  }
+  const snaps = [snap(-1, [], [])];
+  ticks.forEach((units, t) => {
+    const arrived = [];
+    for(const u of units){
+      if(u.tail){ tail = true; arrived.push('tail'); }
+      else for(let w = u.pos / 8; w < (u.pos + u.size) / 8; w++){ isNew[w] = true; arrived.push(w); }
+      wire += u.size;
+    }
+    const newly = [];
+    lay.lines.forEach((L, li) => {
+      if(judged[li]) return;
+      const ok = run.proto === 'Simple' ? tail : L.flagWords.every(flagOK);
+      if(!ok) return;
+      judged[li] = true; newly.push(li); judgedBytes += L.dataBytes;
+      for(const w of L.dataWords) if(!isNew[w]){ staleBytes += L.bytesPerDataWord; staleWords.add(w); }
+    });
+    snaps.push(snap(t, arrived, newly));
+  });
+  return snaps;
+}
+
+// candidate answers for "after this tick, how many data bytes may the receiver use?"
+// Every option lies in [prev.judgedBytes, n]: usable bytes never decrease and never exceed the message, so no option is
+// eliminable by that alone. Misconceptions: nothing new (prev), raw data arrived, lines touched; then neighbours of the answer.
+// The distractor window rotates with the tick, so the answer's rank in the sorted list varies.
+function optionsFor(run, prev, s){
+  const unit = run.proto === 'LL128' ? LL128_DATA : 8, j = s.judgedBytes, p = prev.judgedBytes, n = run.n;
+  const ok = v => v >= p && v <= n && v !== j;
+  const kinds = [p, s.dataArrived, s.touched].filter(ok);
+  const set = new Set([j]);
+  for(let i = 0; i < kinds.length && set.size < 3; i++) set.add(kinds[(i + s.tick) % kinds.length]);
+  const near = s.tick % 2 ? [j - unit, j + unit, j + 2 * unit, j - 2 * unit] : [j + unit, j - unit, j + 2 * unit, j + 3 * unit];
+  for(const v of near.concat([j + 8, j - 8, j + 16, j - 16, j + 24])) if(set.size < 4 && ok(v)) set.add(v);
+  return [...set].sort((a, b) => a - b);
+}
+// aggregate tick questions use one fixed range for every run, so the answer's position carries no hint
+const tickOptions = () => range(0, 12);
+const wireOptions = run => [...new Set([run.n, run.n + 8, LL128_LINE * Math.ceil(run.n / LL128_DATA), 2 * run.n])].sort((a, b) => a - b);
+// which questions a run asks while predicting (j = snapshot index; snapshot j shows tick j - 1):
+//  agg   = one aggregate question asked at j = 1, before anything has arrived; it must be computable from the setup alone
+//  ticks = the per-tick questions sampled after it; every other tick is auto-played
+//  first: Simple, the tick of first use = ceil(n/B) + fence + 1.  done: LL, the tick when all n bytes are usable = ceil(2n/B).
+//  wire: total wire bytes.  bool: only tick 0 (old flags already match).  tear: the ticks that newly judge a line while
+//  some data of the slot is still missing (the total stale count depends on the arrival order, so it is no aggregate).
+function planFor(r){
+  const {run, snaps} = r, J = range(1, snaps.length);
+  const missing = s => { let m = 0; r.lay.lines.forEach(L => { for(const w of L.dataWords) if(!s.isNew[w]) m++; }); return m; };
+  const tickKind = run.tear ? 'stale' : 'tick';
+  if(run.wireq) return {agg: 'wire', ticks: [], tickKind};
+  if(run.proto === 'Simple') return {agg: 'first', ticks: [], tickKind};
+  if(run.bool) return {agg: null, ticks: [1], tickKind};
+  if(run.tear) return {agg: null, ticks: J.filter(j => snaps[j].tick >= 1 && snaps[j].newly.length > 0 && missing(snaps[j]) > 0), tickKind};
+  if(run.proto === 'LL128') return {agg: 'wire', ticks: [], tickKind};
+  // tick 1 is sampled only in runs that last at least 3 ticks; in shorter runs the aggregate nearly implies it
+  return {agg: 'done', ticks: r.done >= 3 && snaps[2].judgedBytes < run.n ? [2] : [], tickKind};
+}
+function aggAnswer(r, kind){ return kind === 'first' ? r.first : kind === 'done' ? r.done : r.lay.wire; }
+function aggOptions(r, kind){ return kind === 'wire' ? wireOptions(r.run) : tickOptions(); }
+// torn runs ask: of the bytes newly judged usable in this tick, how many are still the previous lap's data?
+function staleNew(prev, s){ return s.staleBytes - prev.staleBytes; }
+function staleOptions(run, prev, s){
+  // every option lies in [0, data bytes newly judged this tick]; 0 ("the flag matched, so nothing is stale") is the key
+  // misconception, left out on one tick in three so that the answer is not always the second-smallest
+  const lay = layout(run), a = staleNew(prev, s), cap = s.newly.reduce((x, li) => x + lay.lines[li].dataBytes, 0) || 24;   // no new line: answer 0, still give choices
+  const lists = [[0, a + 8, a + 16, a + 24], [0, a - 8, a + 8, a + 16], [a + 8, a + 16, a + 24, a - 8]];
+  const set = new Set([a]);
+  for(const v of lists[s.tick % 3].concat([a + 32, a + 40, 0, a - 16])) if(set.size < 4 && v >= 0 && v <= cap) set.add(v);
+  return [...set].sort((x, y) => x - y);
+}
+// one question = {kind, j}: kind 'first' | 'done' | 'wire' (aggregate, j = null) or 'tick' | 'stale' (snapshot j)
+function qOptionsOf(r, kind, j){
+  if(j === null || j === undefined) return aggOptions(r, kind);
+  return kind === 'stale' ? staleOptions(r.run, r.snaps[j - 1], r.snaps[j]) : optionsFor(r.run, r.snaps[j - 1], r.snaps[j]);
+}
+function qAnswerOf(r, kind, j){
+  if(j === null || j === undefined) return aggAnswer(r, kind);
+  return kind === 'stale' ? staleNew(r.snaps[j - 1], r.snaps[j]) : r.snaps[j].judgedBytes;
+}
+// solo mode ("逐拍预测") asks every tick except those after the whole message is already judged usable
+const soloAsks = (r, j) => r.snaps[j - 1].judgedBytes < r.run.n;
+const plannedQuestions = r => (r.plan.agg ? [{kind: r.plan.agg, j: null}] : []).concat(r.plan.ticks.map(j => ({kind: r.plan.tickKind, j})));
+const firstTick = snaps => { for(const s of snaps) if(s.judgedBytes > 0) return s.tick; return null; };
+const doneTick = (run, snaps) => { for(const s of snaps) if(s.judgedBytes === run.n) return s.tick; return null; };
+
+// trace(runs): global states; state k holds one snapshot index per run; transition k -> k+1 advances run states[k].run
+function trace(runs){
+  const R = runs.map(run => { const ticks = schedule(run), snaps = simulate(run, ticks);
+    const r = {run, ticks, snaps, lay: layout(run), first: firstTick(snaps), done: doneTick(run, snaps)}; r.plan = planFor(r); return r; });
+  const states = [], pos = R.map(() => 0);
+  R.forEach((r, ri) => {
+    for(let j = 1; j < r.snaps.length; j++){
+      states.push({pos: pos.slice(), run: ri, j});
+      pos[ri] = j;
+    }
+  });
+  states.push({pos: pos.slice(), run: null, j: null, done: true});
+  return {R, states};
+}
+
+// ---- independent oracle: a byte-level memory image; judgement reads flag bytes back from memory ----
+function oracleRun(run, ticks){
+  const n = run.n, P = run.proto;
+  const oldByte = i => (i * 37 + 11) & 0xff, newByte = i => oldByte(i) ^ 0x80;   // distinct per byte
+  const expFlag = run.bool ? 1 : FLAG_NEW, oldFlag = run.bool ? 1 : FLAG_OLD;
+  // sender image: message byte m sits at slot byte addr(m); flags at their own addresses
+  let size, addrOf, flagFields;   // flagFields: [{addr, len}] per judged group, with the message bytes it guards
+  if(P === 'LL'){
+    size = 2 * n; addrOf = m => 16 * Math.floor(m / 8) + (m % 8 < 4 ? m % 8 : 8 + m % 8 - 4);
+    flagFields = range(0, n / 8).map(l => ({flags: [{addr: 16 * l + 4, len: 4}, {addr: 16 * l + 12, len: 4}], msg: range(8 * l, 8 * l + 8)}));
+  } else if(P === 'LL128'){
+    const L = Math.ceil(n / 120); size = 128 * L; addrOf = m => 128 * Math.floor(m / 120) + m % 120;
+    flagFields = range(0, L).map(l => ({flags: [{addr: 128 * l + 120, len: 8}], msg: range(120 * l, Math.min(n, 120 * l + 120))}));
+  } else { size = n; addrOf = m => m; flagFields = null; }
+  const mem = new Uint8Array(size), snd = new Uint8Array(size);
+  const putFlag = (buf, a, len, v) => { for(let b = 0; b < len; b++) buf[a + b] = b < 4 ? (v >>> (8 * b)) & 0xff : 0; };
+  const getFlag = (a, len) => { let v = 0; for(let b = 0; b < len; b++) v += mem[a + b] * 2 ** (8 * b); return v; };
+  for(let m = 0; m < n; m++){ mem[addrOf(m)] = oldByte(m); snd[addrOf(m)] = newByte(m); }
+  if(flagFields) for(const g of flagFields) for(const f of g.flags){ putFlag(mem, f.addr, f.len, oldFlag); putFlag(snd, f.addr, f.len, expFlag); }
+  let tailVal = CUR_STEP, wire = 0;
+  const done = flagFields ? flagFields.map(() => false) : [false];
+  let used = 0, stale = 0;
+  const out = [{used: 0, stale: 0, wire: 0}];
+  for(const units of ticks){
+    for(const u of units){
+      wire += u.size;
+      if(u.tail){ tailVal = CUR_STEP + 1; continue; }
+      for(let a = u.pos; a < u.pos + u.size; a++) mem[a] = snd[a];
+    }
+    const take = msg => { for(const m of msg){ used++; if(mem[addrOf(m)] !== newByte(m)) stale++; } };
+    if(!flagFields){ if(!done[0] && tailVal >= CUR_STEP + 1){ done[0] = true; take(range(0, n)); } }
+    else flagFields.forEach((g, gi) => { if(!done[gi] && g.flags.every(f => getFlag(f.addr, f.len) === expFlag)){ done[gi] = true; take(g.msg); } });
+    out.push({used, stale, wire});
+  }
+  return out;
+}
+
+function compare(run, ticks, label){
+  const S = simulate(run, ticks), O = oracleRun(run, ticks);
+  if(S.length !== O.length) throw new Error(label + ': length');
+  S.forEach((s, j) => { const o = O[j];
+    if(s.judgedBytes !== o.used || s.staleBytes !== o.stale || s.wire !== o.wire)
+      throw new Error(label + ' 第 ' + j + ' 次轮询: trace ' + [s.judgedBytes, s.staleBytes, s.wire] + ' vs oracle ' + [o.used, o.stale, o.wire]); });
+  const last = O[O.length - 1], safe = !run.tear && !run.bool;
+  if(last.wire !== layout(run).wire) throw new Error(label + ': wire bytes vs formula');
+  const formula = run.proto === 'Simple' ? run.n + 8 : run.proto === 'LL' ? 2 * run.n : 128 * Math.ceil(run.n / 120);
+  if(last.wire !== formula) throw new Error(label + ': wire formula');
+  if(safe && O.some(o => o.stale)) throw new Error(label + ': SAFETY violated');
+  if(safe && last.used !== run.n) throw new Error(label + ': LIVENESS violated');
+  return {stale: last.stale, used: last.used};
+}
+
+function permutations(a){ if(a.length <= 1) return [a.slice()]; const r = [];
+  a.forEach((x, i) => { for(const p of permutations(a.slice(0, i).concat(a.slice(i + 1)))) r.push([x].concat(p)); }); return r; }
+
+function selfTest(){
+  const lines = [], rankTally = [];
+  let nAsked = 0;
+  // presets
+  PRESETS.forEach(p => { const runs = parseInput(p.src), T = trace(runs);
+    T.R.forEach((r, i) => { const c = compare(r.run, r.ticks, p.name + '/' + i);
+      lines.push(p.name + ' | ' + r.run.proto + ' ' + r.run.n + (r.run.tear ? ' tear' : '') + (r.run.bool ? ' bool' : '') +
+        ': 线上 ' + r.lay.wire + ' B, 拍数 ' + (r.ticks.length - 1) + ', 第一次可用 拍 ' + r.first + ', 全部可用 拍 ' + r.done + ', 旧数据 ' + c.stale + ' B' +
+        ', 逐拍累计 [' + r.snaps.slice(1).map(s => s.judgedBytes).join(',') + ']');
+      // every question the stepper asks in predict mode
+      const tally = [];
+      for(const q of plannedQuestions(r)){
+        const o = qOptionsOf(r, q.kind, q.j), a = qAnswerOf(r, q.kind, q.j), tag = p.name + '/' + r.run.proto + ' ' + q.kind + (q.j ? ' 拍 ' + r.snaps[q.j].tick : '');
+        if(!o.includes(a) || o.length < 4) throw new Error('planned options ' + tag + ': ' + o + ' ans ' + a);
+        if(q.kind === 'first' || q.kind === 'done'){ if(a !== (q.kind === 'first' ? Math.ceil(r.run.n / BW) + FENCE_TICKS + 1 : Math.ceil(2 * r.run.n / BW)) || a === o[o.length - 1]) throw new Error('aggregate not computable from setup ' + tag); }
+        else { tally[o.indexOf(a)] = (tally[o.indexOf(a)] || 0) + 1; rankTally[o.indexOf(a)] = (rankTally[o.indexOf(a)] || 0) + 1; nAsked++; }
+        if(q.kind === 'tick'){ const prev = r.snaps[q.j - 1], sn = r.snaps[q.j];
+          if(o.some(v => v < prev.judgedBytes || v > r.run.n)) throw new Error('option outside [prev, n] ' + tag + ': ' + o);
+          if(!r.run.bool && a === sn.dataArrived) throw new Error('sampled tick is uninformative ' + tag); }
+        if(q.kind === 'stale' && a === 0) throw new Error('stale question with answer 0 ' + tag);
+        lines.push('  问 ' + tag + ': 答案 ' + a + ' | 选项 ' + (o.length > 6 ? o[0] + '..' + o[o.length - 1] : o.join('/')));
+      }
+      if(r.plan.agg && r.plan.agg !== 'wire' && r.plan.ticks.some(j => r.snaps[j].judgedBytes === r.run.n)) throw new Error('sampled tick implied by aggregate');
+      if(tally.length && Math.max(...tally.filter(Boolean)) > Math.max(1, 0.6 * tally.reduce((x, y) => x + (y || 0), 0))) throw new Error('per-run rank leak ' + p.name + ' ' + tally);
+      // solo mode ("逐拍预测") asks every tick: options must still contain the answer, stay in [prev, n], and vary in rank
+      const soloT = []; let soloFloor = 0;
+      r.snaps.slice(1).forEach((sn, jj) => { const j = jj + 1, kind = r.plan.tickKind; if(!soloAsks(r, j)) return; const o = qOptionsOf(r, kind, j), a = qAnswerOf(r, kind, j);
+        if(!o.includes(a) || o.length < 2) throw new Error('solo options ' + p.name + ' ' + j + ': ' + o);
+        if(kind === 'tick' && o.some(v => v < r.snaps[j - 1].judgedBytes || v > r.run.n)) throw new Error('solo option outside [prev, n] ' + o);
+        // "nothing new this tick" (answer = previous total) is necessarily the smallest option once options are >= prev; not tallied
+        if(kind === 'tick' && a === r.snaps[j - 1].judgedBytes){ soloFloor++; return; }
+        soloT[o.indexOf(a)] = (soloT[o.indexOf(a)] || 0) + 1; });
+      const nSolo = soloT.reduce((x, y) => x + (y || 0), 0), maxSolo = Math.max(0, ...soloT.filter(Boolean));
+      lines.push('  ' + p.name + '/' + r.run.proto + ' 逐拍模式名次分布 ' + JSON.stringify(soloT) + ' / ' + nSolo + '（另有 ' + soloFloor + ' 拍没有新数据可用）');
+      if(nSolo >= 5 && maxSolo > 0.6 * nSolo) throw new Error('solo rank leak ' + p.name + ' ' + r.run.proto + ' ' + JSON.stringify(soloT));
+      if(r.plan.agg === 'first') lines.push('  ' + p.name + ' Simple 每拍到达数据字 [' + r.ticks.slice(1).map(t => t.filter(u => !u.tail).length) + '], tail 在拍 ' + r.ticks.findIndex(t => t.some(u => u.tail)));
+      if(r.plan.agg === 'wire' && wireOptions(r.run).length < 3) throw new Error('wire options too few');
+    });
+  });
+  // the answer must not sit at one rank of the sorted choice list most of the time (choice-set questions, all presets)
+  const maxRank = Math.max(...rankTally.filter(Boolean));
+  lines.push('答案在选项中的名次分布 ' + JSON.stringify(rankTally) + ' / ' + nAsked + ' 题（选项集题目）');
+  if(maxRank > 0.6 * nAsked) throw new Error('answer rank leaks: ' + JSON.stringify(rankTally));
+  // preset-specific expectations the prose relies on
+  const P3 = trace(parseInput(PRESETS[3].src)).R[0], P4 = trace(parseInput(PRESETS[4].src)).R;
+  if(!(P3.snaps[P3.snaps.length - 1].staleBytes > 0)) throw new Error('tear preset shows no stale read');
+  if(P4[1].snaps[1].judgedBytes !== 96 || P4[1].snaps[1].staleBytes !== 96 || P4[0].snaps[1].judgedBytes !== 0) throw new Error('bool preset');
+  // every experiment asks questions of its own: no (kind, answer, options) repeats a default-preset question,
+  // and no tick aggregate follows an already finished run with the same schedule (same proto, n, seed)
+  const sig = (r, q) => q.kind + '|' + qAnswerOf(r, q.kind, q.j) + '|' + qOptionsOf(r, q.kind, q.j).join('/');
+  const defSigs = new Set(trace(parseInput(PRESETS[0].src)).R.flatMap(r => plannedQuestions(r).map(q => sig(r, q))));
+  PRESETS.slice(1).forEach(p => { const R = trace(parseInput(p.src)).R;
+    R.forEach((r, i) => { for(const q of plannedQuestions(r)) if(defSigs.has(sig(r, q))) throw new Error('experiment repeats a default question: ' + p.name + ' ' + sig(r, q));
+      if(r.plan.agg === 'first' || r.plan.agg === 'done') R.slice(0, i).forEach(o => { if(o.run.proto === r.run.proto && o.run.n === r.run.n && o.run.seed === r.run.seed) throw new Error('aggregate readable off an earlier run: ' + p.name); }); }); });
+  // per-tick detail lines for prose
+  for(const pi of [0, 3]){ const T = trace(parseInput(PRESETS[pi].src));
+    T.R.forEach(r => { if(r.run.proto === 'Simple') return;
+      r.snaps.slice(1).forEach(s => lines.push('  ' + r.run.proto + (r.run.tear ? ' tear' : '') + ' 拍 ' + s.tick + ': 到达 ' + s.arrived.length + ' 字, 新判定行 [' + s.newly.join(',') + '], 累计可用 ' + s.judgedBytes +
+        ', 真到数据 ' + s.dataArrived + ', 线上 ' + s.wire + ', 碰到的行 ' + s.touched + ', 旧 ' + s.staleBytes + (s.staleWords.length ? ' 旧字 [' + s.staleWords.join(',') + ']' : '') +
+        ' | 选项 ' + optionsFor(r.run, r.snaps[r.snaps.indexOf(s) - 1], s).join('/'))); }); }
+  // exhaustive: every arrival order, one unit per tick
+  let nPerm = 0;
+  const exhaust = (run) => { const lay = layout(run);
+    for(const perm of permutations(lay.units)){
+      const ticks = [[]].concat(perm.map(u => [u]));
+      if(run.proto === 'Simple'){ for(let f = 0; f < FENCE_TICKS; f++) ticks.push([]); ticks.push([{tail: true, pos: -1, size: 8}]); }
+      compare(run, ticks, 'perm ' + run.proto + ' ' + run.n); nPerm++; } };
+  exhaust({proto:'LL', n:24, tear:false, bool:false, seed:1});      // 6 half-lines: 720 orders
+  exhaust({proto:'Simple', n:40, tear:false, bool:false, seed:1});  // 5 words: 120 orders
+  exhaust({proto:'LL128', n:480, tear:false, bool:false, seed:1});  // 4 lines: 24 orders
+  // torn LL128: seeded sampling + one constructed flag-first order -> must show stale reads
+  let tornStale = 0, sampled = 0;
+  { const run = {proto:'LL128', n:240, tear:true, bool:false, seed:1}, lay = layout(run), rnd = mulberry32(99);
+    for(let t = 0; t < 300; t++){ const u = lay.units.slice(); for(let i = u.length - 1; i > 0; i--){ const j = Math.floor(rnd() * (i + 1)); [u[i], u[j]] = [u[j], u[i]]; }
+      const c = compare(run, [[]].concat(u.map(x => [x])), 'torn sample'); if(c.stale) tornStale++; sampled++; }
+    const flagFirst = [lay.units[15]].concat(lay.units.filter((_, i) => i !== 15));
+    if(!compare(run, [[]].concat(flagFirst.map(x => [x])), 'flag-first').stale) throw new Error('flag-first order must read stale data'); }
+  if(!tornStale) throw new Error('torn sampling never produced a stale read');
+  // random runs through the real schedule
+  const rnd = mulberry32(20261111); let nRand = 0;
+  for(let t = 0; t < 2000; t++){
+    const proto = PROTOS[Math.floor(rnd() * 3)], n = 8 * (1 + Math.floor(rnd() * 60));
+    const tear = proto === 'LL128' && rnd() < 0.3, bool = proto !== 'Simple' && rnd() < 0.15;
+    const run = {proto, n, tear, bool, seed: Math.floor(rnd() * 1000)};
+    compare(run, schedule(run), 'random#' + t); nRand++;
+    const sn = simulate(run, schedule(run));
+    sn.slice(1).forEach((s, j) => { if(sn[j].judgedBytes >= run.n) return; const o = optionsFor(run, sn[j], s);
+      if(!o.includes(s.judgedBytes) || o.length < 2 || o.some(v => v < sn[j].judgedBytes || v > run.n)) throw new Error('random options ' + o); });
+  }
+  // latency crossover in this model: T_Simple(n) = ceil(n/128) + 3, T_LL(n) = ceil(2n/128)
+  const lat = n => { const a = trace([{proto:'Simple', n, tear:false, bool:false, seed:1}]).R[0], b = trace([{proto:'LL', n, tear:false, bool:false, seed:1}]).R[0];
+    if(a.done !== Math.ceil(n / BW) + FENCE_TICKS + 1 || b.done !== Math.ceil(2 * n / BW)) throw new Error('latency formula at ' + n); return [a.done, b.done]; };
+  let lastStrict = 0, lastTie = 0; for(let n = 8; n <= 480; n += 8){ const [a, b] = lat(n); if(b < a) lastStrict = n; if(b <= a) lastTie = n; }
+  lines.push('延迟模型: LL 严格更早直到 n = ' + lastStrict + ' B, 不晚于 Simple 直到 n = ' + lastTie + ' B; n=384: ' + lat(384) + ', n=480: ' + lat(480) + ', n=64: ' + lat(64));
+  const bad = ['', 'XX 480', 'LL', 'LL 12', 'LL 488', 'Simple 480 bool', 'LL 480 tear', 'LL 480 foo', 'LL 8; LL 8; LL 8; LL 8; LL 8', 'LL128 480 tear wire', 'LL 96 bool wire'];
+  for(const b of bad){ let threw = false; try{ parseInput(b); }catch(e){ threw = true; } if(!threw) throw new Error('parser accepted ' + JSON.stringify(b)); }
+  lines.push('SELFTEST PASS: ' + PRESETS.length + ' presets, ' + nPerm + ' exhaustive orders, ' + sampled + ' torn samples (' + tornStale + ' stale), ' + nRand + ' random runs agree with the byte-level memory oracle; safety + liveness hold in every non-tear, non-bool run');
+  return lines;
+}
+if(typeof window === 'undefined' && typeof module !== 'undefined'){
+  for(const l of selfTest()) console.log(l);
+}
+</script>
+<script>
+const $=s=>document.querySelector(s);
+const TEXCOL={'#000001':'var(--blue)','#000002':'var(--yellow)','#000003':'var(--teal)','#000004':'var(--red)'};
+function renderTex(){
+  document.querySelectorAll('.tex').forEach(el=>{
+    const tex=el.dataset.src||el.textContent; el.dataset.src=tex;
+    if(window.katex){ try{ katex.render(tex,el,{output:'mathml',colorIsTextColor:true,displayMode:el.classList.contains('display'),throwOnError:false});
+      el.querySelectorAll('[mathcolor]').forEach(n=>{const c=TEXCOL[n.getAttribute('mathcolor').toLowerCase()]; if(c){n.removeAttribute('mathcolor'); n.style.color=c;}}); return; }catch(e){} }
+    el.textContent=tex;
+  });
+}
+$('#openAll').addEventListener('click',()=>document.querySelectorAll('details.more').forEach(d=>d.open=true));
+$('#closeAll').addEventListener('click',()=>document.querySelectorAll('details.more').forEach(d=>d.open=false));
+
+let T,k=0,score={ok:0,n:0},answered=new Map(),flash=null,solo=new Set(),startK=[],endK=[];
+const presetBox=$('#presets'), choiceBox=$('#choices');
+PRESETS.forEach((p,j)=>{const b=document.createElement('button');b.className='chip';b.type='button';b.textContent=p.name;b.dataset.p=j;b.addEventListener('click',()=>load(p.src));presetBox.append(b)});
+document.querySelectorAll('[data-load]').forEach(b=>b.addEventListener('click',()=>{load(PRESETS[+b.dataset.load].src);$('#lab').scrollIntoView({behavior:'smooth',block:'start'})}));
+$('#custom').addEventListener('submit',e=>{e.preventDefault();load($('#customInput').value)});
+
+function load(src){
+  let runs; try{ runs=parseInput(src); }catch(err){ const e=$('#err'); e.textContent=err.message; e.hidden=false; return; }
+  $('#err').hidden=true; $('#customInput').value=src; T=trace(runs); k=0; score={ok:0,n:0}; answered=new Map(); flash=null; solo=new Set();
+  startK=T.R.map(()=>null); endK=T.R.map(()=>null);
+  T.states.forEach((s,i)=>{ if(s.run===null) return; if(startK[s.run]===null) startK[s.run]=i; endK[s.run]=i+1; });
+  presetBox.querySelectorAll('.chip').forEach(b=>b.setAttribute('aria-pressed',String(PRESETS[+b.dataset.p].src===src)));
+  render();
+}
+const last=()=>T.states.length-1;
+const predicting=()=>$('#predict').checked&&k<last();
+const esc=t=>String(t).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+const runName=r=>r.run.proto+' '+r.run.n+' B'+(r.run.tear?' · 撕开':'')+(r.run.bool?' · 布尔 flag':'');
+const listRng=a=>{ if(!a.length) return '无'; const out=[]; let s=a[0],p=a[0];
+  for(const x of a.slice(1).concat([null])){ if(x===p+1){p=x;continue;} out.push(s===p?String(s):s+'–'+p); s=p=x; } return out.join('、'); };
+// question at state kk from the run's plan (logic: planFor); null when the step is auto-played
+function qAt(kk){
+  const s=T.states[kk]; if(!s||s.run===null) return null;
+  const ri=s.run, r=T.R[ri];
+  if(solo.has(ri)) return soloAsks(r,s.j)?{kind:r.plan.tickKind,r,ri,j:s.j}:null;
+  if(s.j===1&&r.plan.agg) return {kind:r.plan.agg,r,ri,j:null};
+  return r.plan.ticks.includes(s.j)?{kind:r.plan.tickKind,r,ri,j:s.j}:null;
+}
+const qKey=q=>q.ri+':'+q.kind+':'+(q.j===null?'agg':q.j);
+// a question is asked once: answered, skipped or stepped past, it never comes back as a scorable question
+function question(){
+  if(!predicting()) return null;
+  const q=qAt(k); return q&&!answered.has(qKey(q))?q:null;
+}
+const qOptions=q=>qOptionsOf(q.r,q.kind,q.j), qAnswer=q=>qAnswerOf(q.r,q.kind,q.j);
+// where the stepper goes after a question: the run's next asked step, else the end of the run
+function nextAsked(q){
+  const ri=q.ri, from=q.j===null?1:q.j;
+  for(let i=k+1;i<endK[ri];i++){ const nq=qAt(i); if(nq&&nq.ri===ri&&!answered.has(qKey(nq))&&(nq.j===null?0:nq.j)>from) return i; }
+  return endK[ri];
+}
+const markPast=(a,b)=>{ for(let i=a;i<b;i++){ const q=qAt(i); if(q&&!answered.has(qKey(q))) answered.set(qKey(q),null); } };
+const optLabel=(kind,v)=>kind==='first'||kind==='done'?'拍 '+v:v+' B';
+
+function describe(r,j){
+  const s=r.snaps[j], prev=r.snaps[j-1], P=r.run.proto, add=s.judgedBytes-prev.judgedBytes, st=s.staleBytes-prev.staleBytes;
+  const head=`${P} 拍 ${s.tick}：`+(s.tick===0?'还没有任何到达':s.arrived.includes('tail')?'tail 到达，值 8 → 9':s.arrived.length?`到达 ${s.arrived.length} 个字`:'没有到达（fence 在等前面的写完成）');
+  let rule;
+  if(P==='Simple') rule=s.tail?`tail = 9 ≥ step + 1 = 9，${r.run.n} B 全部可用`:`tail = 8 < 9，可用 0 B（已到数据 ${s.dataArrived} B）`;
+  else{
+    const what=P==='LL'?'两个 flag 都等于':'flag 等于', exp=r.run.bool?1:9;
+    rule=s.newly.length?`${what} ${exp} 的新行：${listRng(s.newly)}（${s.newly.length} 行）→ +${add} B，累计 ${s.judgedBytes} B`:`没有新行满足 ${what} ${exp}，累计 ${s.judgedBytes} B`;
+    if(st) rule+=`；其中 ${st} B 读到的是旧数据`;
+  }
+  return {head,rule,bad:st>0};
+}
+
+function render(){
+  const s=T.states[k], pred=predicting(), q=question();
+  $('#lab').classList.toggle('predicting',pred);
+  const view=$('#view'); view.innerHTML='';
+  // while predicting, a run whose wire-bytes question is still open shows no slot (its cells would count the answer),
+  // and no run shows wire totals (they would eliminate options)
+  const wireOpen=ri=>pred&&T.R[ri].plan.agg==='wire'&&!solo.has(ri)&&!answered.has(ri+':wire:agg');
+  const anyWireOpen=pred&&T.R.some((r,ri)=>wireOpen(ri)&&s.pos[ri]===0);
+  T.R.forEach((r,ri)=>{
+    let j=s.pos[ri], preview=false;
+    // the arrivals of the pending tick are given: show them, but keep the judgement of the previous poll
+    if(q&&(q.kind==='tick'||q.kind==='stale')&&q.ri===ri){ preview=true; }
+    const shown=r.snaps[preview?j+1:j], judgedFrom=r.snaps[j];
+    const box=document.createElement('div'); box.className='run'+(s.run!==ri&&!(k>=last())?' idle':'');
+    const lay=r.lay, P=r.run.proto, exp=r.run.bool?1:FLAG_NEW, old=r.run.bool?1:FLAG_OLD;
+    const tickTxt=j===0&&!preview?'未开始':'拍 '+shown.tick;
+    box.innerHTML=`<div class="rhead"><span class="nm">${esc(runName(r))}</span><span class="meta">step 8 · 期待 ${P==='Simple'?'tail ≥ 9':'flag = '+exp} · ${tickTxt}</span></div>`;
+    if(wireOpen(ri)&&j===0){ const ph=document.createElement('div'); ph.className='rfoot'; ph.textContent=`消息 ${r.run.n} B · 槽的格子在回答线上字节之后画出`; box.append(ph); view.append(box); return; }
+    const sc=document.createElement('div'); sc.className='scroll';
+    const g=document.createElement('div'); g.className='grid'+(r.run.proto==='LL'?' ll':'');
+    const arrived=new Set(preview||(!pred&&j>0)?shown.arrived:[]);
+    const okWords=new Set(), stale=new Set(judgedFrom.staleWords);
+    lay.lines.forEach((L,li)=>{ if(judgedFrom.judged[li]) L.dataWords.forEach(w=>okWords.add(w)); });
+    const isFlag=w=>P==='LL128'&&w%16===15, isPad=w=>P==='LL128'&&!isFlag(w)&&!lay.lines[Math.floor(w/16)].dataWords.includes(w);
+    for(let w=0;w<lay.nWords;w++){
+      const c=document.createElement('div'); c.className='w';
+      const nw=shown.isNew[w];
+      if(isFlag(w)){ c.classList.add('flagw'); c.innerHTML=`<span class="f${(nw?exp:old)===exp?' cur':''}">${nw?exp:old}</span>`; }
+      else{
+        if(nw) c.classList.add('new'); if(isPad(w)) c.classList.add('pad');
+        if(P==='LL'){ const fv=nw?exp:old; c.innerHTML=`<span>d</span><span class="f${fv===exp?' cur':''}">${fv}</span>`; }
+        else c.innerHTML=isPad(w)?'':'<span>d</span>';
+      }
+      if(arrived.has(w)) c.classList.add('arr');
+      if(okWords.has(w)) c.classList.add('ok');
+      if(stale.has(w)) c.classList.add('stale');
+      c.title=`字 ${w}`+(P==='LL'?`，第 ${w>>1} 行`:P==='LL128'?`，第 ${w>>4} 行`:'');
+      g.append(c);
+    }
+    sc.append(g); box.append(sc);
+    if(P==='Simple'){ const t=document.createElement('div'); t.className='tailbox';
+      t.innerHTML=`tail <span class="tv${shown.tail?' cur':''}${arrived.has('tail')?' arr':''}">${shown.tail?9:8}</span>`; box.append(t); }
+    const f=document.createElement('div'); f.className='rfoot';
+    const wireTxt=anyWireOpen?'':`线上累计 ${(preview?shown:judgedFrom).wire} B`;
+    f.innerHTML=preview?wireTxt:
+      [wireTxt,`<span class="u">已判定可用 ${judgedFrom.judgedBytes} B</span>`].filter(Boolean).join(' · ')+(judgedFrom.staleBytes?` · <span class="s">其中旧数据 ${judgedFrom.staleBytes} B</span>`:'');
+    box.append(f);
+    view.append(box);
+  });
+  // choices
+  choiceBox.innerHTML='';
+  const mk=(label,fn,cls)=>{ const b=document.createElement('button'); b.type='button'; b.className='choice'+(cls?' '+cls:''); b.textContent=label; b.addEventListener('click',fn); choiceBox.append(b); return b; };
+  if(q){
+    qOptions(q).forEach(v=>mk(optLabel(q.kind,v),()=>guess(q,v)));
+    if(q.j===null) mk('逐拍预测',()=>{solo.add(q.ri);render();},'wide');
+  } else if(flash){
+    flash.opts.forEach(v=>{ const b=mk(optLabel(flash.kind,v),()=>{}); if(v===flash.g) b.classList.add(flash.ok?'good':'bad'); if(!flash.ok&&v===flash.ans) b.classList.add('good'); });
+  }
+  const runOf=q?q.r:null;
+  $('#choicesTitle').textContent=q?(q.kind==='first'?'这一段里哪一拍之后第一次能用数据？':q.kind==='done'?`哪一拍之后全部 ${q.r.run.n} B 都可用？`:q.kind==='wire'?'这一段走完，线上一共多少字节？':q.kind==='stale'?'新判定可用的数据里，多少字节其实是旧数据？':'这一拍之后，接收方累计能用多少字节？'):(flash?'刚才的预测':'刚才那一拍');
+  $('#who').innerHTML=q?(q.j===null?(q.kind==='wire'?`<b>${esc(runName(runOf))}</b>：整段传输。`:`<b>${esc(runName(runOf))}</b>：从第 0 拍的轮询开始，到整段结束；链路每拍运 128 B。`):`<b>${esc(runName(runOf))}</b> 拍 ${runOf.snaps[q.j].tick}：`+(runOf.snaps[q.j].tick===0?'接收方第一次轮询，什么都还没到。':'这一拍的到达已标出。')):'';
+  // calc: what the last transition did
+  const calc=$('#calc');
+  if((flash||!q)&&k>0){ const p=T.states[k-1], r=T.R[p.run]; let html='';
+    const from=flash&&flash.fromK!==undefined?flash.fromK:k-1;
+    for(let i=from;i<k;i++){ const st=T.states[i]; if(st.run!==p.run) continue; const d=describe(r,st.j); html+=`<div>${esc(d.head)}；<span class="${d.bad?'no':'yes'}">${esc(d.rule)}</span></div>`; }
+    calc.innerHTML=html;
+  } else calc.innerHTML='';
+  // summary rows: only runs whose last tick has been revealed
+  const rows=anyWireOpen?'':T.R.map((r,ri)=>s.pos[ri]===r.snaps.length-1?`<tr><td>${esc(r.run.proto+(r.run.tear?' 撕开':'')+(r.run.bool?' 布尔':''))}</td><td>${r.lay.wire}</td><td>${r.first===null?'—':r.first}</td><td>${r.done===null?'—':r.done}</td><td>${r.snaps[r.snaps.length-1].staleBytes}</td></tr>`:'').join('');
+  $('#sum').innerHTML=rows?`<table><tr><th>已完成</th><th>线上 B</th><th>首次可用</th><th>全部可用</th><th>旧数据 B</th></tr>${rows}</table>`:'';
+  $('#bBack').disabled=k===0; $('#bNext').disabled=k>=last(); $('#bEnd').disabled=k>=last();
+  $('#bNext').textContent=q?'跳过，直接看答案 →':'下一步 →';
+  const stEl=$('#status'), where=`第 ${k}/${last()} 步`;
+  if(flash) stEl.innerHTML=(flash.ok?'<span class="good">✓ 对了</span>':'<span class="bad">✗ 不对</span>')+` · 答案 ${esc(optLabel(flash.kind,flash.ans))} · ${where}`;
+  else stEl.textContent=k>=last()?'全部结束 · '+where:where;
+  $('#score').textContent=score.n?`预测 ${score.ok}/${score.n}`:'';
+}
+function guess(q,v){
+  if(!predicting()||answered.has(qKey(q))) return;
+  const ans=qAnswer(q), ok=v===ans, opts=qOptions(q), fromK=k;
+  answered.set(qKey(q),ok); score.n++; if(ok) score.ok++;
+  k=solo.has(q.ri)?k+1:nextAsked(q);
+  flash={kind:q.kind,g:v,ans,ok,opts,fromK}; render();
+}
+// stepping forward past an open question reveals it: it is no longer scorable
+function step(d){ const to=Math.max(0,Math.min(last(),k+d)); if(to>k) markPast(k,to); flash=null; k=to; render(); }
+$('#bNext').addEventListener('click',()=>step(1));
+$('#bBack').addEventListener('click',()=>step(-1));
+$('#bReset').addEventListener('click',()=>{k=0;flash=null;solo=new Set();answered=new Map();score={ok:0,n:0};render()});
+$('#bEnd').addEventListener('click',()=>{markPast(k,last());flash=null;k=last();render()});
+// turning prediction off shows the open question's answer and every hidden slot: those questions count as revealed
+$('#predict').addEventListener('change',()=>{ if(!$('#predict').checked&&T){ markPast(k,k+1); T.R.forEach((r,ri)=>{ const key=ri+':wire:agg'; if(r.plan.agg==='wire'&&!answered.has(key)) answered.set(key,null); }); } flash=null; render(); });
+document.addEventListener('keydown',e=>{ if(e.target.closest('input,textarea'))return; if(e.key==='ArrowRight')step(1); if(e.key==='ArrowLeft')step(-1); });
+renderTex();
+load(PRESETS[0].src);
+</script>

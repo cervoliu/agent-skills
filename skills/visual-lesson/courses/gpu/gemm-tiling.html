@@ -1,0 +1,804 @@
+<meta charset="utf-8">
+<title>GEMM 分层分块</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Noto+Sans+SC:wght@400;500;700&family=Noto+Serif+SC:wght@600;900&display=swap">
+<style>
+/* Layout: one reading column (≤720px) interleaved with wide "stage" widgets (≤1080px); sticky top bar */
+/* Semantic colors (same in formulas, widget and prose): blue = A / BM / row blocks, teal = B / BN / column blocks,
+   yellow = K direction (BK, the k step, accumulated k of C), red = global memory traffic; green/brown outline = right/wrong */
+:root{
+  --bg:#f3f5f6; --panel:#ffffff; --stage:#e9eef1; --ink:#1a1e23; --muted:#5a6570; --line:#d3dae0;
+  --blue:#1b7aa0; --yellow:#a07400; --teal:#0d7c66; --red:#c0392b; --green:#3b8226; --brown:#985a1c;
+  --f-body:"Noto Sans SC", -apple-system, "PingFang SC", system-ui, sans-serif;
+  --f-head:"Noto Serif SC", "Songti SC", serif;
+  --f-mono:"JetBrains Mono", ui-monospace, Menlo, monospace;
+}
+@media (prefers-color-scheme: dark){ :root:not([data-theme="light"]){
+  --bg:#101317; --panel:#171b21; --stage:#0b0e11; --ink:#e7e5e0; --muted:#97a1ab; --line:#29303a;
+  --blue:#58c4dd; --yellow:#f0d25a; --teal:#5cd0b3; --red:#fc6255; --green:#83c167; --brown:#d1955b; color-scheme:dark } }
+:root[data-theme="dark"]{
+  --bg:#101317; --panel:#171b21; --stage:#0b0e11; --ink:#e7e5e0; --muted:#97a1ab; --line:#29303a;
+  --blue:#58c4dd; --yellow:#f0d25a; --teal:#5cd0b3; --red:#fc6255; --green:#83c167; --brown:#d1955b; color-scheme:dark }
+
+body{background:var(--bg);color:var(--ink);font-family:var(--f-body);font-size:16px;line-height:1.75;
+  padding-left:max(16px, env(safe-area-inset-left, 0px));padding-right:max(16px, env(safe-area-inset-right, 0px))}
+body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top, 0px);z-index:10;background:var(--bg)}
+.top{position:sticky;top:env(safe-area-inset-top, 0px);z-index:5;background:var(--bg);border-bottom:1px solid var(--line);
+  display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;justify-content:space-between;padding-block:10px;max-width:1080px;margin:0 auto}
+.crumb{font-size:13px;color:var(--muted);letter-spacing:.04em}
+.crumb b{color:var(--ink);font-weight:500}
+main{max-width:1080px;margin:0 auto;padding-block:8px 80px}
+.col{max-width:720px;margin:0 auto}
+.kicker{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--blue);margin:40px 0 4px}
+h1{font-family:var(--f-head);font-weight:900;font-size:clamp(30px,5vw,44px);line-height:1.2;margin:0 0 12px;text-wrap:balance}
+h2{font-family:var(--f-head);font-weight:600;font-size:22px;margin:48px 0 8px;text-wrap:balance}
+h3{font-size:12px;font-weight:500;letter-spacing:.1em;color:var(--muted);margin:0 0 8px}
+p{margin:10px 0}
+.lede{font-size:18px;color:var(--muted)}
+code,.mono{font-family:var(--f-mono);font-size:.9em}
+.tex.display{display:block;overflow-x:auto;padding:6px 0;margin:6px 0;font-size:1.12em}
+math{font-family:"STIX Two Math","Cambria Math","Latin Modern Math",math}
+.k-blue{color:var(--blue)} .k-yellow{color:var(--yellow)} .k-teal{color:var(--teal)} .k-red{color:var(--red)}
+.takeaway{border-top:2px solid var(--ink);border-bottom:1px solid var(--line);padding:10px 0;margin:24px 0;font-weight:500}
+pre.code{font-family:var(--f-mono);font-size:13px;line-height:1.6;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 12px;overflow-x:auto}
+ul.plain{padding-left:1.2em;margin:8px 0} ul.plain li{margin:4px 0}
+.loadrow{margin:12px 0 4px;display:flex;flex-wrap:wrap;gap:6px}
+table.t{border-collapse:collapse;font-size:14px;margin:10px 0;width:100%}
+table.t th,table.t td{border-bottom:1px solid var(--line);padding:4px 8px;text-align:left;font-variant-numeric:tabular-nums}
+table.t th{font-weight:500;color:var(--muted);font-size:13px}
+.tscroll{overflow-x:auto}
+
+/* content tree */
+details.more{margin:10px 0;border-left:1px solid var(--line);padding-left:14px}
+details.more>summary{cursor:pointer;list-style:none;color:var(--blue);font-weight:500;font-size:15px;padding:2px 0;display:flex;gap:8px;align-items:baseline}
+details.more>summary::-webkit-details-marker{display:none}
+details.more>summary::before{content:"+";font-family:var(--f-mono);color:var(--muted);width:1ch;flex:none}
+details.more[open]>summary::before{content:"−"}
+details.more>summary:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+details.more>.body{padding:2px 0 6px}
+details.more>.body>p:first-child{margin-top:4px}
+details.more details.more>summary{font-size:14.5px}
+.treebtns{display:flex;gap:6px}
+
+/* stage widget (stepper) */
+.stage{background:var(--stage);border:1px solid var(--line);border-radius:14px;padding:18px;margin:24px 0;position:relative}
+.stage-head{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:14px}
+#presets{display:flex;flex-wrap:wrap;gap:6px}
+.chip{font:inherit;font-size:13px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:4px 10px;cursor:pointer}
+.chip[aria-pressed="true"]{border-color:var(--blue);color:var(--blue)}
+.chip:focus-visible,.btn:focus-visible,.choice:focus-visible,input:focus-visible,.mc:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+#custom{display:flex;gap:6px;flex:1 1 260px;min-width:0}
+#custom input{flex:1;min-width:0;font-family:var(--f-mono);font-size:13px;padding:4px 8px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--ink)}
+.err{color:var(--red);font-size:13px;margin:0 0 10px}
+.pane{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px;min-width:0}
+.lab{display:grid;grid-template-columns:minmax(0,1fr) 280px;gap:14px;align-items:start}
+.lab .stackp{display:grid;gap:14px;min-width:0}
+@media (max-width:820px){.lab{grid-template-columns:minmax(0,1fr)}}
+.scroll{overflow-x:auto}
+.mats{display:grid;grid-template-columns:auto auto;gap:8px 12px;width:max-content;align-items:end}
+.mwrap{display:flex;flex-direction:column;gap:2px}
+.mcap{font-size:11px;color:var(--muted);font-family:var(--f-mono);white-space:nowrap}
+.mat{display:grid;gap:2px;position:relative}
+.mc{width:var(--cs);height:var(--cs);border-radius:3px;border:1px solid var(--line);background:var(--panel);padding:0;margin:0;cursor:default;display:block}
+.pick .mc.clk{cursor:pointer}
+.pick .mc.clk:hover{border-color:var(--ink)}
+.box{position:absolute;pointer-events:none;border-radius:4px;box-sizing:border-box}
+.box.a{border:2px solid var(--blue)} .box.b{border:2px solid var(--teal)}
+.box.tile{border:2px solid var(--ink)}
+.box.target{border:2px dashed var(--ink);animation:pulse 1.2s ease-in-out infinite}
+.box.pend{border:2px dashed var(--muted)}
+.box.good{border:2px solid var(--green);box-shadow:0 0 0 2px var(--green)}
+.box.bad{border:2px dashed var(--brown)}
+.box.warp{border:1px dotted var(--muted)}
+.box .wl{position:absolute;top:0;left:2px;font:10px/1.2 var(--f-mono);color:var(--muted)}
+@keyframes pulse{50%{border-color:transparent}}
+.legend{display:flex;flex-wrap:wrap;gap:4px 14px;align-items:center;font-size:12px;color:var(--muted);margin:2px 0 8px}
+.ramp{display:inline-flex;gap:2px;align-items:center}
+.ramp i{display:inline-block;width:14px;height:14px;border-radius:3px;border:1px solid var(--line);font-style:normal}
+.ramp b{font-weight:400;font-family:var(--f-mono);font-size:11px;margin:0 3px}
+.sw{display:inline-block;width:14px;height:10px;border-radius:2px;vertical-align:middle;margin-right:3px}
+.calc{font-family:var(--f-mono);font-size:13px;line-height:1.8}
+.calc .row{display:flex;gap:8px;flex-wrap:wrap;justify-content:space-between;border-bottom:1px dotted var(--line)}
+.calc .lbl{color:var(--muted);font-family:var(--f-body);font-size:12.5px}
+.ev{font-size:13px;color:var(--muted);margin:8px 0 0;line-height:1.6}
+.q{font-size:14px;margin:10px 0 6px;font-weight:500}
+.choices{display:grid;grid-template-columns:repeat(auto-fill,minmax(64px,1fr));gap:6px}
+.choice{font:inherit;font-family:var(--f-mono);font-size:13px;text-align:center;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:5px 6px;cursor:pointer}
+.choice:hover{border-color:var(--ink)}
+.choice.good{border-color:var(--green);box-shadow:0 0 0 2px var(--green)}
+.choice.bad{border-color:var(--brown);box-shadow:0 0 0 2px var(--brown)}
+.controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:16px}
+.btn{font:inherit;font-size:14px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:5px 12px;cursor:pointer}
+.btn.primary{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.btn:disabled{opacity:.4;cursor:default}
+.toggle{display:flex;gap:6px;align-items:center;font-size:14px;margin-left:4px}
+.status{flex:1 1 220px;font-size:14px;color:var(--muted);min-width:0}
+.status .good{color:var(--green)} .status .bad{color:var(--brown)}
+.score{font-family:var(--f-mono);font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
+.prereq{font-size:13px;color:var(--muted);margin:-2px 0 0}
+.prereq:empty{display:none}
+.prereq a,.dag a{color:var(--blue)}
+.dag{margin-top:56px;border-top:1px solid var(--line);padding-top:14px;display:grid;gap:6px;font-size:13px;color:var(--muted)}
+.dag .row{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline}
+.dag .lbl{min-width:3.5em}
+.dag .none{opacity:.7}
+@media (prefers-reduced-motion: reduce){*{animation:none!important;transition:none!important}}
+p code,li code,.body code{overflow-wrap:anywhere}
+</style>
+
+<div class="top">
+  <div class="crumb">GPU 课程 · <b>GEMM 分层分块</b></div>
+  <div class="treebtns"><button class="chip" id="openAll">全部展开</button><button class="chip" id="closeAll">全部收起</button></div>
+</div>
+
+<main>
+<div class="col">
+  <p class="kicker">GEMM</p>
+  <h1>分层分块：一次搬运，多次使用</h1>
+  <p class="lede">矩阵乘里，A 的每个元素要参与 N 次乘加，B 的每个元素要参与 M 次。这一课只讲一件事：怎样把 C 切成 tile、沿 K 一段一段地搬运，让这些重复使用发生在 shared memory 和寄存器里，而不是每次都回 global memory 去取。</p>
+  <p class="prereq"><!--PREREQ-->前置：<a href="https://claude.ai/artifact/3nx8mSQFNn6bmD61F9mW7c">Roofline 模型</a> <span aria-hidden="true">·</span> <a href="https://claude.ai/artifact/DYfPak4FaD25stkqvgBgqr">Global memory 合并访问</a> <span aria-hidden="true">·</span> <a href="https://claude.ai/artifact/GxgperkDx7m47VusvN6Fy5">Bank 冲突与 Swizzle</a><!--/PREREQ--></p>
+
+  <h2>问题：每次乘加都回一趟 global memory</h2>
+  <p>计算 <span class="tex">C = A\cdot B</span>，A 是 M×K，B 是 K×N。最直接的 CUDA 写法是一个线程算 C 的一个元素：</p>
+<pre class="code">__global__ void gemm_naive(const float* A, const float* B, float* C,
+                           int M, int N, int K) {
+  int i = blockIdx.y * blockDim.y + threadIdx.y;   // C 的行
+  int j = blockIdx.x * blockDim.x + threadIdx.x;   // C 的列
+  float acc = 0.f;
+  for (int k = 0; k &lt; K; ++k)
+    acc += A[i * K + k] * B[k * N + j];            // 每次乘加读 2 个 float
+  C[i * N + j] = acc;
+}</pre>
+  <p>循环体里一次乘加是 2 个 FLOP，要读 2 个 float，8 个字节。用“Roofline 模型”的语言，这个 kernel 的算术强度是</p>
+  <div class="tex display">I_{\text{naive}} = \frac{2\ \text{FLOP}}{2\times 4\ \text{B}} = \frac14\ \text{FLOP/B}</div>
+  <p>远在任何一块现代 GPU 的脊点左边：算力再强，也只能等显存。更扎眼的是重复：整个 GEMM 一共读 <span class="tex">{\color{#000004}{2MNK}}</span> 个元素，而不同的数据只有 <span class="tex">MK + KN</span> 个。M = N = K = 4096 时，前者是约 550 GB 的读取请求，后者只有 134 MB，同一份数据被重复读了 4096 遍。</p>
+  <details class="more"><summary>为什么说“读取请求”：cache 能接住多少</summary><div class="body">
+    <p>朴素 kernel 里，同一个 block 的线程读 A 的同一行、B 的同一列，L1 和 L2 会接住一部分重复请求，实际的 DRAM 流量比 550 GB 小。但 cache 是被动的：替换策略不知道哪一块很快又要用，矩阵一大，工作集远超 cache 容量，命中率就靠运气。分块的思路是不靠运气，由程序显式决定什么时候把哪一块放进片上存储、在那里用多少次。</p>
+    <p>本课的计数模型因此只数“向 global memory 发出的元素读取”，不模拟 cache 命中，也不计 C 的写回。这是一个模型，它给出的是分块方案本身保证的流量上界。</p>
+  </div></details>
+  <p>矩阵乘的数据复用是天然存在的：<span class="tex">A_{ik}</span> 参与 C 第 i 行全部 N 个元素的计算。问题只在于这些使用在时间上分散，等下一次用到时数据早就不在快存储里了。<b>分块</b>做的事，就是重排计算顺序，让同一个元素的多次使用挤在一起，趁它还在 shared memory 或寄存器里时用完。</p>
+
+  <h2>出处：从 CPU cache 到三层 GPU tile</h2>
+  <p>分块是 CPU 上的老办法。1991 年 Lam、Rothberg 和 Wolf 分析了分块矩阵乘在 cache 上的行为；GotoBLAS 进一步把 tile 大小和 L1、L2、TLB 逐级对应起来。2008 年 Volkov 和 Demmel 把同样的思路用到 GPU 上，shared memory 和寄存器充当两级由程序管理的 cache。NVIDIA 的 CUTLASS（2017 年发布）把它整理成固定的三层：<b>threadblock tile、warp tile、instruction tile</b>，每一层对应一级执行单元和一级存储。</p>
+  <p>这一课用到三门前置课的结论。“Roofline 模型”告诉我们要提高的是算术强度 I；“Global memory 合并访问”和“Bank 冲突与 Swizzle”决定了搬运本身的代价：tile 从 global 搬进 shared memory 时要合并，写进 shared memory 和从中读出时要无 bank 冲突。分块决定搬<b>多少</b>，那两课决定搬得<b>多快</b>。</p>
+
+  <h2>定义：沿 K 循环的 CTA tile</h2>
+  <p>把 C 切成 <span class="tex">{\color{#000001}{BM}}\times{\color{#000003}{BN}}</span> 的块，每块交给一个 CTA（thread block）。CTA <span class="tex">({\color{#000001}{m}},{\color{#000003}{n}})</span> 负责的那块 C 只依赖 A 的第 m 个行条和 B 的第 n 个列条。行条和列条都太长，放不进 shared memory，于是再沿 K 切成长度 <span class="tex">{\color{#000002}{BK}}</span> 的段：</p>
+  <div class="tex display">C_{[{\color{#000001}{m}}],[{\color{#000003}{n}}]} \;=\; \sum_{{\color{#000002}{t}}=0}^{K/{\color{#000002}{BK}}-1} \underbrace{A_{[{\color{#000001}{m}}],[{\color{#000002}{t}}]}}_{{\color{#000001}{BM}}\times{\color{#000002}{BK}}}\;\underbrace{B_{[{\color{#000002}{t}}],[{\color{#000003}{n}}]}}_{{\color{#000002}{BK}}\times{\color{#000003}{BN}}}</div>
+  <p>下标 <span class="tex">[\cdot]</span> 表示块号。这只是把 <span class="tex">\sum_k</span> 拆成了 <span class="tex">\sum_t \sum_{k\in\text{第 }t\text{ 段}}</span>，结果不变。每一步 t，CTA 的全部线程合作把两块搬进 shared memory，<code>__syncthreads()</code>，再各自用 shared memory 里的数据做 <span class="tex">{\color{#000001}{BM}}\cdot{\color{#000003}{BN}}\cdot{\color{#000002}{BK}}</span> 次乘加，累加进寄存器里的 C tile：</p>
+<pre class="code">__shared__ float As[BM][BK], Bs[BK][BN];
+float acc[...] = {0};                       // 本线程负责的那部分 C tile，在寄存器里
+for (int t = 0; t &lt; K / BK; ++t) {
+  load_tile(As, A, m * BM, t * BK);         // global → shared，全 CTA 合作
+  load_tile(Bs, B, t * BK, n * BN);
+  __syncthreads();
+  mma_from_shared(acc, As, Bs);             // BM·BN·BK 次乘加，只读 shared
+  __syncthreads();                          // 下一轮覆盖 As/Bs 之前，等所有人用完
+}
+store(C, acc);</pre>
+  <p>同一条规则在 CTA 内部再用一次：CTA tile 切成 <span class="tex">{\color{#000001}{WM}}\times {\color{#000003}{WN}}</span> 的 <b>warp tile</b>，每个 warp 只从 As 读自己的那几行、从 Bs 读自己的那几列，放进寄存器。warp tile 再切成一条 Tensor Core 指令的形状，例如 Ampere 上 FP16 输入、FP32 累加的 <code>mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32</code>（下文简写为 m16n8k16）。三层的形式完全一样：<b>一块 C 只需要 A 的一个行条和 B 的一个列条</b>。</p>
+  <details class="more"><summary>CUTLASS 文档里的循环嵌套</summary><div class="body">
+    <p>CUTLASS 的 “Efficient GEMM” 文档把这件事写成一个九层的循环：最外两层 <code>cta_n, cta_m</code> 由 grid 启动隐式完成；<code>cta_k</code> 是主循环，每次迭代搬一块进 shared memory；中间两层 <code>warp_n, warp_m</code> 对应 CTA 里的各个 warp；<code>warp_k</code> 在 CTA tile 的 K 段内展开；最里三层 <code>mma_k, mma_n, mma_m</code> 逐条发出 Tensor Core 指令。</p>
+<pre class="code">for cta_n, cta_m:                 // CTA 级并发（grid）
+  for cta_k:                      // 主循环：global → shared
+    for warp_n, warp_m:           // warp 级并发
+      for warp_k:                 // shared → 寄存器
+        for mma_k, mma_n, mma_m:  // 指令级
+          mma_instruction(d, a, b, c);</pre>
+    <p>文档的说法是：这个嵌套同时针对 threadblock、warp、CUDA core 与 Tensor Core 三级并发，以及 shared memory、寄存器两级局部性。</p>
+    <details class="more"><summary>不用 Tensor Core 的 SGEMM 多一层 thread tile</summary><div class="body">
+      <p>用 CUDA core 做 FP32 乘加时没有 warp 级的矩阵指令，warp tile 下面还要再切一层：每个线程负责一个小的 thread tile（例如 8×8），在寄存器里做外积累加。CUTLASS 文档把它叫 thread-level GEMM：线程之间不能互读寄存器，所以每个线程内部也要排成二维 tile，让寄存器里的一个值被多条乘加指令复用。规则还是同一条。</p>
+    </div></details>
+  </div></details>
+
+  <h2>机制：数一数 global 流量</h2>
+  <p>一个 CTA 每走一步 t，从 global 读 <span class="tex">{\color{#000001}{BM}}\cdot{\color{#000002}{BK}} + {\color{#000002}{BK}}\cdot{\color{#000003}{BN}}</span> 个元素，一共走 <span class="tex">K/{\color{#000002}{BK}}</span> 步；CTA 一共有 <span class="tex">(M/{\color{#000001}{BM}})(N/{\color{#000003}{BN}})</span> 个。乘起来：</p>
+  <div class="tex display">{\color{#000004}{Q}} = \frac{M}{{\color{#000001}{BM}}}\cdot\frac{N}{{\color{#000003}{BN}}}\cdot\frac{K}{{\color{#000002}{BK}}}\cdot {\color{#000002}{BK}}\,({\color{#000001}{BM}}+{\color{#000003}{BN}}) \;=\; MNK\left(\frac{1}{{\color{#000003}{BN}}}+\frac{1}{{\color{#000001}{BM}}}\right)</div>
+  <p>两项各有含义：A 的每个元素被读 <span class="tex">N/{\color{#000003}{BN}}</span> 次（同一行条上有这么多个 CTA，每个都要读一遍），B 的每个元素被读 <span class="tex">M/{\color{#000001}{BM}}</span> 次。朴素实现相当于 <span class="tex">{\color{#000001}{BM}}={\color{#000003}{BN}}=1</span>，<span class="tex">{\color{#000004}{Q}}=2MNK</span>。两者之比是 BM 和 BN 的调和平均：</p>
+  <div class="tex display">\frac{2MNK}{{\color{#000004}{Q}}} = \frac{2\,{\color{#000001}{BM}}\,{\color{#000003}{BN}}}{{\color{#000001}{BM}}+{\color{#000003}{BN}}},\qquad I = \frac{2MNK\ \text{FLOP}}{4\,{\color{#000004}{Q}}\ \text{B}} = \frac{{\color{#000001}{BM}}\,{\color{#000003}{BN}}}{2({\color{#000001}{BM}}+{\color{#000003}{BN}})}\ \text{FLOP/B}\quad(\text{FP32})</div>
+  <p>右边正是“Roofline 模型”里分块 GEMM 的那条公式：那里用字节数推过同一个分块的算术强度，这里换成元素个数，并且把流量拆成两项来看。<span class="tex">{\color{#000001}{BM}}={\color{#000003}{BN}}=1</span> 时回到 1/4；4×4 的 tile 给出 1；128×128 给出 32 FLOP/B，tile 每放大一倍，I 就跟着翻一倍。</p>
+  <details class="more"><summary>BK 去哪了</summary><div class="body">
+    <p>BK 在公式里被约掉了：步数是 <span class="tex">K/{\color{#000002}{BK}}</span>，每步搬的量正比于 <span class="tex">{\color{#000002}{BK}}</span>，乘积与 BK 无关。global 流量只由 C tile 的形状决定。BK 影响的是别的东西：shared memory 占用 <span class="tex">{\color{#000002}{BK}}({\color{#000001}{BM}}+{\color{#000003}{BN}})</span>、主循环的迭代次数（也就是 <code>__syncthreads()</code> 的次数），以及每次搬运的大小是否够喂饱合并访问。</p>
+  </div></details>
+  <details class="more"><summary>面积一定时，正方形最好</summary><div class="body">
+    <p>C tile 的累加值放在寄存器里，寄存器总量大致固定了面积 <span class="tex">{\color{#000001}{BM}}\cdot{\color{#000003}{BN}} = P</span>。在这个约束下最小化 <span class="tex">1/{\color{#000001}{BM}}+1/{\color{#000003}{BN}}</span>，由算术–几何平均不等式：</p>
+    <div class="tex display">\frac{1}{{\color{#000001}{BM}}}+\frac{1}{{\color{#000003}{BN}}} \;\ge\; \frac{2}{\sqrt{{\color{#000001}{BM}}\,{\color{#000003}{BN}}}} = \frac{2}{\sqrt P},\qquad \text{当且仅当 } {\color{#000001}{BM}}={\color{#000003}{BN}}</div>
+    <p>直观地说，tile 的“周长”决定要搬多少，“面积”决定能算多少；周长一定时正方形面积最大。实际 kernel 也用 128×64、256×128 这类长方形，因为还要兼顾问题形状、warp 数量和指令形状，代价是流量比同面积的正方形略大。</p>
+  </div></details>
+  <details class="more"><summary>分块能好到什么程度：Hong 和 Kung 的下界</summary><div class="body">
+    <p>1981 年 Hong 和 Kung 用“红蓝卵石游戏”证明：快存储只有 S 个字时，任何按标准算法计算矩阵乘的调度，在快慢存储之间的流量都至少是</p>
+    <div class="tex display">{\color{#000004}{Q}} = \Omega\!\left(\frac{MNK}{\sqrt{S}}\right)</div>
+    <p>上面推出正方形 tile <span class="tex">b\times b</span> 的流量是 <span class="tex">2MNK/b</span>。快存储至少要放得下 C 的 <span class="tex">b^2</span> 个累加值，<span class="tex">b \approx \sqrt S</span>，流量 <span class="tex">\approx 2MNK/\sqrt S</span>，和下界只差常数。所以分块在这个意义上已经是最优的，后面所有的优化都在常数和重叠上做文章。</p>
+  </div></details>
+  <p>同样的计数在下一层再做一遍。每个 warp 每步从 shared memory 读 <span class="tex">{\color{#000002}{BK}}({\color{#000001}{WM}}+{\color{#000003}{WN}})</span> 个元素，CTA 里有 <span class="tex">({\color{#000001}{BM}}/{\color{#000001}{WM}})({\color{#000003}{BN}}/{\color{#000003}{WN}})</span> 个 warp，每个 CTA 走 <span class="tex">K/{\color{#000002}{BK}}</span> 步，CTA 一共 <span class="tex">(M/{\color{#000001}{BM}})(N/{\color{#000003}{BN}})</span> 个。乘起来，BM、BN、BK 全部约掉：</p>
+  <div class="tex display">Q_{\text{smem}} = \frac{M}{{\color{#000001}{BM}}}\cdot\frac{N}{{\color{#000003}{BN}}}\cdot\frac{K}{{\color{#000002}{BK}}}\cdot\frac{{\color{#000001}{BM}}}{{\color{#000001}{WM}}}\cdot\frac{{\color{#000003}{BN}}}{{\color{#000003}{WN}}}\cdot {\color{#000002}{BK}}\,({\color{#000001}{WM}}+{\color{#000003}{WN}}) \;=\; MNK\left(\frac{1}{{\color{#000003}{WN}}}+\frac{1}{{\color{#000001}{WM}}}\right)</div>
+  <p>形式和上一层一字不差，只是把 CTA tile 换成了 warp tile。每一层的意义都一样：一个元素从慢一级的存储取一次，在快一级的存储里被用很多次，复用次数就是 tile 在另一个方向上的边长。</p>
+
+  <h2>实验台</h2>
+  <p>默认例子是 M = N = K = 8，CTA tile 4×4×2，2×2 个 CTA，每个 CTA 4 个 warp，warp tile 2×2。第一个运行的 CTA 是 (0,1)，位于第 0 个行条、第 1 个列条，A 块和 B 块的块号不同。</p>
+  <p>这个规模是缩小的模型：真实 kernel 的 CTA tile 常见 128×128，warp tile 64×64，一条指令 16×8×16，而“warp”在这里只是 2×2 的一小块。规模变了，循环结构不变。</p>
+</div>
+
+<section class="stage" id="lab" aria-label="GEMM 分块实验台">
+  <div class="stage-head">
+    <div role="group" aria-label="预设" id="presets"></div>
+    <form id="custom"><input id="customInput" placeholder="M,N,K | BM,BN,BK | WM,WN" aria-label="自定义：M,N,K | BM,BN,BK | WM,WN" spellcheck="false"><button class="chip" type="submit">载入</button></form>
+  </div>
+  <p class="err" id="err" hidden></p>
+  <div class="lab">
+    <div class="stackp">
+      <div class="pane"><h3>global memory · B 在 C 正上方，A 在 C 正左方 · <span class="k-blue">蓝框</span> A 块 <span class="k-teal">青框</span> B 块 · 粗实线框：当前 CTA 的 C tile · 闪烁虚线框：要预测的位置 · 灰虚线：已选未判</h3>
+        <div class="legend" id="legendG"></div>
+        <div class="scroll"><div class="mats" id="gmats"></div></div></div>
+      <div class="pane"><h3>当前 CTA · shared memory 中的 As、Bs 与寄存器里的 C tile · 粗实线框：刚计算的 warp tile，<span class="k-blue">蓝框</span>/<span class="k-teal">青框</span>：它读的 As 行、Bs 列 · 点线：warp tile · 闪烁虚线框：要预测的 warp · 灰虚线：已选未判</h3>
+        <div class="scroll"><div class="mats" id="smats"></div></div></div>
+    </div>
+    <div class="pane"><h3>计数 · 元素个数</h3>
+      <div class="calc" id="calc"></div>
+      <p class="ev" id="ev"></p>
+      <div id="qbox" hidden><p class="q" id="qtext"></p><div class="choices" id="choices"></div></div>
+    </div>
+  </div>
+  <div class="controls">
+    <button class="btn" id="bReset" title="重置">⟲</button>
+    <button class="btn" id="bBack" title="上一步 (←)">← 上一步</button>
+    <button class="btn primary" id="bNext" title="下一步 (→)">下一步 →</button>
+    <button class="btn" id="bEnd">跳到结尾</button>
+    <label class="toggle"><input type="checkbox" id="predict" checked> 先预测</label>
+    <span class="status" id="status" aria-live="polite"></span>
+    <span class="score" id="score"></span>
+  </div>
+</section>
+
+<div class="col">
+  <p>走完一遍就能看出几何关系：B 在 C 正上方、A 在 C 正左方，C 的一块只用到它正左的行条和正上的列条；K 循环里，A 块沿 K 向右滑，B 块沿 K 向下滑，每滑一段，C tile 每格多累加 <span class="tex">{\color{#000002}{BK}}</span> 个 k。一个 CTA 的整个 K 循环读 <span class="tex">K({\color{#000001}{BM}}+{\color{#000003}{BN}})</span> 个元素。CTA (1,0) 的行条和列条都换了：它读 A 第 1 行条、B 第 0 列条，此前都没被读过。</p>
+  <p>红色热图记录的是重复读取。每个 CTA 把自己的行条和列条各读一遍；同一个 A 行条上有 <span class="tex">N/{\color{#000003}{BN}}</span> 个 CTA，同一个 B 列条上有 <span class="tex">M/{\color{#000001}{BM}}</span> 个，热图最后的颜色就是这两个数。默认例子里 global 一共读了 256 个元素，朴素实现是 1024 个，正好差 <span class="tex">2\cdot4\cdot4/(4+4) = 4</span> 倍。</p>
+  <details class="more"><summary>默认例子逐步核对</summary><div class="body">
+    <p>CTA (0,1) 一共走 <span class="tex">K/{\color{#000002}{BK}} = 4</span> 步，每步搬 <span class="tex">4\times2 + 2\times4 = 16</span> 个元素，整个 K 循环读 <span class="tex">8\times(4+4) = 64</span> 个；第 6/9 步它走完时，计数器正好停在 64。t = 2 时它搬的是 A 块 (0, 2)、B 块 (2, 1)。</p>
+    <p>走完 CTA (0,1) 时，A 只有上半部分被读过，B 只有右半部分被读过，各一次；CTA (1,0) 读 A 的下半部分和 B 的左半部分；最后两个 CTA 把每个元素都再读一遍。结束时 A、B 的每一格都是 2。</p>
+  </div></details>
+  <details class="more"><summary>同一块数据读两遍：L2 与 CTA 光栅化</summary><div class="body">
+    <p>CTA (0,1) 和 CTA (0,0) 读的是同一个 A 行条。按本课的计数模型，它被从 global 读了两次。真实硬件上第二次可能命中 L2，前提是两个 CTA 运行的时间足够接近，那一块还没被换出去。</p>
+    <p>实践中硬件通常大致按 blockIdx 的线性顺序发射 CTA（CUDA 并不保证这一点）。默认的按行光栅化顺序里，同时在跑的一批 CTA 排成一条长横带：它们共享少数几个 A 行条，却各要一个不同的 B 列条，L2 的工作集很大。CUTLASS 文档说它定义了几种映射函数，把连续发射的 CTA 映射到 C 上紧凑的二维区域，“提高它们在差不多同一时间访问同一批 tile 的概率”，以此提高最后一级 cache 的复用。这种映射在 CUTLASS 里叫 threadblock swizzle，和“Bank 冲突与 Swizzle”里的异或 swizzle 名字相同，但是两回事：一个重排 CTA 的编号，一个重排 shared memory 的地址。</p>
+    <details class="more"><summary>为什么紧凑的区域更好</summary><div class="body">
+      <p>设同时在跑的 CTA 覆盖 C 上 <span class="tex">r\times c</span> 个 tile，它们一起需要 r 个 A 行条和 c 个 B 列条。总数 rc 固定时，<span class="tex">r+c</span> 在 <span class="tex">r=c</span> 时最小，这和上面“面积一定时正方形最好”是同一个不等式，只是这次作用在 CTA 的排布上、目标是 L2。分层分块的规则又多出了一层。</p>
+    </div></details>
+  </div></details>
+
+  <h2>实验一：把 tile 缩小或放大</h2>
+  <p>保持 M = N = K = 8、BK = 2，把 tile 缩成 1×1（每个 CTA 只算 C 的一个元素），或者放大到 8×8（整个 C 只有一个 CTA）。一个 CTA 的 K 循环要从 global 读多少个元素？全部算完时，A 的每个元素被读了几遍？</p>
+  <div class="loadrow"><button class="chip" data-src="8,8,8 | 1,1,2 | 1,1">在实验台载入 1×1 tile</button><button class="chip" data-src="8,8,8 | 8,8,2 | 4,4">在实验台载入 8×8 tile</button></div>
+  <p>1×1 的 tile 退化成一个元素：64 个 CTA 各自读一整行 A、一整列 B，global 一共读 1024 个元素，和朴素 kernel 一样，A、B 的热图每格都是 8。8×8 的 tile 只有一个 CTA，每个元素只读一次，一共 128 个，正好是 <span class="tex">MK+KN</span>。tile 越大，流量越小：</p>
+  <div class="tex display">{\color{#000004}{Q}}\big|_{1\times1}=1024,\qquad {\color{#000004}{Q}}\big|_{4\times4}=256,\qquad {\color{#000004}{Q}}\big|_{8\times8}=128=MK+KN</div>
+  <p>那为什么不干脆用最大的 tile？因为一个 CTA 只能在一个 SM 上运行。tile 越大，CTA 越少；M、N 不大时，CTA 的个数可能还不够铺满所有 SM。tile 也受 shared memory 和寄存器容量限制。分块的大小永远是在流量、并行度和片上容量之间折中。</p>
+  <details class="more"><summary>CTA 太少时怎么办：沿 K 切分</summary><div class="body">
+    <p>CUTLASS 文档提到，M、N 都小而 K 很大时，按 C 分块只能启动很少的 CTA。办法是把 K 也切开，让几个 CTA（或几个 warp）各算一段 K 上的部分和，最后再归约。代价是多一次部分和的读写和一次归约。跨 CTA 切 K 在 CUTLASS 里叫 split-K，同一 CTA 内跨 warp 切 K 叫 sliced-K（文档统称 Parallelized Reductions）。本课的模型不包含它们。</p>
+  </div></details>
+
+  <h2>实验二：同样面积换形状，同样形状换 BK</h2>
+  <p>两处改动：tile 从 4×4 换成面积相同的 8×2；或者 tile 仍是 4×4，BK 从 2 加到 8。global 流量会不会变？变成多少？</p>
+  <div class="loadrow"><button class="chip" data-src="8,8,8 | 8,2,2 | 4,2">在实验台载入 8×2 tile</button><button class="chip" data-src="8,8,8 | 4,4,8 | 2,2">在实验台载入 BK = 8</button></div>
+  <p>8×2 的流量是 <span class="tex">512\,(1/2+1/8)=320</span>，比 256 多四分之一：N 方向的边 BN 只有 2，同一 A 行条上有 N/BN = 4 个 CTA，A 的每个元素要被读 4 遍。面积相同时，形状决定流量。BK = 8 时流量仍是 256，只是 K 循环从 4 步缩成 1 步、shared memory 多占 4 倍：BK 不影响流量。</p>
+
+  <h2>实验三：每一层都在复用</h2>
+  <p>CTA tile 固定为 4×4×2，只换 warp tile：默认的 2×2（4 个 warp）、4×1（仍是 4 个 warp）、1×1（16 个 warp）。一个 warp 要读 As 的哪几行、Bs 的哪几列？一个 K 步里，所有 warp 一共从 shared memory 读多少个元素？</p>
+  <div class="loadrow"><button class="chip" data-src="8,8,8 | 4,4,2 | 2,2">在实验台载入默认配置</button><button class="chip" data-src="8,8,8 | 4,4,2 | 4,1">在实验台载入 4×1 warp tile</button><button class="chip" data-src="8,8,8 | 4,4,2 | 1,1">在实验台载入 1×1 warp tile</button></div>
+  <p>一个 warp 只读与它同行的 As 行、与它同列的 Bs 列：它在 C tile 里的位置决定读什么，和 CTA 在 C 里的位置决定读哪块 A、B 完全同构。每步的读取量是 <span class="tex">n_w\cdot{\color{#000002}{BK}}({\color{#000001}{WM}}+{\color{#000003}{WN}})</span>，<span class="tex">n_w</span> 是 warp 数。默认配置每步读 32 个元素，而 As、Bs 合起来只有 16 个：每个元素被 2 个 warp 读走。4×1 每步读 40 个，1×1 每步读 64 个。整个 GEMM 的 shared → 寄存器流量分别是 512、640、1024，符合 <span class="tex">MNK(1/{\color{#000003}{WN}}+1/{\color{#000001}{WM}})</span>。</p>
+  <p>在真实规模上，每一层“搬进来的一个元素被乘加用几次”就是 tile 在另一个方向上的边长。下表取一组常见的 Ampere FP16 配置作例子（CTA 128×128×32，warp 64×64×32，指令 m16n8k16）：</p>
+  <div class="tscroll"><table class="t">
+    <tr><th>层</th><th>tile（M×N）</th><th>从哪搬到哪</th><th><span class="k-blue">A 元素</span>用几次</th><th><span class="k-teal">B 元素</span>用几次</th></tr>
+    <tr><td>CTA</td><td>128×128</td><td>global → shared</td><td>128</td><td>128</td></tr>
+    <tr><td>warp</td><td>64×64</td><td>shared → 寄存器</td><td>64</td><td>64</td></tr>
+    <tr><td>指令</td><td>16×8</td><td>寄存器 → Tensor Core</td><td>8</td><td>16</td></tr>
+  </table></div>
+  <p>指令这一层的复用发生在寄存器里：一个 warp 每走 16 个 k，要发 <span class="tex">(64/16)\times(64/8)=32</span> 条 <code>mma.sync</code>。一条指令吃进的 16×16 A 子块和 16×8 B 子块叫 A、B 片段（fragment），由 warp 的 32 个线程分摊在寄存器里；这 32 条指令用到 4 个 A 片段、8 个 B 片段，每个 A 片段被 8 条指令复用，每个 B 片段被 4 条指令复用。一条 m16n8k16 指令内部，A 片段的每个元素参与 8 次乘加（n 方向 8 列），B 片段的每个元素参与 16 次（m 方向 16 行），正是表中最后一行的 8 和 16。</p>
+  <details class="more"><summary>warp tile 的形状：寄存器预算</summary><div class="body">
+    <p>warp tile 越大，shared memory 流量越小，但 C 的累加值全在寄存器里。64×64 的 FP32 累加值分给 32 个线程，每个线程 <span class="tex">64\cdot64/32 = 128</span> 个寄存器，而一个线程最多只能用 255 个，A、B 片段、地址和循环变量还要占一部分。CUTLASS 文档的说法是，累加值通常至少占线程寄存器预算的一半。</p>
+    <p>所以 warp tile 的上限由寄存器决定，它的边长又要是指令形状的整数倍（M 方向是 16 的倍数，N 方向是 8 的倍数），再让 CTA tile 能被整数个 warp 铺满。64×64、64×32、32×64 这些常见尺寸就是这几个约束的交集。</p>
+    <details class="more"><summary>寄存器多了，代价是占用率</summary><div class="body">
+      <p>每个线程占的寄存器多，一个 SM 上能同时驻留的 warp 就少，靠切换 warp 来掩盖访存延迟的余地也小。CUTLASS 文档明说：分块结构使得 GEMM 的占用率比其他类型的 GPU 负载低，因此要用软件流水线在线程内部重叠访存和计算。这正是“多级流水线与 Warp Specialization”要讲的事。</p>
+    </div></details>
+  </div></details>
+  <details class="more"><summary>mma.sync 的形状由谁决定</summary><div class="body">
+    <p>PTX ISA 为每种数据类型列出了支持的形状。FP16 的 <code>mma</code> 有 m8n8k4（sm_70 起，为 Volta 优化）、m16n8k8（sm_75 起）和 m16n8k16（sm_80 起）；BF16 只有 m16n8k8 和 m16n8k16，TF32 是 m16n8k4 和 m16n8k8，都要 sm_80 起。一条 <code>mma.sync</code> 由整个 warp 的 32 个线程合作执行，每个线程在寄存器里持有 A、B、C 片段的一部分，元素在线程间如何分布由 PTX 规定，程序要在发指令前把数据放到对应的寄存器里。这也是为什么 warp 这一层的 shared → 寄存器搬运通常用专门的 <code>ldmatrix</code> 指令来做。</p>
+  </div></details>
+
+  <h2>搬运本身：合并与无 bank 冲突</h2>
+  <p>流量公式只数元素，不管这些元素是怎么被访问的。分块只决定流量的大小；同样多的元素，访问方式不同，所需的 sector 数和 bank 周期可以差 8 倍。每一步搬一块 tile 时，前置两课的规则都会生效。以一个常见的 FP32 SGEMM 写法为例：A 行主序，每步搬的 A 块是 128×8（BM = 128，BK = 8），块的每行是连续的 8 个 float，也就是 32 字节。</p>
+  <p><b>从 global 读</b>：让线程 t 读 A 块的 <span class="tex">(\lfloor t/8\rfloor,\ t \bmod 8)</span>，一个 warp 读 4 行、每行 32 个连续字节，触及 4 个 sector，有用字节 128，效率 100%。反过来让线程 t 读 <span class="tex">(t, 0)</span>，32 个线程落在 32 个不同的行，触及 32 个 sector，效率 12.5%。这就是“Global memory 合并访问”里行主序按列读的最坏情形。</p>
+  <p><b>写进 shared memory</b>：计算阶段希望沿 M 连续地读 A，常见做法是把 As 转置存成 <code>As[k][m]</code>，行 stride 128 个字。线程 t 写到字地址 <span class="tex">128\,(t\bmod 8) + \lfloor t/8\rfloor</span>，128 是 32 的倍数，bank 只由 <span class="tex">\lfloor t/8\rfloor</span> 决定：32 个线程挤进 4 个 bank，<b>8 路冲突</b>（冲突度 <span class="tex">D = 8</span>，见“Bank 冲突与 Swizzle”）。</p>
+  <div class="tex display">\text{stride }128:\ D=8,\qquad \text{stride }132:\ \mathrm{bank} = 4(t\bmod 8)+\lfloor t/8\rfloor,\ D=1,\qquad \text{异或}:\ m' = m\oplus 4k,\ D=1</div>
+  <p>把行 stride 补到 132 就让 32 个线程各占一个 bank，代价是多占 3%；或者像“Bank 冲突与 Swizzle”那样，把 m 和 <span class="tex">4k</span> 异或，零浪费、同样无冲突。</p>
+  <details class="more"><summary>为什么不直接按行存 As</summary><div class="body">
+    <p>按行存（<code>As[m][k]</code>，stride 8）时写入是连续的，没有冲突；麻烦在读。计算时一个线程要沿 M 方向取几个相邻的 A 元素和 B 的一行做外积，按行存时这些元素相隔 8 个字，没法用一次 128 位读取拿到。转置存储把冲突从读侧挪到了写侧，写侧再用 padding 或 swizzle 消掉。哪一侧付代价，是布局设计的选择；Tensor Core 路径上 CUTLASS 用 swizzle 后的 shared memory 布局加 <code>ldmatrix</code> 同时照顾两侧。</p>
+  </div></details>
+
+  <h2>小结</h2>
+  <p class="takeaway">一块 C 只需要 A 的一个行条和 B 的一个列条；沿 K 一段一段地搬，tile 边长就是复用次数。这条规则在 CTA、warp、指令三层各用一次。</p>
+  <div class="tex display">\underbrace{MNK\Big(\tfrac{1}{{\color{#000003}{BN}}}+\tfrac{1}{{\color{#000001}{BM}}}\Big)}_{\text{global}\to\text{shared}}\qquad \underbrace{MNK\Big(\tfrac{1}{{\color{#000003}{WN}}}+\tfrac{1}{{\color{#000001}{WM}}}\Big)}_{\text{shared}\to\text{寄存器}}\qquad \text{与 }{\color{#000002}{BK}}\text{ 无关}</div>
+  <p>三个实验分别说明：tile 越大，global 流量越小，复用次数等于 tile 的边长；流量只取决于 C tile 的形状，面积一定时正方形最省，BK 不起作用；同样的复用在 warp 和指令层重复出现。分块定下搬多少之后，合并访问和 bank 无冲突决定搬得多快。</p>
+
+  <h2>接下来</h2>
+  <p>本课的 K 循环是严格串行的：搬一块，<code>__syncthreads()</code>，算一块，再搬下一块。等待 global memory 返回的那段时间里 Tensor Core 闲着；而大 tile 吃掉了寄存器，占用率又低，指望别的 warp 来填空也不现实。“多级流水线与 Warp Specialization”把 shared memory 开成多个 stage 的环形缓冲，让第 t+1 块的搬运和第 t 块的计算重叠，并在 Hopper 上让专门的 warp 负责搬运。</p>
+  <p>另一个方向是把分块用到矩阵乘以外。注意力 <span class="tex">\operatorname{softmax}(QK^\top)V</span> 是两次矩阵乘中间夹一个按行的 softmax，按本课的办法分块时，softmax 需要整行的最大值和总和，tile 看不到整行。“FlashAttention 与 Online Softmax”用一个可以逐块更新的 (m, ℓ, o) 状态解决这个问题，让 N×N 的分数矩阵永远不必写回 HBM。</p>
+
+  <!-- generated by courses/build_nav.py from the course manifest; do not hand-edit -->
+  <nav class="dag" aria-label="课程图"><!--DAGNAV--><div class="row"><span class="lbl">前置</span><a href="https://claude.ai/artifact/3nx8mSQFNn6bmD61F9mW7c">Roofline 模型</a> <a href="https://claude.ai/artifact/DYfPak4FaD25stkqvgBgqr">Global memory 合并访问</a> <a href="https://claude.ai/artifact/GxgperkDx7m47VusvN6Fy5">Bank 冲突与 Swizzle</a></div><div class="row"><span class="lbl">后续</span><a href="https://claude.ai/artifact/QR8Li4JsvwRbvDFpFk7VHS">多级流水线与 Warp Specialization</a> <a href="https://claude.ai/artifact/NR4H4hHbjRrKFHYwG46Y7f">FlashAttention 与 Online Softmax</a></div><div class="row"><span class="lbl">课程图</span><a href="https://claude.ai/artifact/FxDeziXqgbNXEhuMeZNNKV">GPU 课程</a></div><!--/DAGNAV--></nav>
+</div>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
+<script id="logic">
+// ---- pure logic: no DOM. Extract this block and run it in node; selfTest() checks it against an independent oracle. ----
+// Model: C = A·B, element counts only (no cache hits, C write-back not counted).
+// CTA (bm,bn) loops over t = 0..K/BK-1: loads A block (bm,t) [BM×BK] and B block (t,bn) [BK×BN] from global into shared,
+// then every warp (wm,wn) reads As rows [wm*WM, +WM) and Bs cols [wn*WN, +WN) into registers and accumulates its C sub-tile.
+
+function parseConfig(src){
+  const parts = String(src).split('|').map(s => s.trim());
+  if(parts.length !== 3) throw new Error('格式是 “M,N,K | BM,BN,BK | WM,WN”，例如 8,8,8 | 4,4,2 | 2,2');
+  const nums = (s, n, what) => {
+    const a = s.split(',').map(x => x.trim());
+    if(a.length !== n || a.some(x => !/^\d+$/.test(x))) throw new Error(what + ' 需要 ' + n + ' 个正整数，用逗号分开');
+    return a.map(Number);
+  };
+  const [M, N, K] = nums(parts[0], 3, '问题规模 M,N,K');
+  const [BM, BN, BK] = nums(parts[1], 3, 'CTA tile BM,BN,BK');
+  const [WM, WN] = nums(parts[2], 2, 'warp tile WM,WN');
+  if([M, N, K, BM, BN, BK, WM, WN].some(x => x < 1)) throw new Error('每个数至少为 1');
+  if(M > 16 || N > 16 || K > 16) throw new Error('M、N、K 都不能超过 16，否则实验台放不下');
+  if(M % BM) throw new Error('BM 要整除 M（本实验台不处理边角 tile）');
+  if(N % BN) throw new Error('BN 要整除 N（本实验台不处理边角 tile）');
+  if(K % BK) throw new Error('BK 要整除 K');
+  if(BM % WM) throw new Error('WM 要整除 BM：CTA tile 必须被整数个 warp tile 铺满');
+  if(BN % WN) throw new Error('WN 要整除 BN：CTA tile 必须被整数个 warp tile 铺满');
+  return {M, N, K, BM, BN, BK, WM, WN, text: `${M},${N},${K} | ${BM},${BN},${BK} | ${WM},${WN}`};
+}
+const zeros = (r, c) => Array.from({length: r}, () => Array(c).fill(0));
+const valA = (i, k) => ((i * 3 + k * 5 + 1) % 7) - 3;
+const valB = (k, j) => ((k * 2 + j * 3 + 2) % 5) - 2;
+function dims(cfg){
+  const {M, N, K, BM, BN, BK, WM, WN} = cfg;
+  const gm = M / BM, gn = N / BN, nk = K / BK, wgm = BM / WM, wgn = BN / WN;
+  return {gm, gn, nk, wgm, wgn, nw: wgm * wgn};
+}
+// CTA order: c0 = (0,1) so that row and column block numbers differ; c1 changes both blocks; the rest in row-major order
+function ctaOrder(cfg){
+  const {gm, gn} = dims(cfg);
+  const c0 = {bm: 0, bn: gn > 1 ? 1 : 0};
+  let c1 = null;
+  if(gm > 1) c1 = {bm: 1, bn: 0}; else if(gn > 1) c1 = {bm: 0, bn: 0};
+  const rest = [];
+  for(let bm = 0; bm < gm; bm++) for(let bn = 0; bn < gn; bn++){
+    const same = c => c && c.bm === bm && c.bn === bn;
+    if(!same(c0) && !same(c1)) rest.push({bm, bn});
+  }
+  return {c0, c1, rest};
+}
+// answer choices for the aggregate questions: built from the configuration only, never from the answer
+function ctaReadChoices(cfg){
+  const {K, BM, BN, BK} = cfg;
+  return [...new Set([BM * BK, (BM + BN) * BK, K * Math.max(BM, BN), K * (BM + BN), 2 * K * (BM + BN), BM * BN * K, 2 * BM * BN * K])].sort((a, b) => a - b);
+}
+function divisors(n){ const d = []; for(let i = 1; i <= n; i++) if(n % i === 0) d.push(i); return d; }
+
+function smStepChoices(cfg){
+  const {BM, BN, BK, WM, WN} = cfg, nw = dims(cfg).nw;
+  return [...new Set([BK * (WM + WN), BK * (BM + BN), nw * BK * (WM + WN), nw * BK * (BM + BN), 2 * BK * (BM + BN), BM * BN * BK])].sort((a, b) => a - b);
+}
+
+// focus: 'all' asks every question; 'global' only the global-traffic counts (ctaReads, aReads);
+// 'smem' only the warp level (which As rows / Bs cols, shared-memory reads per K step). Unasked steps are auto-played.
+function trace(cfg, focus = 'all'){
+  const {M, N, K, BM, BN, BK, WM, WN} = cfg, D = dims(cfg);
+  const want = id => focus === 'all' || (focus === 'global' ? (id === 'ctaReads' || id === 'aReads') : (id === 'warp' || id === 'smStep'));
+  const A = zeros(M, K).map((r, i) => r.map((_, k) => valA(i, k)));
+  const B = zeros(K, N).map((r, k) => r.map((_, j) => valB(k, j)));
+  const S = {aCnt: zeros(M, K), bCnt: zeros(K, N), cAcc: zeros(M, N), C: zeros(M, N), g: 0, sm: 0, macs: 0, cta: null, t: -1, loaded: null, ev: null};
+  const states = [];
+  const push = ask => { const s = JSON.parse(JSON.stringify(S)); s.ask = ask || null; s.k = states.length; states.push(s); };
+  function load(c, t){
+    for(let i = 0; i < BM; i++) for(let k = 0; k < BK; k++){ S.aCnt[c.bm * BM + i][t * BK + k]++; S.g++; }
+    for(let k = 0; k < BK; k++) for(let j = 0; j < BN; j++){ S.bCnt[t * BK + k][c.bn * BN + j]++; S.g++; }
+    S.cta = {bm: c.bm, bn: c.bn}; S.t = t; S.loaded = {a: [c.bm, t], b: [t, c.bn]};
+  }
+  function compute(c, t){
+    S.sm += D.nw * BK * (WM + WN);
+    for(let i = 0; i < BM; i++) for(let j = 0; j < BN; j++) for(let k = 0; k < BK; k++){
+      const gi = c.bm * BM + i, gj = c.bn * BN + j, gk = t * BK + k;
+      S.C[gi][gj] += A[gi][gk] * B[gk][gj]; S.cAcc[gi][gj]++; S.macs++;
+    }
+  }
+  const {c0, c1, rest} = ctaOrder(cfg);
+  // state 0: aggregate question first (global reads of CTA c0 over its whole K loop); then t = 0 is loaded (auto-played)
+  push(want('ctaReads') ? {kind: 'choice', id: 'ctaReads', cta: c0, choices: ctaReadChoices(cfg), ans: K * (BM + BN)} : null);
+  load(c0, 0); S.ev = {kind: 'load', cta: c0, t: 0};
+  // state 1: which As rows / Bs cols does the last-row warp read (only asked when there are several warps).
+  // The asked warp is not a corner one when the CTA has 3+ warp columns, so rows and columns must be found separately.
+  const wT = {wm: D.wgm - 1, wn: Math.floor((D.wgn - 1) / 2)};
+  push(D.nw > 1 && want('warp') ? {kind: 'blocks', level: 's', warp: wT, ans: {a: wT.wm, b: wT.wn}} : null);
+  // then, before anything is computed: how many elements do all warps together read from shared memory in this K step
+  if(D.nw > 1 && want('smStep')) push({kind: 'choice', id: 'smStep', cta: c0, choices: smStepChoices(cfg), ans: D.nw * BK * (WM + WN)});
+  compute(c0, 0); S.ev = {kind: 'compute', cta: c0, t: 0, warp: wT};
+  // remaining K steps of c0 slide along K. One of them (t = 2, or t = 1 when K/BK = 2) is asked while the
+  // previous step's blocks are still visible, so the learner has to extrapolate the slide; the rest are auto-played.
+  // With K/BK = 1 there is no slide, so c0 gets no block question.
+  const tq = Math.min(2, D.nk - 1);
+  for(let t = 1; t < D.nk; t++){
+    push(t === tq && want('blocks') ? {kind: 'blocks', level: 'g', cta: c0, t, ans: {a: [c0.bm, t], b: [t, c0.bn]}} : null);
+    load(c0, t); compute(c0, t); S.ev = {kind: 'step', cta: c0, t};
+  }
+  // the next state pushed shows c0 with its whole K loop done
+  const endC0 = states.length;
+  if(c1){
+    const askC1 = want('blocks');
+    // an answered question must get a state of its own that shows its result before a different CTA is asked about
+    if(askC1 && states[states.length - 1].ask) push(null);
+    push(askC1 ? {kind: 'blocks', level: 'g', cta: c1, t: 0, ans: {a: [c1.bm, 0], b: [0, c1.bn]}} : null);
+    load(c1, 0); compute(c1, 0); S.ev = {kind: 'newcta', cta: c1, t: 0};
+    if(D.nk > 1){ push(null); for(let t = 1; t < D.nk; t++){ load(c1, t); compute(c1, t); } S.ev = {kind: 'steps', cta: c1, t0: 1, t1: D.nk - 1}; }
+  }
+  // aggregate question: after the whole GEMM, how many times was each A element read from global
+  if(rest.length && want('aReads')) push({kind: 'choice', id: 'aReads', choices: divisors(N), ans: D.gn});
+  for(const c of rest) for(let t = 0; t < D.nk; t++){ load(c, t); compute(c, t); }
+  if(rest.length) S.ev = {kind: 'rest', ctas: rest};
+  push(null); states[states.length - 1].done = true;
+  return {cfg, D, A, B, states, order: {c0, c1, rest}, endC0, focus, wT};
+}
+
+// focus per preset: the experiments ask only about the quantity they vary
+const PRESETS = [
+  {name: '默认 8³ · tile 4×4×2', src: '8,8,8 | 4,4,2 | 2,2', focus: 'all'},
+  {name: '1×1 tile（朴素）', src: '8,8,8 | 1,1,2 | 1,1', focus: 'global'},
+  {name: '8×8 tile', src: '8,8,8 | 8,8,2 | 4,4', focus: 'global'},
+  {name: '8×2 tile', src: '8,8,8 | 8,2,2 | 4,2', focus: 'global'},
+  {name: 'BK = 8', src: '8,8,8 | 4,4,8 | 2,2', focus: 'global'},
+  {name: 'warp 4×1', src: '8,8,8 | 4,4,2 | 4,1', focus: 'smem'},
+  {name: 'warp 1×1', src: '8,8,8 | 4,4,2 | 1,1', focus: 'smem'},
+];
+const focusOf = text => (PRESETS.find(p => p.src === text) || {focus: 'all'}).focus;
+
+// ---- independent oracle and the closed-form formulas the prose quotes ----
+function naiveC(A, B){ const M = A.length, K = B.length, N = B[0].length, C = zeros(M, N);
+  for(let i = 0; i < M; i++) for(let j = 0; j < N; j++){ let s = 0; for(let k = 0; k < K; k++) s += A[i][k] * B[k][j]; C[i][j] = s; } return C; }
+const trafficG = c => c.M * c.N * c.K / c.BN + c.M * c.N * c.K / c.BM;      // MNK(1/BN + 1/BM)
+const trafficS = c => c.M * c.N * c.K / c.WN + c.M * c.N * c.K / c.WM;      // MNK(1/WN + 1/WM)
+const intensity = (bm, bn) => bm * bn / (2 * (bm + bn));                      // FP32 FLOP/B
+const sectors = byteAddrs => new Set(byteAddrs.map(a => Math.floor(a / 32))).size;
+function bankDegree(words){ const per = new Map(); for(const w of words){ const b = w % 32; if(!per.has(b)) per.set(b, new Set()); per.get(b).add(w); } let d = 0; for(const s of per.values()) d = Math.max(d, s.size); return d; }
+function mulberry32(a){ return function(){ a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+function check(cond, msg){ if(!cond) throw new Error('selfTest: ' + msg); }
+const sum2 = m => m.reduce((s, r) => s + r.reduce((x, y) => x + y, 0), 0);
+
+function verify(cfg, focus = 'all'){
+  const T = trace(cfg, focus), {M, N, K, BM, BN, BK, WM, WN} = cfg, D = T.D, ref = naiveC(T.A, T.B), S = T.states, last = S[S.length - 1];
+  for(let i = 0; i < M; i++) for(let j = 0; j < N; j++) check(last.C[i][j] === ref[i][j], `${cfg.text}: C[${i}][${j}] ${last.C[i][j]} vs naive ${ref[i][j]}`);
+  check(last.g === trafficG(cfg), `${cfg.text}: global reads ${last.g} vs formula ${trafficG(cfg)}`);
+  check(last.sm === trafficS(cfg), `${cfg.text}: smem reads ${last.sm} vs formula ${trafficS(cfg)}`);
+  check(last.macs === M * N * K && last.done, `${cfg.text}: MNK MACs, done flag`);
+  check(last.aCnt.every(r => r.every(v => v === D.gn)) && last.bCnt.every(r => r.every(v => v === D.gm)), `${cfg.text}: each A read N/BN, each B read M/BM times`);
+  S.forEach((s, k) => {
+    check(s.k === k, 'state index');
+    check(s.g === sum2(s.aCnt) + sum2(s.bCnt) && s.macs === sum2(s.cAcc), `${cfg.text}: counters consistent at ${k}`);
+    check(2 * s.macs >= s.g || k < 3, 'sanity');
+    // partial C is exactly the sum over the first cAcc k's (K loop runs in order): oracle recount
+    for(let i = 0; i < M; i++) for(let j = 0; j < N; j++){ let p = 0; for(let q = 0; q < s.cAcc[i][j]; q++) p += T.A[i][q] * T.B[q][j]; check(p === s.C[i][j] && s.cAcc[i][j] % BK === 0, `${cfg.text}: partial C at ${k}`); }
+    if(s.ask && k > 0) check(s.macs < M * N * K && !s.done, `${cfg.text}: ask at ${k} comes before the GEMM finishes`);
+    if(s.ask && s.ask.kind === 'choice') check(s.ask.choices.includes(s.ask.ans), `${cfg.text}: answer among choices at ${k}`);
+    if(s.ask && s.ask.kind === 'blocks' && s.ask.level === 'g'){
+      const nx = S[k + 1]; check(JSON.stringify(nx.loaded) === JSON.stringify(s.ask.ans), `${cfg.text}: block answer = what is loaded next (${k})`);
+      check(s.ask.ans.a[1] === s.ask.t && s.ask.ans.b[0] === s.ask.t, `${cfg.text}: ask.t matches the answer (${k})`);
+      // c0's block question is never at t = 0: the previous step of the same CTA is on screen and the slide must be extrapolated
+      const sameCta = s.cta && s.cta.bm === s.ask.cta.bm && s.cta.bn === s.ask.cta.bn;
+      if(s.ask.cta === T.order.c0 || (s.ask.cta.bm === T.order.c0.bm && s.ask.cta.bn === T.order.c0.bn)) check(s.ask.t >= 1 && sameCta && s.t === s.ask.t - 1, `${cfg.text}: c0 block question asked mid K loop with t-1 visible (${k})`);
+      else check(s.ask.t === 0, `${cfg.text}: new CTA asked at t = 0 (${k})`);
+    }
+    if(s.ask && s.ask.kind === 'blocks'){
+      // an answered block question is followed by a state that can show its answer, never by another block question
+      check(!(S[k + 1].ask && S[k + 1].ask.kind === 'blocks'), `${cfg.text}: block question ${k} followed by another block question`);
+    }
+    if(s.ask && (s.ask.kind === 'blocks' && s.ask.level === 's' || s.ask.id === 'smStep')){
+      // the next computation is CTA c0's t = 0, done by the asked warp among the others; nothing of it is visible yet
+      const j = S.findIndex((x, i) => i > k && x.sm > s.sm);
+      check(s.sm === 0 && j > k && S[j].ev.kind === 'compute' && S[j].ev.warp.wm === T.wT.wm && S[j].ev.warp.wn === T.wT.wn, `${cfg.text}: warp level question ${k} precedes c0's t = 0 compute`);
+      if(s.ask.kind === 'blocks') check(D.nw > 1 && s.ask.ans.a === T.wT.wm && s.ask.ans.b === T.wT.wn, `${cfg.text}: warp answer`);
+      else check(s.ask.ans === S[j].sm - s.sm && JSON.stringify(s.ask.choices) === JSON.stringify(smStepChoices({...cfg, M: 16, N: 16, K: 16})), `${cfg.text}: smem reads per step = next compute's count; choices from the tile shape only`);
+    }
+  });
+  // first CTA's whole K loop reads K(BM+BN), visible on the state where its loop ends
+  const endC0 = T.endC0;
+  check(S[endC0].g === K * (BM + BN) && S[endC0].macs === BM * BN * K && S[endC0 - 1].macs < BM * BN * K && S[endC0].cta.bm === T.order.c0.bm && S[endC0].cta.bn === T.order.c0.bn, `${cfg.text}: c0 reads ${S[endC0].g} at state ${endC0}`);
+  const ids = S.filter(s => s.ask).map(s => s.ask.id || s.ask.level);
+  if(focus === 'all'){
+    check(D.nk === 1 || S.some(s => s.ask && s.ask.kind === 'blocks' && s.ask.level === 'g' && s.ask.t >= 1), `${cfg.text}: a mid-loop block question exists`);
+    check(S[0].ask.ans === K * (BM + BN), 'ctaReads answer');
+  }
+  if(focus === 'global') check(ids.every(x => x === 'ctaReads' || x === 'aReads') && ids[0] === 'ctaReads', `${cfg.text}: global focus asks only global counts`);
+  if(focus === 'smem') check(ids.every(x => x === 's' || x === 'smStep') && (D.nw === 1 || ids.join() === 's,smStep'), `${cfg.text}: smem focus asks only the warp level`);
+  // choices do not depend on the answer: same set for every config with the same (K,BM,BN,BK)
+  check(JSON.stringify(ctaReadChoices(cfg)) === JSON.stringify(ctaReadChoices({...cfg, M: 16, N: 16})), 'choices independent of M,N');
+  return T;
+}
+
+function selfTest(){
+  let n = 0;
+  for(const p of PRESETS){ verify(parseConfig(p.src), p.focus); check(parseConfig(p.src).text === p.src, 'canonical ' + p.src); n++; }
+  // randomized valid configurations
+  const rnd = mulberry32(20261111), pick = a => a[Math.floor(rnd() * a.length)];
+  let nr = 0;
+  for(let it = 0; it < 250; it++){
+    const M = pick([1, 2, 4, 6, 8, 12, 16]), N = pick([1, 2, 4, 6, 8, 12, 16]), K = pick([1, 2, 4, 6, 8, 16]);
+    const BM = pick(divisors(M)), BN = pick(divisors(N)), BK = pick(divisors(K)), WM = pick(divisors(BM)), WN = pick(divisors(BN));
+    for(const f of ['all', 'global', 'smem']) verify(parseConfig(`${M},${N},${K} | ${BM},${BN},${BK} | ${WM},${WN}`), f);
+    nr++;
+  }
+  // ---- numbers the prose quotes ----
+  const T0 = trace(parseConfig(PRESETS[0].src)), S0 = T0.states;
+  check(S0.length === 10 && T0.endC0 === 6, 'default: states 0..9, CTA (0,1) done at 6');
+  check(JSON.stringify(S0.map((s, k) => s.ask ? k : -1).filter(k => k >= 0)) === '[0,1,2,4,6,8]', 'default: asks at 0,1,2,4,6,8');
+  check([3, 5, 7].every(k => !S0[k].ask), 'default: 3, 5, 7 auto-played');
+  check(S0[0].ask.ans === 64 && JSON.stringify(S0[0].ask.choices) === '[8,16,32,64,128,256]', 'default: 64 among 8,16,32,64,128,256');
+  check(S0[2].ask.id === 'smStep' && S0[2].ask.ans === 32 && JSON.stringify(S0[2].ask.choices) === '[8,16,32,64]', 'default: smem reads per step 32 among 8,16,32,64');
+  check(S0[6].g === 64 && S0[5].g === 48 && S0[6].cta.bm === 0 && S0[6].cta.bn === 1, 'default: counter stops at 64 on step 6');
+  check(T0.order.c0.bm === 0 && T0.order.c0.bn === 1 && T0.order.c1.bm === 1 && T0.order.c1.bn === 0 && T0.order.rest.length === 2, 'default: CTA (0,1), then (1,0), then the other two');
+  check(JSON.stringify(S0[4].ask.ans) === '{"a":[0,2],"b":[2,1]}' && S0[4].ask.t === 2 && JSON.stringify(S0[4].loaded) === '{"a":[0,1],"b":[1,1]}', 'default: step 4 asks t = 2 of CTA (0,1) with t = 1 on screen');
+  check(JSON.stringify(S0[6].ask.ans) === '{"a":[1,0],"b":[0,0]}' && S0[7].ev.kind === 'newcta', 'default: CTA (1,0) asked at step 6');
+  check(S0[1].ask.ans.a === 1 && S0[1].ask.ans.b === 0, 'default: bottom-left warp reads lower As half, left Bs half (step 1)');
+  // after CTA (0,1): A read only in its top half, B only in its right half, once each
+  check(S0[6].aCnt.every((r, i) => r.every(v => v === (i < 4 ? 1 : 0))) && S0[6].bCnt.every(r => r.every((v, j) => v === (j >= 4 ? 1 : 0))), 'default: heat map after CTA (0,1)');
+  check(S0[8].aCnt.every(r => r.every(v => v === 1)) && S0[8].bCnt.every(r => r.every(v => v === 1)), 'default: after CTA (1,0) every element read once');
+  check(S0[8].ask.ans === 2 && JSON.stringify(S0[8].ask.choices) === '[1,2,4,8]', 'default: each A element read 2 times');
+  check(S0[9].g === 256 && S0[9].done && 2 * 8 * 8 * 8 === 1024 && 1024 / 256 === 4 && 2 * 4 * 4 / (4 + 4) === 4, 'default: 256 vs 1024, ratio 4');
+  check(S0[1].g === 16 && S0[3].g === 16 && S0[4].g === 32 && T0.D.nk === 4 && S0[3].cAcc[0][4] === 2 && S0[4].cAcc[0][4] === 4 && S0[3].sm - S0[2].sm === 32 && 4 * 2 + 2 * 4 === 16, 'default: 4 warps read 32 smem elements per step, As+Bs = 16');
+  // experiment presets: their questions differ from the default's
+  const asks = (src) => { const p = PRESETS.find(q => q.src === src); return trace(parseConfig(src), p.focus).states.filter(s => s.ask).map(s => (s.ask.id || 'warp') + '=' + JSON.stringify(s.ask.ans)).join(' '); };
+  check(asks('8,8,8 | 1,1,2 | 1,1') === 'ctaReads=16 aReads=8', 'exp1: 1x1 asks 16 and 8');
+  check(asks('8,8,8 | 8,8,2 | 4,4') === 'ctaReads=128', 'exp1: 8x8 asks 128');
+  check(asks('8,8,8 | 8,2,2 | 4,2') === 'ctaReads=80 aReads=4', 'exp2: 8x2 asks 80 and 4');
+  check(asks('8,8,8 | 4,4,8 | 2,2') === 'ctaReads=64 aReads=2', 'exp2: BK=8 asks 64 and 2');
+  check(asks('8,8,8 | 4,4,2 | 4,1') === 'warp={"a":0,"b":1} smStep=40', 'exp3: warp 4x1 asks column 1 and 40');
+  check(asks('8,8,8 | 4,4,2 | 1,1') === 'warp={"a":3,"b":1} smStep=64', 'exp3: warp 1x1 asks (3,1) and 64');
+  // the 'BK = 8' preset with every question: the answered warp-level questions get their own states before CTA (1,0) is asked
+  const Sb = trace(parseConfig('8,8,8 | 4,4,8 | 2,2')).states;
+  check(JSON.stringify(Sb.map((s, k) => s.ask ? k : -1).filter(k => k >= 0)) === '[0,1,2,4,5]' && !Sb[3].ask && Sb[3].cta.bm === 0 && Sb[3].cta.bn === 1, 'BK=8 full: result state 3 before CTA (1,0)');
+  // experiment 1
+  const g = s => trace(parseConfig(s)).states.slice(-1)[0].g;
+  check(g('8,8,8 | 1,1,2 | 1,1') === 1024 && g('8,8,8 | 8,8,2 | 4,4') === 128 && 8 * 8 + 8 * 8 === 128, 'exp1: 1024 / 128 = MK+KN');
+  check(trace(parseConfig('8,8,8 | 1,1,2 | 1,1')).states.slice(-1)[0].aCnt.every(r => r.every(v => v === 8)), 'exp1: 1x1 heat map all 8');
+  check(dims(parseConfig('8,8,8 | 1,1,2 | 1,1')).gm * dims(parseConfig('8,8,8 | 1,1,2 | 1,1')).gn === 64, 'exp1: 64 CTAs');
+  check(g('8,8,8 | 8,2,2 | 4,2') === 320 && 512 * (1 / 2 + 1 / 8) === 320 && 320 / 256 === 1.25, 'exp1: 8x2 tile 320 = 1/4 more');
+  check(trace(parseConfig('8,8,8 | 8,2,2 | 4,2')).states.slice(-1)[0].aCnt[0][0] === 4, 'exp1: 8x2, each A element read by 4 CTAs');
+  const Tbk = trace(parseConfig('8,8,8 | 4,4,8 | 2,2'));
+  check(Tbk.states.slice(-1)[0].g === 256 && Tbk.D.nk === 1 && 8 * (4 + 4) / (2 * (4 + 4)) === 4, 'exp1: BK=8 still 256, 1 K step, 4x shared memory');
+  // experiment 2
+  const smStep = s => trace(parseConfig(s)).states.find(x => x.sm > 0).sm;
+  check(smStep('8,8,8 | 4,4,2 | 4,1') === 40 && smStep('8,8,8 | 4,4,2 | 1,1') === 64, 'exp2: 40 and 64 per step');
+  const sm = s => trace(parseConfig(s)).states.slice(-1)[0].sm;
+  check(sm('8,8,8 | 4,4,2 | 2,2') === 512 && sm('8,8,8 | 4,4,2 | 4,1') === 640 && sm('8,8,8 | 4,4,2 | 1,1') === 1024, 'exp2: 512 / 640 / 1024');
+  check(dims(parseConfig('8,8,8 | 4,4,2 | 1,1')).nw === 16, 'exp2: 16 warps');
+  // reuse table: an A element is used (tile N-extent) times, a B element (tile M-extent) times
+  const reuse = (bm, bn) => ({a: bn, b: bm});
+  check(reuse(128, 128).a === 128 && reuse(64, 64).a === 64 && reuse(16, 8).a === 8 && reuse(16, 8).b === 16, 'reuse table');
+  check((64 / 16) * (64 / 8) === 32 && 64 / 16 === 4 && 64 / 8 === 8, 'warp: 32 mma, 4 A frags, 8 B frags');
+  check((64 * 64) / 32 === 128 && 128 < 255, 'accumulators 128 registers per thread');
+  // roofline link: 2MNK / (4 T) = BM BN / (2(BM+BN))
+  for(const [bm, bn] of [[1, 1], [4, 4], [128, 128], [8, 2], [128, 64]]){
+    const c = {M: 1024, N: 1024, K: 1024, BM: bm, BN: bn};
+    check(Math.abs(2 * c.M * c.N * c.K / (4 * trafficG(c)) - intensity(bm, bn)) < 1e-12, 'roofline I formula ' + bm + 'x' + bn);
+  }
+  check(intensity(1, 1) === 0.25 && intensity(4, 4) === 1 && intensity(128, 128) === 32, 'I = 1/4, 1, 32');
+  // the 4096 example
+  const big = 4096;
+  check(2 * big ** 3 === 137438953472 && Math.round(2 * big ** 3 * 4 / 1e9) === 550 && Math.round(2 * big * big * 4 / 1e6) === 134 && (2 * big ** 3) / (2 * big * big) === 4096, '4096: 550 GB vs 134 MB, 4096x');
+  // AM-GM: for fixed area the square tile minimises 1/BM + 1/BN
+  for(const P of [16, 64, 256, 4096]) for(const d of divisors(P)) check(1 / d + d / P >= 2 / Math.sqrt(P) - 1e-12, 'AM-GM');
+  // Hong-Kung remark: square b x b tile has traffic 2MNK/b
+  check(trafficG({M: 64, N: 64, K: 64, BM: 16, BN: 16}) === 2 * 64 ** 3 / 16, 'square tile 2MNK/b');
+  // experiment 3: FP32 A tile 128x8 in a row-major A (lda = 1024 floats), tile at an aligned origin
+  const lda = 1024, ta = t => 4 * (Math.floor(t / 8) * lda + (t % 8)), tb = t => 4 * (t * lda);
+  const w = [...Array(32).keys()];
+  check(sectors(w.map(ta)) === 4 && 128 / (4 * 32) === 1, 'exp3: 4 sectors, 100%');
+  check(sectors(w.map(tb)) === 32 && 128 / (32 * 32) === 0.125, 'exp3: 32 sectors, 12.5%');
+  const st = (stride) => w.map(t => stride * (t % 8) + Math.floor(t / 8));
+  check(bankDegree(st(128)) === 8 && new Set(st(128).map(x => x % 32)).size === 4, 'exp3: stride 128 -> 8-way, 4 banks');
+  check(bankDegree(st(132)) === 1 && w.every(t => st(132)[t] % 32 === 4 * (t % 8) + Math.floor(t / 8)), 'exp3: stride 132 conflict-free, bank 4(t mod 8)+t/8');
+  check(Math.abs(4 / 128 - 0.03125) < 1e-12, 'exp3: 132 wastes ~3%');
+  const xw = w.map(t => 128 * (t % 8) + (Math.floor(t / 8) ^ (4 * (t % 8))));
+  check(bankDegree(xw) === 1, 'exp3: xor conflict-free');
+  for(let k = 0; k < 8; k++){ const seen = new Set(); for(let m = 0; m < 128; m++){ const v = m ^ (4 * k); check(v < 128 && !seen.has(v), 'xor bijective per row'); seen.add(v); } }
+  // parser errors are Chinese and actionable
+  ['', '8,8,8 | 4,4,2', '8,8,8 | 3,4,2 | 1,1', '32,8,8 | 4,4,2 | 2,2', '8,8,8 | 4,4,2 | 3,2', '8,8,8 | 4,4,3 | 2,2', 'a,b,c | 1,1,1 | 1,1'].forEach(bad => {
+    let ok = false; try { parseConfig(bad); } catch(e){ ok = /[一-鿿]/.test(e.message); } check(ok, 'parser rejects with Chinese message: ' + JSON.stringify(bad));
+  });
+  return `selfTest OK: ${n} presets + ${nr} random configs vs naive triple loop and traffic formulas; prose numbers checked`;
+}
+</script>
+<script>
+const $=s=>document.querySelector(s);
+// KaTeX renders to native MathML; placeholder colors are remapped to theme tokens so both themes work.
+const TEXCOL={'#000001':'var(--blue)','#000002':'var(--yellow)','#000003':'var(--teal)','#000004':'var(--red)'};
+function renderTex(){
+  document.querySelectorAll('.tex').forEach(el=>{
+    const tex=el.dataset.src||el.textContent; el.dataset.src=tex;
+    if(window.katex){ try{ katex.render(tex,el,{output:'mathml',colorIsTextColor:true,displayMode:el.classList.contains('display'),throwOnError:false});
+      el.querySelectorAll('[mathcolor]').forEach(n=>{const c=TEXCOL[n.getAttribute('mathcolor').toLowerCase()]; if(c){n.removeAttribute('mathcolor'); n.style.color=c;}}); return; }catch(e){} }
+    el.textContent=tex;
+  });
+}
+$('#openAll').addEventListener('click',()=>document.querySelectorAll('details.more').forEach(d=>d.open=true));
+$('#closeAll').addEventListener('click',()=>document.querySelectorAll('details.more').forEach(d=>d.open=false));
+
+let T,k=0,answers={},flash=null,pend={a:null,b:null};
+const presetBox=$('#presets'), choiceBox=$('#choices');
+PRESETS.forEach(p=>{const b=document.createElement('button');b.className='chip';b.textContent=p.name;b.dataset.src=p.src;b.addEventListener('click',()=>load(p.src));presetBox.append(b)});
+document.querySelectorAll('.loadrow [data-src]').forEach(b=>b.addEventListener('click',()=>{load(b.dataset.src);$('#lab').scrollIntoView({behavior:'smooth',block:'start'})}));
+$('#custom').addEventListener('submit',e=>{e.preventDefault();load($('#customInput').value)});
+
+function load(src){
+  let cfg; try{ cfg=parseConfig(src); }catch(err){ const e=$('#err'); e.textContent=err.message; e.hidden=false; return; }
+  $('#err').hidden=true; $('#customInput').value=cfg.text; T=trace(cfg,focusOf(cfg.text)); k=0; answers={}; flash=null; pend={a:null,b:null};
+  presetBox.querySelectorAll('.chip').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.src===cfg.text)));
+  render();
+}
+const last=()=>T.states.length-1;
+const curAsk=()=>($('#predict').checked&&k<last())?T.states[k].ask:null;
+
+// colour keys: red = times read from global, yellow = accumulated k of C (both shown in the legend)
+// fixed ramp (independent of the final count, so the legend never reveals an answer)
+const redFill=v=>v?`color-mix(in oklab, var(--red) ${Math.round(80*(1-Math.pow(0.6,v)))}%, var(--panel))`:'';
+const yelFill=v=>v?`color-mix(in oklab, var(--yellow) ${Math.round(15+65*v/T.cfg.K)}%, var(--panel))`:'';
+function legendHTML(s){
+  const mc=Math.max(1,...s.aCnt.flat(),...s.bCnt.flat()), cnt=[...Array(mc+1).keys()];
+  const sw=v=>`<i style="background:${redFill(v)||'var(--panel)'}"></i>`;
+  const kv=[0,T.cfg.K/2,T.cfg.K].filter((v,i,a)=>a.indexOf(v)===i);
+  return `<span class="ramp">A/B 已从 global 读取的次数 <b>0</b>${cnt.map(sw).join('')}<b>${mc}</b></span>`+
+    `<span class="ramp">C 已累加的 k 个数 <b>0</b>${kv.map(v=>`<i style="background:${yelFill(v)||'var(--panel)'}"></i>`).join('')}<b>${T.cfg.K}</b></span>`;
+}
+
+// a matrix of cells plus absolutely positioned boxes; geometry in cell units
+function matHTML(id,rows,cols,cs,fill,clk,boxes,cap){
+  let cells='';
+  for(let r=0;r<rows;r++) for(let c=0;c<cols;c++){
+    const f=fill(r,c);
+    cells+=`<button type="button" class="mc${clk?' clk':''}" data-m="${id}" data-r="${r}" data-c="${c}" tabindex="${clk?0:-1}" aria-label="${id} (${r}, ${c})"${f.title?` title="${f.title}"`:''} style="${f.bg?`background:${f.bg}`:''}"></button>`;
+  }
+  const g=2, px=n=>n*(cs+g);
+  const bx=boxes.map(b=>`<div class="box ${b.cls}" style="left:${px(b.c)-2}px;top:${px(b.r)-2}px;width:${px(b.w)+2}px;height:${px(b.h)+2}px">${b.label?`<span class="wl">${b.label}</span>`:''}</div>`).join('');
+  return `<div class="mwrap"><span class="mcap">${cap}</span><div class="mat" style="--cs:${cs}px;grid-template-columns:repeat(${cols},${cs}px)">${cells}${bx}</div></div>`;
+}
+
+function render(){
+  const s=T.states[k], cfg=T.cfg, D=T.D, ask=curAsk(), {M,N,K,BM,BN,BK,WM,WN}=cfg;
+  const askG=ask&&ask.kind==='blocks'&&ask.level==='g', askS=ask&&ask.kind==='blocks'&&ask.level==='s';
+  $('#lab').classList.toggle('pick',!!(askG||askS));
+  const cta=askG?ask.cta:s.cta;
+  // while asking, show nothing of the step being asked; a mid-loop question keeps the previous step of the same CTA on screen
+  const sameCta=askG&&s.cta&&s.cta.bm===ask.cta.bm&&s.cta.bn===ask.cta.bn, lo=askG?(sameCta?s.loaded:null):s.loaded;
+  // ---- global pane: B above C, A left of C ----
+  const cs=Math.max(M,N,K)<=8?20:13;
+  const aBoxes=[], bBoxes=[], cBoxes=[];
+  const fg=flash&&flash.level==='g';   // after a block guess the loaded blocks are the answer: draw them green
+  if(lo){ aBoxes.push({cls:fg?'good':'a',r:lo.a[0]*BM,c:lo.a[1]*BK,h:BM,w:BK}); bBoxes.push({cls:fg?'good':'b',r:lo.b[0]*BK,c:lo.b[1]*BN,h:BK,w:BN}); }
+  if(cta) cBoxes.push({cls:askG?'target':'tile',r:cta.bm*BM,c:cta.bn*BN,h:BM,w:BN});
+  if(askG){ if(pend.a) aBoxes.push({cls:'pend',r:pend.a[0]*BM,c:pend.a[1]*BK,h:BM,w:BK}); if(pend.b) bBoxes.push({cls:'pend',r:pend.b[0]*BK,c:pend.b[1]*BN,h:BK,w:BN}); }
+  if(fg){ const f=flash; if(f.ga&&!f.okA) aBoxes.push({cls:'bad',r:f.ga[0]*BM,c:f.ga[1]*BK,h:BM,w:BK}); if(f.gb&&!f.okB) bBoxes.push({cls:'bad',r:f.gb[0]*BK,c:f.gb[1]*BN,h:BK,w:BN}); }
+  $('#legendG').innerHTML=legendHTML(s);
+  $('#gmats').innerHTML=
+    `<div class="mwrap"><span class="mcap">M = ${M}, N = ${N}, K = ${K}</span><span class="mcap">CTA tile ${BM}×${BN}×${BK}</span><span class="mcap">${D.gm}×${D.gn} 个 CTA · K 循环 ${D.nk} 步</span></div>`+
+    matHTML('B',K,N,cs,(r,c)=>({bg:redFill(s.bCnt[r][c]),title:`B[${r}][${c}] = ${T.B[r][c]} · 读了 ${s.bCnt[r][c]} 次`}),askG,bBoxes,`<span class="k-teal">B</span> ${K}×${N}`)+
+    matHTML('A',M,K,cs,(r,c)=>({bg:redFill(s.aCnt[r][c]),title:`A[${r}][${c}] = ${T.A[r][c]} · 读了 ${s.aCnt[r][c]} 次`}),askG,aBoxes,`<span class="k-blue">A</span> ${M}×${K}`)+
+    matHTML('C',M,N,cs,(r,c)=>({bg:yelFill(s.cAcc[r][c]),title:`C[${r}][${c}] 部分和 = ${s.C[r][c]} · 已累加 ${s.cAcc[r][c]} 个 k`}),false,cBoxes,`C ${M}×${N}`);
+  // ---- CTA pane: As left of the C tile, Bs above it ----
+  const cs2=Math.max(BM,BN,BK)<=8?24:13;
+  const sm=$('#smats');
+  if(!s.cta&&!askG){ sm.innerHTML='<span class="mcap">还没有 CTA 开始运行</span>'; }
+  else{
+    const c=cta, loS=lo, has=!!loS;
+    const asBox=[], bsBox=[], ctBox=[];
+    for(let wm=0;wm<D.wgm;wm++) for(let wn=0;wn<D.wgn;wn++) ctBox.push({cls:'warp',r:wm*WM,c:wn*WN,h:WM,w:WN,label:D.nw>1&&D.nw<=16?'w'+(wm+D.wgm*wn):''});
+    if(askS){ const w=ask.warp; ctBox.push({cls:'target',r:w.wm*WM,c:w.wn*WN,h:WM,w:WN});
+      if(pend.a!==null) asBox.push({cls:'pend',r:pend.a*WM,c:0,h:WM,w:BK}); if(pend.b!==null) bsBox.push({cls:'pend',r:0,c:pend.b*WN,h:BK,w:WN}); }
+    const ev=s.ev, fs=flash&&flash.level==='s'?flash:null;
+    if(fs&&!askS&&!askG){ const w=fs.warp;   // the warp question just answered: green = its As rows / Bs cols, brown = the guess
+      ctBox.push({cls:'tile',r:w.wm*WM,c:w.wn*WN,h:WM,w:WN});
+      asBox.push({cls:'good',r:fs.ans.a*WM,c:0,h:WM,w:BK}); bsBox.push({cls:'good',r:0,c:fs.ans.b*WN,h:BK,w:WN});
+      if(fs.ga!==null&&!fs.okA) asBox.push({cls:'bad',r:fs.ga*WM,c:0,h:WM,w:BK}); if(fs.gb!==null&&!fs.okB) bsBox.push({cls:'bad',r:0,c:fs.gb*WN,h:BK,w:WN}); }
+    else if(!askS&&!askG&&ev&&ev.kind==='compute'&&ev.warp&&D.nw>1){ const w=ev.warp;
+      ctBox.push({cls:'tile',r:w.wm*WM,c:w.wn*WN,h:WM,w:WN});
+      asBox.push({cls:'a',r:w.wm*WM,c:0,h:WM,w:BK}); bsBox.push({cls:'b',r:0,c:w.wn*WN,h:BK,w:WN}); }
+    const val=(m,r,cc)=>has?(m==='As'?T.A[c.bm*BM+r][loS.a[1]*BK+cc]:T.B[loS.b[0]*BK+r][c.bn*BN+cc]):null;
+    const tAs=has?`As = A 块 (${loS.a[0]}, ${loS.a[1]})`:'As（空）', tBs=has?`Bs = B 块 (${loS.b[0]}, ${loS.b[1]})`:'Bs（空）';
+    sm.innerHTML=
+      `<div class="mwrap"><span class="mcap">CTA (${c.bm}, ${c.bn})</span><span class="mcap">${D.nw} 个 warp · warp tile ${WM}×${WN}</span></div>`+
+      matHTML('Bs',BK,BN,cs2,(r,cc)=>({bg:has?'color-mix(in oklab, var(--teal) 22%, var(--panel))':'',title:has?`Bs[${r}][${cc}] = ${val('Bs',r,cc)}`:''}),askS,bsBox,`<span class="k-teal">${tBs}</span>`)+
+      matHTML('As',BM,BK,cs2,(r,cc)=>({bg:has?'color-mix(in oklab, var(--blue) 22%, var(--panel))':'',title:has?`As[${r}][${cc}] = ${val('As',r,cc)}`:''}),askS,asBox,`<span class="k-blue">${tAs}</span>`)+
+      matHTML('Ct',BM,BN,cs2,(r,cc)=>({bg:yelFill(s.cAcc[c.bm*BM+r][c.bn*BN+cc]),title:`累加 ${s.cAcc[c.bm*BM+r][c.bn*BN+cc]} 个 k`}),false,ctBox,'C tile（寄存器）');
+  }
+  // ---- counters ----
+  const row=(l,v)=>`<div class="row"><span class="lbl">${l}</span><span>${v}</span></div>`;
+  $('#calc').innerHTML=
+    row('<span class="k-red">global → shared 读取</span>',`<span class="k-red">${s.g}</span>`)+
+    row('朴素实现做同样多乘加要读',2*s.macs)+
+    row('shared → 寄存器 读取',s.sm)+
+    row('已完成乘加',`${s.macs} / ${M*N*K}`)+
+    (s.done?row('全程公式 MNK(1/BN+1/BM)',trafficG(cfg))+row('C 与朴素三重循环',T.states[last()].C.every((r,i)=>r.every((v,j)=>v===naiveC(T.A,T.B)[i][j]))?'<span style="color:var(--green)">逐元素一致</span>':'不一致'):'');
+  // what the step that led here did
+  const e=s.ev, ctaT=c=>`CTA (${c.bm}, ${c.bn})`;
+  let evt='';
+  if(e&&k>0){
+    if(e.kind==='load') evt=`刚才：${ctaT(e.cta)} 第 t = ${e.t} 步，把 A 块 (${s.loaded.a.join(', ')}) 和 B 块 (${s.loaded.b.join(', ')}) 从 global 搬进 shared memory（${BM*BK+BK*BN} 个元素）。`;
+    else if(e.kind==='compute'&&!(askG&&!sameCta)) evt=`刚才：每个 warp 从 As 读自己的 ${WM} 行、从 Bs 读自己的 ${WN} 列，做 ${BM*BN*BK} 次乘加，C tile 每格累加 ${BK} 个 k。`;
+    else if(e.kind==='step') evt=`刚才：${ctaT(e.cta)} 第 t = ${e.t} 步${askG?'':'，A 块沿 K 右移、B 块沿 K 下移一段 BK'}：搬 A 块 (${s.loaded.a.join(', ')}) 和 B 块 (${s.loaded.b.join(', ')})，再计算。`;
+    else if(e.kind==='newcta') evt=`刚才：换到 ${ctaT(e.cta)}，t = 0：搬 A 块 (${s.loaded.a.join(', ')}) 和 B 块 (${s.loaded.b.join(', ')})，再计算。`;
+    else if(e.kind==='steps') evt=`刚才：${ctaT(e.cta)} 第 t = ${e.t0}…${e.t1} 步一次走完。`;
+    else if(e.kind==='rest') evt=e.ctas.length?`刚才：剩下的 ${e.ctas.length} 个 CTA 一次跑完。`:'只有这些 CTA，GEMM 已算完。';
+  }
+  $('#ev').textContent=evt;
+  // ---- aggregate question box ----
+  const qb=$('#qbox'), showQ=(ask&&ask.kind==='choice')||(flash&&flash.level==='q');
+  qb.hidden=!showQ; choiceBox.innerHTML='';
+  if(showQ){
+    const q=ask&&ask.kind==='choice'?ask:T.states[k-1].ask;
+    $('#qtext').textContent=q.id==='ctaReads'?`CTA (${q.cta.bm}, ${q.cta.bn}) 的整个 K 循环，一共要从 global 读多少个元素？`
+      :q.id==='smStep'?`CTA (${q.cta.bm}, ${q.cta.bn}) 的第 t = 0 步，${D.nw} 个 warp 一共要从 shared memory 读多少个元素进寄存器？`
+      :'整个 GEMM 算完时，A 的每个元素一共被从 global 读了几次？';
+    q.choices.forEach(n=>{const b=document.createElement('button');b.type='button';b.className='choice';b.textContent=n;
+      if(flash&&flash.level==='q'){ if(n===q.ans) b.classList.add('good'); else if(n===flash.guess) b.classList.add('bad'); b.tabIndex=-1; }
+      else b.addEventListener('click',()=>guessChoice(n));
+      choiceBox.append(b)});
+  }
+  // ---- controls / status ----
+  $('#bBack').disabled=k===0; $('#bNext').disabled=k>=last(); $('#bEnd').disabled=k>=last();
+  $('#bNext').textContent=ask?'跳过，直接看答案 →':'下一步 →';
+  const st=$('#status'), where=`第 ${k}/${last()} 步`;
+  let msg='';
+  if(flash){
+    if(flash.skipped) msg=flash.level==='q'?`跳过了，答案是 ${flash.ans}`:'跳过了，绿框是答案';
+    else if(flash.level==='q') msg=flash.ok?`<span class="good">✓ ${flash.ans}</span>`:`<span class="bad">✗ 你选了 ${flash.guess}</span>，答案是 ${flash.ans}`;
+    else msg=flash.ok?'<span class="good">✓ 两块都对</span>':`<span class="bad">✗ ${!flash.okA&&!flash.okB?'两块都不对':!flash.okA?(flash.level==='g'?'A 块不对':'As 的行不对'):(flash.level==='g'?'B 块不对':'Bs 的列不对')}</span>，棕虚框是你选的，绿框是答案`;
+    msg+=' · '+where;
+    if(askG) msg+=` · 下一问：${ctaT(ask.cta)} 第 t = ${ask.t} 步搬哪块 A、哪块 B？`;
+    else if(askS) msg+=' · 下一问：虚线框的 warp 读 As 哪几行、Bs 哪几列？';
+    else if(ask&&ask.kind==='choice') msg+=' · 下一问在计数栏';
+  }
+  else if(askG) msg=`${where} · ${ctaT(ask.cta)} 第 t = ${ask.t} 步要搬哪一块 A、哪一块 B？各点一格`+(pend.a||pend.b?`（已选 ${pend.a?'A':''}${pend.a&&pend.b?'、':''}${pend.b?'B':''}）`:'');
+  else if(askS) msg=`${where} · 虚线框的 warp 要读 As 的哪几行、Bs 的哪几列？各点一格`;
+  else if(ask&&ask.kind==='choice') msg=`${where} · 先回答计数栏里的总量问题`;
+  else if(s.done) msg=`结束：global 共读 ${s.g} 个元素，朴素实现 ${2*M*N*K} 个，少 ${(2*M*N*K/s.g).toFixed(2).replace(/\.?0+$/,'')} 倍`;
+  else msg=where;
+  st.innerHTML=msg;
+  const vals=Object.values(answers);
+  $('#score').textContent=vals.length?`预测 ${vals.filter(Boolean).length}/${vals.length}`:'';
+}
+function record(ok){ if(!(k in answers)) answers[k]=ok; }
+function guessChoice(n){ const ask=curAsk(); if(!ask||ask.kind!=='choice') return; const ok=n===ask.ans; record(ok); flash={level:'q',guess:n,ans:ask.ans,ok}; pend={a:null,b:null}; k++; render(); }
+function clickCell(m,r,c){
+  const ask=curAsk(); if(!ask||ask.kind!=='blocks') return; const cfg=T.cfg;
+  if(!(ask.level==='g'?(m==='A'||m==='B'):(m==='As'||m==='Bs'))) return;
+  flash=null;
+  if(ask.level==='g'){ if(m==='A') pend.a=[Math.floor(r/cfg.BM),Math.floor(c/cfg.BK)]; else pend.b=[Math.floor(r/cfg.BK),Math.floor(c/cfg.BN)]; }
+  else { if(m==='As') pend.a=Math.floor(r/cfg.WM); else pend.b=Math.floor(c/cfg.WN); }
+  if(pend.a!==null&&pend.b!==null){
+    const okA=JSON.stringify(pend.a)===JSON.stringify(ask.ans.a), okB=JSON.stringify(pend.b)===JSON.stringify(ask.ans.b);
+    record(okA&&okB); flash={level:ask.level,ga:pend.a,gb:pend.b,okA,okB,ok:okA&&okB,warp:ask.warp,ans:ask.ans}; pend={a:null,b:null}; k++;
+  }
+  render();
+}
+$('#lab').addEventListener('click',e=>{const b=e.target.closest('.mc'); if(b) clickCell(b.dataset.m,+b.dataset.r,+b.dataset.c);});
+function step(d){ flash=null; pend={a:null,b:null}; k=Math.max(0,Math.min(last(),k+d)); render(); }
+// skipping a question still reveals its answer (not scored)
+function next(){ const ask=curAsk(); if(!ask) return step(1);
+  flash=ask.kind==='choice'?{level:'q',guess:null,ans:ask.ans,ok:false,skipped:true}
+    :{level:ask.level,ga:null,gb:null,okA:true,okB:true,ok:false,skipped:true,warp:ask.warp,ans:ask.ans};
+  pend={a:null,b:null}; k++; render(); }
+$('#bNext').addEventListener('click',next);
+$('#bBack').addEventListener('click',()=>step(-1));
+$('#bReset').addEventListener('click',()=>{k=0;answers={};flash=null;pend={a:null,b:null};render()});
+$('#bEnd').addEventListener('click',()=>step(last()));
+$('#predict').addEventListener('change',()=>{flash=null;pend={a:null,b:null};render()});
+document.addEventListener('keydown',e=>{ if(e.target.closest('input,textarea'))return; if(e.key==='ArrowRight')next(); if(e.key==='ArrowLeft')step(-1); });
+renderTex();
+load(PRESETS[0].src);
+</script>

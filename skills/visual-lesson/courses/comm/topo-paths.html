@@ -1,0 +1,1059 @@
+<meta charset="utf-8">
+<title>拓扑图与路径分类</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Noto+Sans+SC:wght@400;500;700&family=Noto+Serif+SC:wght@600;900&display=swap">
+<style>
+/* Layout: one reading column (≤720px) interleaved with wide "stage" widgets (≤1080px); sticky top bar */
+/* Semantic colors: blue = path type (and the stored route), teal = bandwidth,
+   yellow = node being expanded / candidate link, red = bottleneck / cannot relay / rejected, green = correct */
+:root{
+  --bg:#f3f5f6; --panel:#ffffff; --stage:#e9eef1; --ink:#1a1e23; --muted:#5a6570; --line:#d3dae0;
+  --blue:#1b7aa0; --yellow:#a07400; --teal:#0d7c66; --red:#c0392b; --green:#3b8226; --brown:#985a1c;
+  --f-body:"Noto Sans SC", -apple-system, "PingFang SC", system-ui, sans-serif;
+  --f-head:"Noto Serif SC", "Songti SC", serif;
+  --f-mono:"JetBrains Mono", ui-monospace, Menlo, monospace;
+}
+@media (prefers-color-scheme: dark){ :root:not([data-theme="light"]){
+  --bg:#101317; --panel:#171b21; --stage:#0b0e11; --ink:#e7e5e0; --muted:#97a1ab; --line:#29303a;
+  --blue:#58c4dd; --yellow:#f0d25a; --teal:#5cd0b3; --red:#fc6255; --green:#83c167; --brown:#d1955b; color-scheme:dark } }
+:root[data-theme="dark"]{
+  --bg:#101317; --panel:#171b21; --stage:#0b0e11; --ink:#e7e5e0; --muted:#97a1ab; --line:#29303a;
+  --blue:#58c4dd; --yellow:#f0d25a; --teal:#5cd0b3; --red:#fc6255; --green:#83c167; --brown:#d1955b; color-scheme:dark }
+
+body{background:var(--bg);color:var(--ink);font-family:var(--f-body);font-size:16px;line-height:1.75;
+  padding-left:max(16px, env(safe-area-inset-left, 0px));padding-right:max(16px, env(safe-area-inset-right, 0px))}
+body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top, 0px);z-index:10;background:var(--bg)}
+.top{position:sticky;top:env(safe-area-inset-top, 0px);z-index:5;background:var(--bg);border-bottom:1px solid var(--line);
+  display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;justify-content:space-between;padding-block:10px;max-width:1080px;margin:0 auto}
+.crumb{font-size:13px;color:var(--muted);letter-spacing:.04em}
+.crumb b{color:var(--ink);font-weight:500}
+main{max-width:1080px;margin:0 auto;padding-block:8px 80px}
+.col{max-width:720px;margin:0 auto}
+.kicker{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--blue);margin:40px 0 4px}
+h1{font-family:var(--f-head);font-weight:900;font-size:clamp(30px,5vw,44px);line-height:1.2;margin:0 0 12px;text-wrap:balance}
+h2{font-family:var(--f-head);font-weight:600;font-size:22px;margin:48px 0 8px;text-wrap:balance}
+h3{font-size:12px;font-weight:500;letter-spacing:.1em;color:var(--muted);margin:0 0 8px}
+p{margin:10px 0}
+.lede{font-size:18px;color:var(--muted)}
+code,.mono{font-family:var(--f-mono);font-size:.9em}
+p code,li code,.body code{overflow-wrap:anywhere}
+.tex.display{display:block;overflow-x:auto;padding:6px 0;margin:6px 0;font-size:1.12em}
+math{font-family:"STIX Two Math","Cambria Math","Latin Modern Math",math}
+.k-blue{color:var(--blue)} .k-yellow{color:var(--yellow)} .k-teal{color:var(--teal)} .k-red{color:var(--red)}
+.takeaway{border-top:2px solid var(--ink);border-bottom:1px solid var(--line);padding:10px 0;margin:24px 0;font-weight:500}
+pre.code{font-family:var(--f-mono);font-size:13px;line-height:1.6;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 12px;overflow-x:auto}
+ul.plain{padding-left:1.2em;margin:8px 0} ul.plain li{margin:4px 0}
+.loadrow{margin:12px 0 4px}
+
+/* content tree: expandable nodes sit right under the paragraph they deepen; nesting draws the tree */
+details.more{margin:10px 0;border-left:1px solid var(--line);padding-left:14px}
+details.more>summary{cursor:pointer;list-style:none;color:var(--blue);font-weight:500;font-size:15px;padding:2px 0;display:flex;gap:8px;align-items:baseline}
+details.more>summary::-webkit-details-marker{display:none}
+details.more>summary::before{content:"+";font-family:var(--f-mono);color:var(--muted);width:1ch;flex:none}
+details.more[open]>summary::before{content:"−"}
+details.more>summary:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+details.more>.body{padding:2px 0 6px}
+details.more>.body>p:first-child{margin-top:4px}
+details.more details.more>summary{font-size:14.5px}
+.treebtns{display:flex;gap:6px}
+
+/* stage widget (stepper) */
+.stage{background:var(--stage);border:1px solid var(--line);border-radius:14px;padding:18px;margin:24px 0;position:relative}
+.stage-head{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:14px}
+.chip{font:inherit;font-size:13px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:4px 10px;cursor:pointer}
+.chip[aria-pressed="true"]{border-color:var(--blue);color:var(--blue)}
+.chip:focus-visible,.btn:focus-visible,.choice:focus-visible,input:focus-visible,.tog:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+#presets{display:flex;flex-wrap:wrap;gap:6px}
+#custom{display:flex;gap:6px;flex:1 1 260px;min-width:0}
+#custom input{flex:1;min-width:0;font-family:var(--f-mono);font-size:13px;padding:4px 8px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--ink)}
+.err{color:var(--red);font-size:13px;margin:0 0 10px}
+.pane{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px;min-width:0}
+.lab{display:grid;grid-template-columns:minmax(0,1fr) 280px;gap:14px;align-items:start}
+@media (max-width:760px){.lab{grid-template-columns:minmax(0,1fr)}}
+.choices{display:grid;gap:6px}
+.choice{font:inherit;font-size:14px;text-align:left;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:6px 10px;cursor:default}
+.predicting .choice{cursor:pointer}
+.predicting .choice:hover{border-color:var(--yellow)}
+.choice.good{border-color:var(--green);box-shadow:0 0 0 2px var(--green)}
+.choice.bad{border-color:var(--red);box-shadow:0 0 0 2px var(--red)}
+.choice.fired{border-color:var(--ink);box-shadow:0 0 0 1px var(--ink)}
+.controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:16px}
+.btn{font:inherit;font-size:14px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:5px 12px;cursor:pointer}
+.btn.primary{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.btn:disabled{opacity:.4;cursor:default}
+.toggle{display:flex;gap:6px;align-items:center;font-size:14px;margin-left:4px}
+.status{flex:1 1 220px;font-size:14px;color:var(--muted);min-width:0}
+.status .good{color:var(--green)} .status .bad{color:var(--red)}
+.score{font-family:var(--f-mono);font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
+.prereq{font-size:13px;color:var(--muted);margin:-2px 0 0}
+.prereq:empty{display:none}
+.prereq a,.dag a{color:var(--blue)}
+.dag{margin-top:56px;border-top:1px solid var(--line);padding-top:14px;display:grid;gap:6px;font-size:13px;color:var(--muted)}
+.dag .row{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline}
+.dag .lbl{min-width:3.5em}
+.dag .none{opacity:.7}
+@media (prefers-reduced-motion: reduce){*{animation:none!important;transition:none!important}}
+
+/* lesson widget: topology graph + path table */
+#presets{display:flex;flex-wrap:wrap;gap:6px}
+.scroll{overflow-x:auto;padding-bottom:2px}
+svg.topo{display:block;width:100%;min-width:660px;height:auto;font-family:var(--f-mono)}
+svg.topo .e{fill:none;stroke:var(--muted);stroke-width:1.3;opacity:.75}
+svg.topo .e.sys{stroke-dasharray:6 4}
+svg.topo .e.nvl{stroke:var(--ink);stroke-width:2.6;opacity:.45}
+svg.topo .e.route{stroke:var(--blue);stroke-width:4;opacity:.9}
+svg.topo .e.neck{stroke:var(--red);stroke-width:4;opacity:.95}
+svg.topo .e.cand{stroke:var(--yellow);stroke-width:3.4;stroke-dasharray:7 4;opacity:1}
+svg.topo .e.cut{stroke:var(--red);stroke-width:3;stroke-dasharray:3 4;opacity:1}
+svg.topo .bwl{font-size:10px;fill:var(--teal)}
+svg.topo .n rect{fill:var(--panel);stroke:var(--line);stroke-width:1.4}
+svg.topo .n.k-GPU rect{stroke:var(--ink);stroke-width:1.2}
+svg.topo .n text.nm{font-size:11.5px;fill:var(--ink);text-anchor:middle;dominant-baseline:central}
+svg.topo .n text.pl{font-size:10.5px;text-anchor:middle}
+svg.topo .pl .ty{fill:var(--blue);font-weight:600} svg.topo .pl .bw{fill:var(--teal)}
+svg.topo .n.base rect{stroke:var(--ink);stroke-width:3}
+svg.topo .n.u rect{fill:color-mix(in oklab, var(--yellow) 26%, var(--panel));stroke:var(--yellow);stroke-width:2}
+svg.topo .n.v rect{stroke:var(--yellow);stroke-width:2.4;stroke-dasharray:4 3}
+svg.topo .n.hit rect{stroke:var(--blue);stroke-width:2.6}
+svg.topo .n.ask rect{stroke:var(--yellow);stroke-width:2;stroke-dasharray:3 3}
+svg.topo .n.picked rect{fill:color-mix(in oklab, var(--yellow) 30%, var(--panel))}
+svg.topo .n.good rect{stroke:var(--green);stroke-width:3}
+svg.topo .n.bad rect{stroke:var(--red);stroke-width:3}
+.front{font-family:var(--f-mono);font-size:12.5px;color:var(--muted);margin:8px 0 0;line-height:1.6}
+.front b{color:var(--ink);font-weight:600} .front .cu{color:var(--yellow);font-weight:600}
+table.pt{border-collapse:collapse;font-family:var(--f-mono);font-size:12.5px;margin-top:10px;min-width:420px}
+table.pt th{font-family:var(--f-body);font-weight:500;font-size:12px;color:var(--muted);text-align:left;padding:2px 8px;border-bottom:1px solid var(--line)}
+table.pt td{padding:2px 8px;border-bottom:1px solid color-mix(in oklab, var(--line) 60%, transparent);white-space:nowrap}
+table.pt td.ty{color:var(--blue);font-weight:600} table.pt td.bw{color:var(--teal)}
+table.pt tr.hit td{background:color-mix(in oklab, var(--blue) 12%, transparent)}
+table.pt tr.v td:first-child{box-shadow:inset 3px 0 0 var(--yellow)}
+table.pt .yes{color:var(--green)} table.pt .no{color:var(--red)} table.pt .na{color:var(--muted)}
+.choices.types{grid-template-columns:repeat(3,minmax(0,1fr))}
+.choices.types .wide{grid-column:1/-1}
+.choices.multi{grid-template-columns:repeat(auto-fill,minmax(76px,1fr))}
+.choices.multi .wide{grid-column:1/-1}
+.choice.tog[aria-pressed="true"]{border-color:var(--yellow);box-shadow:0 0 0 2px var(--yellow)}
+.who{font-size:14px;margin:0 0 8px}
+.calc{font-family:var(--f-mono);font-size:12.5px;line-height:1.7;margin-top:12px;border-top:1px solid var(--line);padding-top:8px}
+.calc .row{display:flex;gap:8px;flex-wrap:wrap}
+.calc .lbl{color:var(--muted);font-family:var(--f-body);font-size:12.5px;min-width:4.5em}
+.calc .no{color:var(--red)} .calc .yes{color:var(--green)}
+.calc .ty{color:var(--blue);font-weight:600} .calc .bw{color:var(--teal)}
+.legend{font-size:12px;color:var(--muted);margin:6px 0 0}
+table.levels{border-collapse:collapse;font-family:var(--f-mono);font-size:13px;margin:8px 0}
+table.levels td,table.levels th{padding:2px 10px;border-bottom:1px solid var(--line);text-align:left}
+table.levels th{font-family:var(--f-body);font-weight:500;color:var(--muted);font-size:12.5px}
+table.levels td:first-child{color:var(--blue);font-weight:600}
+</style>
+
+<div class="top">
+  <div class="crumb">分布式通信课程 · <b>拓扑图与路径分类</b></div>
+  <div class="treebtns"><button class="chip" id="openAll">全部展开</button><button class="chip" id="closeAll">全部收起</button></div>
+</div>
+
+<main>
+<div class="col">
+  <p class="kicker">NCCL · 初始化</p>
+  <h1>拓扑图与路径分类：一次 BFS 给每对设备定级</h1>
+  <p class="lede">NCCL 建通信器时，先把整台机器画成一张图，再从每块 GPU、每个网口出发各做一次广度优先搜索。走到哪个节点，就给“这个节点到起点”的路径记下两个量：带宽取沿途最小值，类型取沿途最差的一段。P2P 和 GPUDirect RDMA 能不能开，首先看这个类型。</p>
+  <p class="prereq"><!--PREREQ--><!--/PREREQ--></p>
+
+  <h2>问题：同一台机器里，GPU 之间并不平等</h2>
+  <p>GPU 之间能不能直接读写对方显存（P2P），取决于它们怎么连：一台 8 卡服务器，可能有的 GPU 对之间连着 NVLink，有的挂在同一个 PCIe 交换芯片下，有的要穿过 CPU，甚至跨过两颗 CPU 之间的互联。网卡同样如此：离 GPU0 只隔一个交换芯片的网卡，可以让它直接读写 GPU0 的显存（GPUDirect RDMA，简称 GDR）；隔着两颗 CPU 的网卡，NCCL 默认不这样做，而是让数据先经过主机内存。</p>
+  <p>NCCL 要在任何集合通信开始之前回答每一对设备的这些问题。答案集中在 <code>src/init.cc</code> 初始化流程里的四行：</p>
+<pre class="code">NCCLCHECKGOTO(ncclTopoGetSystem(comm, &amp;comm-&gt;topo), ret, fail);    // 建拓扑图
+NCCLCHECKGOTO(ncclTopoComputePaths(comm-&gt;topo, comm), ret, fail);  // 算所有路径
+NCCLCHECKGOTO(ncclTopoTrimSystem(comm-&gt;topo, comm), ret, fail);    // 删掉够不着的 GPU、用不上的 NIC
+NCCLCHECKGOTO(ncclTopoComputePaths(comm-&gt;topo, comm), ret, fail);  // 删完再算一遍</pre>
+  <p>之后的判断都只是查表比大小。例如 <code>ncclTopoCheckP2p</code>（<code>src/graph/paths.cc</code>）里决定能不能走 P2P 的就是一行：</p>
+<pre class="code">int p2pLevel = PATH_PXB;               // 默认阈值（AMD 双卡机器例外，放宽到 SYS）
+...
+if (path-&gt;type &lt;= p2pLevel) *p2p = 1;   // 路径类型不比 PXB 差，才用 P2P</pre>
+  <p>表是 <code>ncclTopoSetPaths</code> 的一次 BFS 填出来的，填表时给每条路径定类型、定带宽。</p>
+  <details class="more"><summary>拓扑从哪里来</summary><div class="body">
+    <p>每个进程只探测自己那块 GPU（<code>topo.cc</code> 的注释：“Detect only the GPU managed by this process. We'll get any others through XML fusion.”）。它沿着 <code>/sys/class/pci_bus/…</code> 用 <code>realpath</code> 解析出 PCI 路径，从 <code>max_link_speed</code>、<code>max_link_width</code> 读链路代际和宽度，再用 NVML 查 NVLink 的对端（<code>xml.cc</code>）。结果写成一棵 XML 树，同一台机器上各进程的 XML 再融合成一份，最后转成节点和链路。</p>
+    <p>PCIe 链路的带宽直接由代际和宽度算出（<code>topo.cc</code>，速率单位是每通道 100 Mbps）：</p>
+    <div class="tex display">\textcolor{#000003}{\text{bw}} = \frac{\text{width}\times\text{speed}}{80},\qquad \text{Gen4 x16: } \frac{16\times 120}{80} = \textcolor{#000003}{24},\quad \text{Gen4 x8: } \textcolor{#000003}{12}\ \text{GB/s}</div>
+    <p>两个环境变量和这张图直接相关：<code>NCCL_TOPO_DUMP_FILE</code> 把探测到的 XML 写到文件里；<code>NCCL_TOPO_FILE</code> 在探测前先加载一份 XML（不设时默认尝试 <code>/var/run/nvidia-topologyd/virtualTopology.xml</code>）。当 <code>/sys</code> 里的 PCI 树不反映真实硬件时（例如一些虚拟化环境），可以用后者把真实拓扑告诉 NCCL。</p>
+    <details class="more"><summary>再往前一步：bootstrap</summary><div class="body">
+      <p>建拓扑之前，各 rank 先要互相认识。<code>ncclGetUniqueId</code> 在某一个进程上（通常是 rank 0）生成一个句柄，里面是一个 magic（默认随机）和 root 的 socket 地址（<code>struct ncclBootstrapHandle</code>）。用户把它广播给所有进程，各自调用 <code>ncclCommInitRank</code>，经 root 建起一个 socket 环。随后的第一次 AllGather（<code>bootstrapAllGather</code>，按环传递）交换每个 rank 的 <code>ncclPeerInfo</code>：主机 hash、GPU 的 busId 等。拓扑融合、判断两个 rank 是否同机，用的都是这份信息。</p>
+    </div></details>
+  </div></details>
+
+  <h2>来源：把“距离”变成可比较的等级</h2>
+  <p>GPU 课程的“Ring AllReduce”把每条边当成带宽相同的链路，“高性能网络与互联”课程讲了 NVLink、PCIe、CPU 间互联各自的物理特性。NCCL 的做法介于两者之间：它不建模每种总线的细节，只给每条链路一个类型和一个带宽数，再把一条路径压缩成两个数：<span class="k-blue">类型</span>和<span class="k-teal">带宽</span>。</p>
+  <p>NVIDIA 在 2015 年底开源了 NCCL，最初只做单机内的集合通信（Sylvain Jeaugey 在 NCCL 2.0 的介绍里回顾过这段历史）。按 NCCL 环境变量文档，<code>NCCL_P2P_LEVEL</code>、<code>NCCL_NET_GDR_LEVEL</code> 这类按“距离”设阈值的开关从 2.3.4 就有了；2.6 起又可以用 <code>NCCL_TOPO_DUMP_FILE</code> / <code>NCCL_TOPO_FILE</code> 导出或注入整张 XML 拓扑。</p>
+  <p>类型是一个有序等级，数值越小越近。PIX、PXB、PHB、SYS 这套名字在 <code>nvidia-smi topo -m</code> 的拓扑矩阵里也能看到，NCCL 在它们之间陆续插入了自己的等级：经中间 GPU 的 NVLink（NVB）的开关 <code>NCCL_NVB_DISABLE</code> 从 2.11 起出现，借别的 GPU 的网卡（PXN）的开关 <code>NCCL_PXN_DISABLE</code> 从 2.12 起出现，C2C 相关的 GDR 放宽（<code>NCCL_NET_GDR_C2C</code>）在 2.27 起默认打开。等级还在变，所以文档不建议再用整数写阈值。搜索本身是教科书上的广度优先搜索，加了一条更新规则和一条“谁能中转”的限制。</p>
+  <p>它和本课程的“连接 FIFO：step 计数与 8 槽信用”接在一起：那里的一条连接到底用 P2P transport、SHM transport（经主机共享内存中转）还是网络，取决于这里算出的路径类型：P2P 的 <code>canConnect</code> 直接调用 <code>ncclTopoCheckP2p</code>，P2P 和 SHM 都连不上的 GPU 对被标成 <code>PATH_NET</code>。</p>
+
+  <h2>定义：节点、链路、路径</h2>
+  <p>节点有这些类型（<code>src/graph/topo.h</code>）：<code>GPU</code>、<code>PCI</code>（PCIe 交换芯片）、<code>NVS</code>（NVSwitch）、<code>CPU</code>（实际是 NUMA 域，PCIe 树的根挂在它下面）、<code>NIC</code>、<code>NET</code>（网口），以及较新的 <code>GIN</code>、<code>RMA</code>、<code>DEV</code>（GPU 的设备节点，NVLink 和 PCIe 都连在它上面）、<code>CXB</code>。每条链路有类型和带宽，带宽单位 GB/s，常数也在 <code>topo.h</code>：</p>
+  <table class="levels">
+    <tr><th>链路</th><th>带宽常数（GB/s）</th></tr>
+    <tr><td>NVL</td><td>每条 NVLink：sm80 20.0，sm90 20.6，sm100 40.1；多条叠加</td></tr>
+    <tr><td>PCI</td><td>代际 × 宽度算出，例如 Gen3 x16 = 12、Gen4 x16 = 24；读不到时按 Gen3、x16</td></tr>
+    <tr><td>SYS</td><td>CPU 之间：Intel BDW 6、SKL 10、SPR 22、ERP 40；AMD 16/24/32 …</td></tr>
+    <tr><td>LOC</td><td><code>LOC_BW</code> = 5000（节点到自身）</td></tr>
+  </table>
+  <p>路径类型在 <code>src/include/graph.h</code> 里按数值排好序，越小越好：</p>
+  <table class="levels">
+    <tr><th>值</th><th>名字</th><th>含义</th></tr>
+    <tr><td>0</td><td>LOC</td><td>自己</td></tr>
+    <tr><td>1</td><td>NVL</td><td>只经过 NVLink（直连或经 NVSwitch）</td></tr>
+    <tr><td>2</td><td>NVB</td><td>经一块中间 GPU 的 NVLink</td></tr>
+    <tr><td>3</td><td>C2C</td><td>经 C2C（GPU 与 CPU 之间的芯片间直连）</td></tr>
+    <tr><td>4</td><td>PIX</td><td>最多一个 PCIe 交换</td></tr>
+    <tr><td>5</td><td>PXB</td><td>多个 PCIe 交换，不经过 CPU</td></tr>
+    <tr><td>6</td><td>P2C</td><td>GPU 经 C2C 到 CPU，再经 PCIe 到 NIC</td></tr>
+    <tr><td>7</td><td>PXN</td><td>GPU 经中间 GPU 到 NIC</td></tr>
+    <tr><td>8</td><td>PHB</td><td>经过 PCIe 根复合体（CPU）</td></tr>
+    <tr><td>9</td><td>SYS</td><td>跨 NUMA 节点之间的互联（QPI/UPI 等）</td></tr>
+    <tr><td>10</td><td>NET</td><td>经网络</td></tr>
+    <tr><td>11</td><td>DIS</td><td>不连通</td></tr>
+  </table>
+  <p>链路类型和路径类型共用一套数：<code>LINK_NVL</code> = 1 = <code>PATH_NVL</code>，<code>LINK_PCI</code> = 4 = <code>PATH_PIX</code>，<code>LINK_SYS</code> = 9 = <code>PATH_SYS</code>，中间的 2、5、6、7、8 留给只在路径上出现的类型（<code>topo.h</code> 里的注释 “Skipping 2 for PATH_NVB” 等）。所以一条链路一上来就有一个“初始路径类型”，再按经过的设备细分。</p>
+  <p>一条路径记四样东西（<code>struct ncclTopoLinkList</code>）：链路列表、跳数 <code>count</code>、<span class="k-teal">带宽 bw</span>、<span class="k-blue">类型 type</span>。</p>
+  <details class="more"><summary>NCCL 存的是“到起点”的路径</summary><div class="body">
+    <p><code>ncclTopoSetPaths(baseNode, system)</code> 从 <code>baseNode</code> 出发做 BFS，但结果写在每个被访问到的节点上：<code>node-&gt;paths[baseNode-&gt;type][i]</code> 是 node 到 baseNode 的路径，链表第一项是从 node 出发的那条链路（代码里叫 reverseLink）。<code>ncclTopoComputePaths</code> 依次以每个 CPU、DEV、GPU、NET、GIN、RMA、NVS 为起点各做一次。于是“GPU g 到网口 n”的路径 <code>gpu-&gt;paths[NET][n]</code> 来自以网口 n 为起点的那次 BFS。</p>
+  </div></details>
+
+  <h2>机制：一次 BFS，三条规则</h2>
+  <p>起点的路径是 LOC，带宽 <code>LOC_BW</code>，0 跳。BFS 按层推进：每层依次处理本层的每个节点 <span class="k-yellow">u</span>，沿 u 的每条链路看对端 v（链路按带宽从大到小排好序，<code>ncclTopoConnectNodes</code> 插入时就排了）。对每条链路 <span class="tex">\textcolor{#000002}{u}\to v</span>，候选路径是“v 先走这条链路到 u，再接上 u 已有的路径”：</p>
+  <div class="tex display">\textcolor{#000003}{\mathrm{bw}}(v) = \min\big(\textcolor{#000003}{\mathrm{bw}}(\textcolor{#000002}{u}),\ w(\textcolor{#000002}{u},v)\big),\qquad \textcolor{#000001}{\mathrm{type}}(v) = \max\big(\textcolor{#000001}{\mathrm{type}}(\textcolor{#000002}{u}),\ \tau(\textcolor{#000002}{u},v)\big)</div>
+  <p>其中 w(u,v) 是这条链路的带宽，τ 是这一段链路细分后的类型（<code>paths.cc</code>）：</p>
+  <div class="tex display">\tau(\textcolor{#000002}{u},v)=\begin{cases}\text{PXB} &amp; \text{PCI 链路两端都是 PCIe 交换}\\ \text{PHB} &amp; \text{PCI 链路有一端是 CPU}\\ \text{NVB} &amp; \text{NVLink，且 } \textcolor{#000002}{u} \text{ 是 GPU、路径为 NVL、1 跳}\\ \text{链路本身的类型} &amp; \text{其余（PCI}\to\text{PIX，NVL}\to\text{NVL，SYS}\to\text{SYS）}\end{cases}</div>
+  <p>候选算出来以后，按字典序和 v 现有的路径比，赢了才覆盖，覆盖后 v 加入下一层：</p>
+  <div class="tex display">\text{覆盖} \iff \big(\textcolor{#000001}{\mathrm{type}},\ -\textcolor{#000003}{\mathrm{bw}},\ \mathrm{count}\big)_{\text{候选}} \;&lt;_{\text{lex}}\; \big(\textcolor{#000001}{\mathrm{type}},\ -\textcolor{#000003}{\mathrm{bw}},\ \mathrm{count}\big)_{\text{现有}}</div>
+  <p>源码就是这几行（<code>src/graph/paths.cc</code>，<code>ncclTopoSetPaths</code>，节选）：</p>
+<pre class="code">float bw = std::min(path-&gt;bw, link-&gt;bw);
+int newType = link-&gt;type == LINK_NET ? LINK_LOC : link-&gt;type;
+if (node-&gt;type == PCI &amp;&amp; remNode-&gt;type == PCI) newType = PATH_PXB;
+if (link-&gt;type == LINK_PCI &amp;&amp; (node-&gt;type == CPU || link-&gt;remNode-&gt;type == CPU)) newType = PATH_PHB;
+if (node-&gt;type == DEV &amp;&amp; path-&gt;type == PATH_NVL &amp;&amp; newType == PATH_NVL &amp;&amp; path-&gt;count == pathMaxLength)
+  newType = PATH_NVB;                  // pathMaxLength：GPU 起点 = 2，其他起点 = 1
+newType = std::max(path-&gt;type, newType);
+// Update if better path type, OR same type with higher bw, OR same type/bw with strickly fewer hops.
+if (newType &lt; remPath-&gt;type || (newType == remPath-&gt;type &amp;&amp; remPath-&gt;bw &lt; bw) || ...)</pre>
+  <p>第三条规则管“谁能中转”。PCIe 交换、CPU 都可以让路径穿过，GPU 不行，只有一个例外：起点之外的 GPU 只能把路径沿 NVLink 交给另一块 GPU，而且只能作为第一跳的那块中间 GPU。这就是 NVB 的来历，也是它最多只有一块中间 GPU 的原因。<code>NCCL_NVB_DISABLE=1</code> 连这个例外也关掉。</p>
+  <details class="more"><summary>为什么带宽取 min、类型取 max</summary><div class="body">
+    <p>带宽：一条路径上的数据要依次过每一段，稳态吞吐受最窄的那一段限制，<span class="tex">\textcolor{#000003}{\mathrm{bw}} = \min_i w_i</span> 就是这个瓶颈。这里只看单条流，没有考虑别的流同时占用同一段链路。那部分账要等搜索通道时才算，见“通道搜索：在带宽预算里找环”。</p>
+    <p>类型：类型回答的是“这条路上最麻烦的那一段是什么”。只要穿过一次 CPU 根复合体，P2P 流量就要经过 CPU 那一侧；只要跨一次 QPI/UPI，就是跨 NUMA。前面几段再近也改不了这一点，所以取最差段：<span class="tex">\textcolor{#000001}{\mathrm{type}} = \max_i \tau_i</span>。两个数都只用到前缀加一段，所以 BFS 每扩展一步只需要 u 的结果，不必回看整条路径。</p>
+  </div></details>
+  <details class="more"><summary>先比类型，再比带宽，最后比跳数</summary><div class="body">
+    <p>比较顺序决定了谁赢。类型在最前面，所以一条 NVB 路径即使带宽更低，也会顶掉一条 PIX 路径。如果改成“跳数优先、同跳数比带宽”，实验三里会有一个节点的结果不同。</p>
+    <p>BFS 是按层推进的，后面的层跳数只会更多，所以“跳数”这一项实际上只在类型和带宽都相同时才起作用。真正起作用的是另一点：一个节点在后面的层里仍可能被更好的类型覆盖，覆盖后重新入队，再把新路径传下去。</p>
+    <details class="more"><summary>它不是“最短路”，也不保证全局最优</summary><div class="body">
+      <p>这种“节点可以被反复改写、改写后重新扩展”的做法叫标签修正（label-correcting），和 Bellman–Ford 同类。它找到的是一个不动点：再也没有链路能让任何节点变得更好。但这里的比较不满足单调性：前缀 PIX · 12 赢了 PXB · 24，可两者各接一段经过 CPU 的链路以后，PHB · 24 反而赢了 PHB · 12。中转限制又依赖跳数，节点被改写后，可能就不能再当中转了。</p>
+      <p>本课的模型里，以 GPU 或 NIC 为起点、PCIe 是一棵树、中转 GPU 只能是起点的 NVLink 邻居时，BFS 的结果和“穷举所有合法简单路径、按同样的字典序取最好”完全一致（在 5 个预设和一千多台随机修改过的机器上逐一穷举比对，结果都一致）。换成 CPU 当起点、或者 PCIe 不是树的随机图，可以构造出两者不一致的例子。</p>
+    </div></details>
+  </div></details>
+  <p><b>实验台用的是一个模型。</b>机器是虚构的，常数取自 NCCL：sm80 每条 NVLink 20 GB/s，PCIe Gen4 x16 24 GB/s、x8 12 GB/s，两颗 CPU 之间是 SKL 档的 10 GB/s。</p>
+  <p>真实 NCCL 里每块 GPU 是挂在一个 <code>DEV</code> 节点下的 <code>GPU</code> 节点（中间一条 LOC 链路），NVLink 和 PCIe 都连在 DEV 上；网卡是 NIC 节点加一个 NET 节点。模型把 GPU 和 DEV、NIC 和 NET 各合成一个节点，所以跳数比 NCCL 的 <code>count</code> 少：两块直连 NVLink 的 GPU，模型里 1 跳，NCCL 里是 GPU–DEV–DEV–GPU 3 跳，经中间 GPU 时是 4 跳（<code>ncclTopoCheckP2p</code> 里的 <code>path-&gt;count == 4</code>）。类型和带宽的规则与源码一致；GPU 到网口的带宽没有算网口自己的速率。</p>
+  <details class="more"><summary>合并 DEV 节点后，中转规则怎样翻译</summary><div class="body">
+    <p>源码里的条件是：经过一个不是起点的 DEV 时，除了沿 LOC 链路下到它自己的 GPU，只允许“NVB 没关、链路是 NVLink、对端是 DEV、当前 <code>count</code> 不超过 <code>pathMaxLength</code>”，其中 GPU 起点的 <code>pathMaxLength</code> = 2（多出来的 1 是 GPU→DEV 那条 LOC 链路），其他起点为 1。NVB 的细分条件是 <code>path-&gt;count == pathMaxLength</code>。GPU 起点合并掉那条 LOC 链路后，就是“中间 GPU 离起点 1 跳”，模型里写成 <code>count ≤ 1</code> 和 <code>count == 1</code>。网口（NET）起点的第一跳是 NET→NIC，DEV 离起点至少 2 跳，条件 <code>count ≤ 1</code> 永远不成立，所以从网口出发时没有 GPU 能中转。模型里网口只连在交换芯片上，GPU 离 NIC 至少 2 跳，结论相同。</p>
+  </div></details>
+
+  <h2>实验台</h2>
+  <p>默认例子：从 GPU0 出发，算每个节点到 GPU0 的路径。GPU0 和 GPU1 之间有 2 条 NVLink（40 GB/s），GPU1 又和 GPU5 有 NVLink；GPU0 和 NIC0 在同一个交换芯片 SW0 下；SW0 下面还挂着第二层交换 SW1，两者之间只有 x8（12 GB/s）；GPU2、GPU3 直接插在 CPU0 上；CPU1 那一侧要先过 10 GB/s 的 CPU 间互联。六种类型 NVL、NVB、PIX、PXB、PHB、SYS 都会在这张图里出现。</p>
+</div>
+
+<section class="stage" id="lab" aria-label="拓扑路径实验台">
+  <div class="stage-head">
+    <div role="group" aria-label="预设" id="presets"></div>
+    <form id="custom"><input id="customInput" aria-label="自定义起点与改动" spellcheck="false"><button class="chip" type="submit">载入</button></form>
+  </div>
+  <p class="err" id="err" hidden></p>
+  <div class="lab">
+    <div class="pane"><h3>机器拓扑 · 粗线 NVLink、细线 PCIe、虚线 CPU 间互联，线旁数字是链路带宽 · 节点下方是它到起点的路径（类型 · 带宽）· 黄 = 正在扩展的节点和这条链路 · 揭晓后蓝 = 存下的路径、红 = 其中的瓶颈或不能中转</h3>
+      <div class="scroll"><svg class="topo" id="topo" viewBox="0 0 760 330" role="img" aria-label="机器拓扑图"></svg></div>
+      <p class="front" id="front"></p>
+      <div class="scroll"><table class="pt" id="ptable"></table></div>
+    </div>
+    <div class="pane"><h3 id="choicesTitle">下一步</h3><p class="who" id="who"></p><div class="choices" id="choices"></div><div class="calc" id="calc"></div></div>
+  </div>
+  <div class="controls">
+    <button class="btn" id="bReset" title="重置">⟲</button>
+    <button class="btn" id="bBack" title="上一步 (←)">← 上一步</button>
+    <button class="btn primary" id="bNext" title="下一步 (→)">下一步 →</button>
+    <button class="btn" id="bEnd">跳到结尾</button>
+    <label class="toggle"><input type="checkbox" id="predict" checked> 先预测</label>
+    <span class="status" id="status" aria-live="polite"></span>
+    <span class="score" id="score"></span>
+  </div>
+</section>
+
+<div class="col">
+  <p>默认例子一共 22 步，三条规则分别在这几步起作用：</p>
+  <ul class="plain">
+    <li>第 1、2 步：GPU0 的链路按带宽排序，NVLink（40）排在 PCIe（24）前面，GPU1 先拿到 <span class="k-blue">NVL</span> · <span class="k-teal">40</span>，SW0 再拿到 <span class="k-blue">PIX</span> · <span class="k-teal">24</span>。</li>
+    <li>第 3 步：GPU1 是 GPU、路径是 NVL、离起点 1 跳，它可以把路径沿 NVLink 交给 GPU5，类型细分为 <span class="k-blue">NVB</span>，带宽 <span class="tex">\min(40, 40) = \textcolor{#000003}{40}</span>。第 4 步同一块 GPU1 想沿 PCIe 把路径交给 SW1，被拒：GPU 不能当 PCIe 中转。</li>
+    <li>第 5 步：SW0 → CPU0 是一端为 CPU 的 PCI 链路，<span class="tex">\max(\text{PIX}, \text{PHB}) = \textcolor{#000001}{\text{PHB}}</span>。第 7 步 SW0 → SW1 两端都是交换芯片，得到 <span class="k-blue">PXB</span>，带宽 <span class="tex">\min(24, 12) = \textcolor{#000003}{12}</span>。</li>
+    <li>第 8 步：GPU5 想把 NVB 路径再沿 NVLink 交给 GPU4，被拒。GPU5 离起点已经 2 跳，NVB 只允许一块中间 GPU。GPU4 最后只能绕 CPU，拿到 SYS · 10。</li>
+    <li>第 12 步：CPU0 → CPU1 跨过 SYS 链路，<span class="tex">\textcolor{#000001}{\text{SYS}}</span>、<span class="tex">\min(24, 10) = \textcolor{#000003}{10}</span>。类型取 max、带宽取 min，从这里往后 CPU1 一侧经过它的路径都至少是 SYS、至多是 10。第 15 到 22 步里，最后不是 SYS · 10 的只有 GPU5：第 18 步 SW2 递来的 SYS · 10 比不过它已有的 NVB · 40。</li>
+    <li>第 13 步：SW1 递给 GPU1 的 PXB · 12 也被拒，GPU1 已经是 NVL · 40，类型更好。</li>
+  </ul>
+  <p>结果表里，按默认 P2P 阈值 PXB，GPU0 能和 GPU1（NVL）、GPU5（NVB）走 P2P；和 GPU2、GPU3 是 PHB，和 GPU4、GPU6、GPU7 是 SYS，都超过阈值。</p>
+  <details class="more"><summary>P2P 阈值：NCCL_P2P_LEVEL</summary><div class="body">
+    <p><code>ncclTopoCheckP2p</code> 的默认阈值是 <code>PATH_PXB</code>；AMD x86 主机上 GPU 设备不超过 2 个时放宽到 <code>PATH_SYS</code>。用户可以用 <code>NCCL_P2P_LEVEL</code> 覆盖，取值写名字（LOC、NVL、PIX、PXB、PHB、SYS），文档不建议再用旧的整数写法，因为类型的数值会变；<code>NCCL_P2P_DISABLE=1</code> 等价于阈值 LOC。</p>
+    <p>类型过了阈值还要过 NVML 的检查：NVML 报告这一对（以及 NVB 的中间 GPU）不能 P2P 读写时照样关掉。对不能 P2P 的 GPU 对，<code>ncclTopoComputePaths</code> 把路径改写成经过本地 CPU 的两段拼接（注释 “Divert all traffic through the CPU”，<code>addInterStep</code>），类型取两段的较差者，带宽取两段的较小者。</p>
+  </div></details>
+
+  <h2>实验一：GPU 到网卡，谁能开 GDR</h2>
+  <p>GPUDirect RDMA 判断用的是 <code>gpu-&gt;paths[NET][n]</code>，它来自以网口为起点的 BFS，所以这个实验从 NIC2 出发。PXN 改写在这里先不做，相当于 <code>NCCL_PXN_DISABLE=1</code>，留给实验四。</p>
+  <p>GPU4、GPU5 和 NIC2 在同一个交换芯片 SW2 下；GPU6、GPU7 挂在 CPU1 下的另一个交换芯片 SW3 下；GPU1 和 GPU5 之间有 NVLink。默认的 GPUDirect RDMA 阈值是 <code>PATH_PXB</code>；<code>NCCL_NET_GDR_C2C</code> 默认打开，此时放宽到 <code>PATH_P2C</code>，但这台机器没有 C2C，不会出现 P2C，两者等价。每块 GPU 到 NIC2 是什么类型？哪些 GPU 能对 NIC2 开 GDR？</p>
+  <div class="loadrow"><button class="chip" data-load="1">在实验台载入实验一</button></div>
+  <p>第 3 步 GPU4 从 SW2 得到 <span class="k-blue">PIX</span> · <span class="k-teal">24</span>，GPU5 同理。GPU6、GPU7 的路径要经过 CPU1：第 2 步 SW2 → CPU1 已经是 PHB，第 10 步传到 GPU6 还是 <span class="k-blue">PHB</span> · <span class="k-teal">24</span>。CPU0 那一侧（第 13 到 21 步）全是 <span class="k-blue">SYS</span> · <span class="k-teal">10</span>。</p>
+  <p>GPU1 和 GPU5 之间明明有 NVLink，可第 9 步 GPU5 不能把路径交给 GPU1：以网口为起点时没有任何 GPU 能中转，GPU1 只能绕过两颗 CPU，拿到 SYS · 10。</p>
+  <p>于是只有 GPU4、GPU5 对 NIC2 开 GDR；PHB 和 SYS 都超过阈值，数据要先经过主机内存。</p>
+  <div class="tex display">\text{GDR 开} \iff \textcolor{#000001}{\mathrm{type}}(\text{GPU}\to\text{NIC}) \le \text{阈值},\qquad \text{PIX}=4 \le 5 \;✓,\quad \text{PHB}=8 &gt; 5 \;✗</div>
+  <details class="more"><summary>NCCL_NET_GDR_LEVEL 与关掉 GDR 之后</summary><div class="body">
+    <p><code>NCCL_NET_GDR_LEVEL</code>（原名 <code>NCCL_IB_GDR_LEVEL</code>）的取值同样是 LOC、PIX、PXB、PHB、SYS，含义是“GPU 和 NIC 最远隔多远还用 GDR”。<code>ncclTopoCheckGdr</code> 还要求 NIC 和 GPU 都支持 GDR；发送方向（GPU 显存被网卡读）在 sm80 之前、且这块 GPU 和其他 GPU 之间没有直连 NVLink 时默认不开。</p>
+    <p>如果路径本来比 PHB 近（<code>type &lt; PATH_PHB</code>），GDR 却不可用，<code>ncclTopoComputePaths</code> 会把 GPU↔NIC 的路径改写为经过 GPU 本地 CPU 的两段（<code>addInterStep(system, CPU, localCpu, …)</code>）。数据先落到主机内存，再由网卡搬运。PHB、SYS 路径本来就经过 CPU，不改写。</p>
+  </div></details>
+
+  <h2>实验二：两层交换与一条窄链路</h2>
+  <p>从 NIC1 出发。NIC1 和 GPU1 在第二层交换 SW1 下，SW1 和 SW0 之间只有 x8（12 GB/s），其余 PCIe 链路都是 24。GPU0 和直接插在 CPU0 上的 GPU2，最后各是什么类型、多少带宽？</p>
+  <div class="loadrow"><button class="chip" data-load="2">在实验台载入实验二</button></div>
+  <p>第 2 步 GPU1 得到 PIX · 24。第 3 步 SW1 → SW0 两端都是交换芯片，细分为 <span class="k-blue">PXB</span>，而这条链路只有 x8：</p>
+  <div class="tex display">\textcolor{#000003}{\mathrm{bw}}(\text{GPU0}) = \min(24,\ \textcolor{#000004}{12},\ 24) = \textcolor{#000003}{12},\qquad \textcolor{#000001}{\mathrm{type}}(\text{GPU0}) = \max(\text{PIX},\ \text{PXB},\ \text{PIX}) = \textcolor{#000001}{\text{PXB}}</div>
+  <p>这条 12 GB/s 的链路之后的所有路径都被它卡住：第 6 步 CPU0 是 PHB · 12，第 9 步 GPU2 也是 PHB · 12，虽然 GPU2 自己的链路有 24。瓶颈只需要出现一次，min 就把它带到所有下游节点。这条链路若是 x16，GPU0 变成 PXB · 24，GPU2 变成 PHB · 24，类型不变。类型只看经过了哪些设备，带宽只看最窄的一段，两者互不影响。</p>
+  <details class="more"><summary>NCCL 会把某些“假两层”交换拍平</summary><div class="body">
+    <p>有的 PCIe 交换芯片把自己报告成两层结构，内部其实能跑满带宽。<code>topo.cc</code> 的 <code>ncclTopoFlattenBcmSwitches</code> 专门处理 Broadcom 的 PEX 交换芯片（按设备 ID 识别 Gen4、Gen5 两种）：把同型号的子交换并到父交换上（注释说这多出来的一层 “can break the search and make NCCL take wrong topology decisions”）。按上面的规则推一下：不拍平的话，同一个芯片里挂在不同子交换下的两块 GPU，路径要经过两段“交换–交换”链路，会被判成 PXB 而不是 PIX。</p>
+  </div></details>
+
+  <h2>实验三：NVLink 中转与 PCIe 交换，谁留下</h2>
+  <p>从 GPU6 出发。GPU6 和 GPU7 在同一个交换芯片 SW3 下，彼此没有 NVLink，但都和 GPU4 有一条 NVLink（20 GB/s），PCIe 链路是 24。GPU7 会先从 SW3 拿到一条路径，之后 GPU4 又递来一条：哪条留下？</p>
+  <div class="loadrow"><button class="chip" data-load="3">在实验台载入实验三</button></div>
+  <p>第 4 步，SW3 先把 <span class="k-blue">PIX</span> · <span class="k-teal">24</span> 交给 GPU7。第 8 步，GPU4（NVL、1 跳）沿 NVLink 递来候选 <span class="k-blue">NVB</span> · <span class="k-teal">20</span>：</p>
+  <div class="tex display">(\textcolor{#000001}{\text{NVB}}=2,\ -\textcolor{#000003}{20}) \;&lt;_{\text{lex}}\; (\textcolor{#000001}{\text{PIX}}=4,\ -\textcolor{#000003}{24})</div>
+  <p>类型先比，2 &lt; 4，覆盖。按 NCCL 自己的带宽数，这条 NVB 路径更慢，但它不经过 PCIe 交换。GPU5 同理：第 6 步拿到 NVB · 20，第 14 步 SW2 递来的 PHB · 24 被拒。如果比较顺序改成“跳数优先、同跳数比带宽”，GPU7 会留在 PIX · 24：两条候选都是 2 跳，PIX 的带宽更大。</p>
+  <p>关掉 NVB（<code>NCCL_NVB_DISABLE=1</code>），GPU4 不再能中转，GPU7 留在 PIX · 24，GPU5 变成经过 CPU1 的 PHB · 24。在 NCCL 里，用 NVB 路径做 P2P 时，数据要经过中间那块 GPU 转发，<code>ncclTopoCheckP2p</code> 会把中间 GPU 的 rank 报告出来，并对路径上每一对相邻 GPU 分别用 NVML（NVIDIA 的 GPU 管理库 libnvidia-ml）检查能否 P2P。</p>
+
+  <h2>实验四：PXN，借别人的网卡</h2>
+  <p>回到实验二的 NIC1。离 NIC1 远的 GPU，路径要穿过交换芯片之间的窄链路，甚至绕过 CPU，有的连 GDR 都开不了。可其中有些 GPU 和离 NIC1 很近的那块 GPU 之间有 NVLink。PXN（PCI × NVLink）让这样的 GPU 先把数据经 NVLink 交给近的那块 GPU，再由它走 PCIe 交给 NIC1。</p>
+  <p>PXN 不是 BFS 的产物。BFS 全部做完以后，<code>ncclTopoComputePaths</code> 对每个网口 n 找出它的本地 GPU，即到这个网口带宽最高、同带宽时类型最好的 GPU（这里是 GPU1，PIX · 24）。</p>
+  <details class="more"><summary>“本地 GPU”是怎么挑的</summary><div class="body">
+    <p><code>ncclTopoGetLocalGpu</code> 先用 <code>ncclTopoGetLocal</code> 找出到这个网口带宽最高、同带宽时类型最好的那些 GPU，再按通道编号从小到大，找第一块在该通道上选中这个网口的 GPU（<code>ncclTopoGetLocalNet</code>）。实验台把后一步简化成“并列时取编号最小的”。</p>
+  </div></details>
+  <p>再对其他每块 GPU g 检查四个条件（<code>paths.cc</code>）：</p>
+<pre class="code">peerNode-&gt;paths[NET][n].type &lt;= pxnType &amp;&amp; (gdrMode != ncclTopoGdrModeDisable) &amp;&amp;   // (1) 中转 GPU 离网口够近（≤ pxnType：NCCL_PXN_C2C 默认 1 → P2C，否则 PXB；本机无 C2C，等同 PXB），且能 GDR
+peerNode-&gt;paths[GPU][g].type &lt;= PATH_NVL &amp;&amp;                                           // (2) 和 g 直连 NVLink
+NCCL_TOPO_ID_SYSTEM_ID(peerNode-&gt;id) == NCCL_TOPO_ID_SYSTEM_ID(gpu-&gt;id) &amp;&amp;              // (3) 同一台机器
+(peerNode-&gt;paths[NET][n].bw &gt; gpu-&gt;paths[NET][n].bw || gpu-&gt;paths[NET][n].type &gt; PATH_PXN)  // (4) 更快，或能避开 CPU</pre>
+  <p>满足就用 <code>addInterStep</code> 把两段拼起来，类型直接记为 PXN，带宽取两段的较小值。这四个条件下，NIC1 的本地 GPU 是 GPU1。哪些 GPU 到 NIC1 的路径会被改写，带宽变成多少？</p>
+  <div class="loadrow"><button class="chip" data-load="4">在实验台载入实验四</button></div>
+  <p>BFS 做完时，GPU0 到 NIC1 是 PXB · 12，GPU5 是 SYS · 10，后者连 GDR 都开不了；而 GPU0 和 GPU5 都和 GPU1 直连 NVLink。以 GPU0 为例：</p>
+  <div class="tex display">\textcolor{#000003}{\mathrm{bw}}_{\text{PXN}}(\text{GPU0}) = \min\big(\underbrace{40}_{\text{GPU0}\to\text{GPU1}},\ \underbrace{24}_{\text{GPU1}\to\text{NIC1}}\big) = \textcolor{#000003}{24} &gt; 12</div>
+  <p>BFS 结束后的第 20 步就是这次改写，被改写的是 GPU0（PXB · 12 → PXN · 24）和 GPU5（SYS · 10 → PXN · 24）。GPU2、GPU3、GPU4、GPU6、GPU7 和 GPU1 之间没有直连 NVLink，条件 (2) 不成立。</p>
+  <p>注意 PXN = 7，数值上比 PXB = 5 还“差”，可带宽翻了一倍。PXN 的等级表达的是“比经过 CPU 好、比只过 PCIe 交换差”，它不按 PCIe 跳数算。GDR 判断遇到 PXN 时也不看它，改看中间 GPU 自己到网口的类型（这里是 PIX）。源码注释说只在 GPU→NIC 方向启用，倾向于“本地接收、远端发送”。<code>NCCL_PXN_DISABLE=1</code> 关掉整个改写。</p>
+
+  <h2>小结</h2>
+  <p class="takeaway">从每个 GPU、每个网口各做一次 BFS：带宽 = 沿途链路的最小值，类型 = 沿途细分后最差的一段；先比类型、再比带宽、最后比跳数；起点以外的 GPU 只能做一次 NVLink 中转（NVB）。</p>
+  <p>四个实验各对应一条性质：GDR 和 P2P 只看类型与阈值的比较；一段窄链路会把 min 带到所有下游节点；类型比带宽优先，NVB 可以顶掉更快的 PIX；PXN 是 BFS 之后的改写，用 NVLink 加一段近的 PCIe 换掉远的 PCIe 路径。</p>
+
+  <h2>接下来</h2>
+  <p>路径表只回答“一对设备之间最好的单条路径”。真正跑集合通信时，很多条环或树要同时用这些链路，一段 PCIe 被两条通道共用，每条就只剩一半。“通道搜索：在带宽预算里找环”在这张图上逐条扣减链路带宽，搜出 ring 和 tree 的通道。</p>
+  <p>路径类型选定了每条连接的传输方式之后，P2P 和 SHM 连接里的数据怎样一格一格地流动，见“连接 FIFO：step 计数与 8 槽信用”；走网络的连接怎样由主机线程推进、GDR 开或不开对它意味着什么，见“Proxy 线程与网络插件”。图里的 NVS 节点（NVSwitch）除了转发，还能在交换机里做归约，见“NVLink SHARP：在交换机里归约”。</p>
+
+  <!-- generated by courses/build_nav.py from the course manifest; do not hand-edit -->
+  <nav class="dag" aria-label="课程图"><!--DAGNAV--><div class="row"><span class="lbl">前置</span><span class="none">无，可以直接开始</span></div><div class="row"><span class="lbl">后续</span><a href="https://claude.ai/artifact/V4cRLhP7cB6uHxNgEuQ1YD">通道搜索：在带宽预算里找环</a></div><div class="row"><span class="lbl">课程图</span><a href="https://claude.ai/artifact/B9k9pchXJe79NvPswMgE77">分布式通信课程</a></div><!--/DAGNAV--></nav>
+</div>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
+<script id="logic">
+// ---- pure logic: no DOM. Extract this block and run it with node. ----
+// Model of ncclTopoSetPaths (src/graph/paths.cc) on a synthetic machine. Simplifications (labelled in the page):
+// GPU and its DEV parent are one node, NIC and its NET port are one node, so hop counts are smaller than NCCL's.
+const PT = {LOC:0, NVL:1, NVB:2, C2C:3, PIX:4, PXB:5, P2C:6, PXN:7, PHB:8, SYS:9, NET:10, DIS:11};   // graph.h PATH_*
+const PTN = ['LOC','NVL','NVB','C2C','PIX','PXB','P2C','PXN','PHB','SYS','NET','DIS'];
+const LK = {NVL:1, PCI:4, SYS:9};                 // topo.h LINK_* (LINK_PCI = 4 = PATH_PIX, LINK_SYS = 9 = PATH_SYS)
+const LKN = {1:'NVL', 4:'PCI', 9:'SYS'};
+const LOC_BW = 5000;                              // topo.h LOC_BW
+const P2P_LEVEL = PT.PXB;                         // paths.cc ncclTopoCheckP2p default (Intel host)
+const GDR_LEVEL = PT.PXB;                         // effective default on a machine without C2C (P2C never occurs)
+// synthetic machine: sm80 NVLink 20 GB/s per link, PCIe Gen4 x16 = 24, x8 = 12, Intel SKL-class inter-socket 10
+const MACHINE = [
+  'CPU0-SW0 PCI 24','SW0-GPU0 PCI 24','SW0-NIC0 PCI 24','SW0-SW1 PCI 12','SW1-GPU1 PCI 24','SW1-NIC1 PCI 24',
+  'CPU0-GPU2 PCI 24','CPU0-GPU3 PCI 24',
+  'CPU1-SW2 PCI 24','SW2-GPU4 PCI 24','SW2-GPU5 PCI 24','SW2-NIC2 PCI 24','CPU1-SW3 PCI 24','SW3-GPU6 PCI 24','SW3-GPU7 PCI 24','SW3-NIC3 PCI 24',
+  'GPU0-GPU1 NVL 40','GPU1-GPU5 NVL 40','GPU2-GPU3 NVL 20','GPU4-GPU5 NVL 40','GPU4-GPU6 NVL 20','GPU4-GPU7 NVL 20',
+  'CPU0-CPU1 SYS 10'
+];
+const NODES = ['CPU0','CPU1','SW0','SW1','SW2','SW3','GPU0','GPU1','GPU2','GPU3','GPU4','GPU5','GPU6','GPU7','NIC0','NIC1','NIC2','NIC3'];
+const kindOf = n => /^GPU/.test(n) ? 'GPU' : /^SW/.test(n) ? 'PCI' : /^CPU/.test(n) ? 'CPU' : 'NIC';
+const PRESETS = [
+  {name:'默认：从 GPU0 出发', src:'base=GPU0'},
+  {name:'实验一：从 NIC2 出发', src:'base=NIC2'},
+  {name:'实验二：从 NIC1 出发', src:'base=NIC1'},
+  {name:'实验三：从 GPU6 出发', src:'base=GPU6'},
+  {name:'实验四：NIC1 + PXN', src:'base=NIC1; pxn', startAtPost:true},
+];
+
+function machineEdges(){
+  return MACHINE.map(s => { const m = /^(\w+)-(\w+) (\w+) ([\d.]+)$/.exec(s); return {a:m[1], b:m[2], type:LK[m[3]], bw:+m[4]}; });
+}
+const edgeKey = (a, b) => a < b ? a + '-' + b : b + '-' + a;
+
+function parseInput(src){
+  const parts = String(src).split(/[;；\n]/).map(s => s.trim()).filter(Boolean);
+  if(!parts.length) throw new Error('至少要写起点，例如 base=GPU0');
+  let base = null, nvb = true, pxn = false;
+  const edges = machineEdges();
+  const find = (a, b) => edges.findIndex(e => edgeKey(e.a, e.b) === edgeKey(a, b));
+  const known = n => { if(!NODES.includes(n)) throw new Error('不认识的节点 “' + n + '”：这台机器只有 CPU0–1、SW0–3、GPU0–7、NIC0–3'); return n; };
+  for(const p of parts){
+    let m;
+    if((m = /^base\s*=\s*(\w+)$/i.exec(p))){
+      const n = known(m[1].toUpperCase());
+      if(!/^(GPU|NIC)/.test(n)) throw new Error('起点只能是 GPU 或 NIC（NCCL 对每块 GPU 和每个网口各做一次 BFS），你写的是 ' + n);
+      base = n; continue;
+    }
+    if((m = /^nvb\s*=\s*(0|1|on|off)$/i.exec(p))){ nvb = /^(1|on)$/i.test(m[1]); continue; }
+    if(/^pxn$/i.test(p)){ pxn = true; continue; }
+    if((m = /^set\s+(\w+)-(\w+)\s*=\s*([\d.]+)$/i.exec(p))){
+      const a = known(m[1].toUpperCase()), b = known(m[2].toUpperCase()), bw = +m[3], i = find(a, b);
+      if(i < 0) throw new Error(a + ' 和 ' + b + ' 之间没有链路；set 只能改已有链路的带宽');
+      if(!(bw > 0 && bw <= 1000)) throw new Error('带宽要在 0 到 1000 GB/s 之间，你写的是 ' + m[3]);
+      edges[i].bw = bw; continue;
+    }
+    if((m = /^add\s+(\w+)-(\w+)\s+nvl\s+([\d.]+)$/i.exec(p))){
+      const a = known(m[1].toUpperCase()), b = known(m[2].toUpperCase()), bw = +m[3];
+      if(kindOf(a) !== 'GPU' || kindOf(b) !== 'GPU' || a === b) throw new Error('add 只能在两块不同的 GPU 之间加 NVLink，例如 add GPU2-GPU6 NVL 20');
+      if(find(a, b) >= 0) throw new Error(a + '–' + b + ' 已经有 NVLink，用 set 改带宽');
+      if(!(bw > 0 && bw <= 1000)) throw new Error('带宽要在 0 到 1000 GB/s 之间，你写的是 ' + m[3]);
+      edges.push({a, b, type:LK.NVL, bw}); continue;
+    }
+    if((m = /^del\s+(\w+)-(\w+)$/i.exec(p))){
+      const a = known(m[1].toUpperCase()), b = known(m[2].toUpperCase()), i = find(a, b);
+      if(i < 0 || edges[i].type !== LK.NVL) throw new Error('del 只能删 GPU 之间的 NVLink（PCIe 树不动），' + a + '–' + b + ' 不是 NVLink');
+      edges.splice(i, 1); continue;
+    }
+    throw new Error('看不懂 “' + p + '”。可用：base=GPU0、nvb=0、pxn、set SW0-SW1=24、add GPU2-GPU6 NVL 20、del GPU0-GPU1，用分号隔开');
+  }
+  if(!base) throw new Error('缺少起点：加上 base=GPU0 或 base=NIC1 这样的一段');
+  if(pxn && kindOf(base) !== 'NIC') throw new Error('pxn 改写的是“GPU → 网口”的路径，起点必须是 NIC');
+  return {base, nvb, pxn, edges};
+}
+
+// ncclTopoConnectNodes: add bw to an existing (remNode,type) link, keep the list sorted by bw, descending, stable
+function buildGraph(edges){
+  const G = {};
+  for(const n of NODES) G[n] = {id:n, kind:kindOf(n), links:[]};
+  const connect = (A, b, type, bw) => {
+    const L = A.links; let i = L.findIndex(l => l.to === b && l.type === type);
+    if(i < 0){ L.push({to:b, type, bw:0}); i = L.length - 1; }
+    L[i].bw = Math.round((L[i].bw + bw) * 1e4) / 1e4;
+    const save = L[i]; while(i > 0 && !(L[i-1].bw >= save.bw)){ L[i] = L[i-1]; i--; } L[i] = save;
+  };
+  for(const e of edges){ connect(G[e.a], e.b, e.type, e.bw); connect(G[e.b], e.a, e.type, e.bw); }
+  return G;
+}
+const DISP = () => ({type:PT.DIS, bw:0, count:0, list:null});
+const clonePaths = P => { const o = {}; for(const n in P) o[n] = {type:P[n].type, bw:P[n].bw, count:P[n].count, list:P[n].list ? P[n].list.slice() : null}; return o; };
+
+// ---- the mechanism: one BFS from `base`; every node ends up holding its path to base ----
+function bfs(G, base, nvb){
+  let P = {}; for(const n of NODES) P[n] = DISP();
+  P[base] = {type:PT.LOC, bw:LOC_BW, count:0, list:[base]};
+  const ev = []; let nodeList = [base], level = 0;
+  while(nodeList.length){
+    const next = [];
+    for(const u of nodeList){
+      const U = G[u];
+      for(const link of U.links){
+        const pu = P[u], v = link.to, V = G[v], bw = Math.min(pu.bw, link.bw);
+        const e = {level, u, v, link:{type:link.type, bw:link.bw}, pu:{type:pu.type, bw:pu.bw, count:pu.count, list:pu.list.slice()},
+                   before:{type:P[v].type, bw:P[v].bw, count:P[v].count}, nodeList:nodeList.slice(), next:next.slice()};
+        // NVB on: a GPU other than the base may only relay NVLink -> GPU, and only as the first hop
+        const relay = nvb && link.type === LK.NVL && V.kind === 'GPU' && pu.count <= 1;
+        let nt = link.type, rule = 'link';
+        if(U.kind === 'PCI' && V.kind === 'PCI'){ nt = PT.PXB; rule = 'pxb'; }
+        if(link.type === LK.PCI && (U.kind === 'CPU' || V.kind === 'CPU')){ nt = PT.PHB; rule = 'phb'; }
+        if(U.kind === 'GPU' && pu.type === PT.NVL && nt === PT.NVL && pu.count === 1){ nt = PT.NVB; rule = 'nvb'; }
+        const ct = Math.max(pu.type, nt), rp = P[v];
+        e.cand = {type:ct, raw:nt, rule, bw, count:pu.count + 1, list:[v].concat(pu.list)};
+        const wins = ct < rp.type || (ct === rp.type && rp.bw < bw) || (ct === rp.type && rp.bw === bw && rp.count > pu.count + 1);
+        if(U.kind === 'GPU' && u !== base && !relay){ e.kind = 'blocked'; e.wouldWin = wins; ev.push(e); continue; }
+        if(wins){
+          P[v] = {type:ct, bw, count:pu.count + 1, list:e.cand.list.slice()};
+          e.kind = 'update';
+          if(!next.includes(v)) next.push(v);
+        } else e.kind = 'reject';
+        ev.push(e);
+      }
+    }
+    nodeList = next; level++;
+  }
+  return {P, ev};
+}
+
+// PXN post-pass (paths.cc ncclTopoComputePaths): for NIC n and each GPU g, relay through the NIC's local GPU
+function localGpu(Pn){   // ncclTopoGetLocal: best bw, then best type; ties -> lowest index (model)
+  let best = null;
+  for(const g of NODES.filter(x => kindOf(x) === 'GPU')){
+    const p = Pn[g]; if(p.type >= PT.DIS) continue;
+    if(!best || p.bw > Pn[best].bw || (p.bw === Pn[best].bw && p.type < Pn[best].type)) best = g;
+  }
+  return best;
+}
+function pxnPass(G, base, nvb, Pn){
+  const peer = localGpu(Pn), res = [];
+  if(!peer) return {peer, res};
+  const Ppeer = bfs(G, peer, nvb).P;               // paths to the peer: g -> peer
+  for(const g of NODES.filter(x => kindOf(x) === 'GPU')){
+    if(g === peer) continue;
+    const Pg = bfs(G, g, nvb).P;                    // paths to g: peer -> g
+    const peerNet = Pn[peer], gNet = Pn[g], peerG = Pg[peer];
+    const c1 = peerNet.type <= PT.P2C && peerNet.type <= GDR_LEVEL;
+    const c2 = peerG.type <= PT.NVL;
+    const c4 = peerNet.bw > gNet.bw || gNet.type > PT.PXN;
+    const on = c1 && c2 && c4;
+    const after = on ? {type:PT.PXN, bw:Math.min(Ppeer[g].bw, peerNet.bw), count:Ppeer[g].count + peerNet.count} : {type:gNet.type, bw:gNet.bw, count:gNet.count};
+    res.push({g, c1, c2, c4, on, before:{type:gNet.type, bw:gNet.bw}, after, viaBw:Ppeer[g].bw, peerBw:peerNet.bw});
+  }
+  return {peer, res};
+}
+
+const nextHop = (P, u) => P[u].list && P[u].list.length > 1 ? P[u].list[1] : null;
+const crossesSys = (G, list) => { for(let i = 0; i + 1 < list.length; i++) if(G[list[i]].kind === 'CPU' && G[list[i+1]].kind === 'CPU') return true; return false; };
+const vclass = k => k === 'PCI' ? 'PCI' : k === 'CPU' ? 'CPU' : 'end';
+
+// trace(inp): states[k] = state before step k; steps[k] = what moves k -> k+1
+function trace(inp){
+  const G = buildGraph(inp.edges), base = inp.base;
+  const {P:final, ev} = bfs(G, base, inp.nvb);
+  // replay to know the path table at each event, and pick the informative events
+  let P = {}; for(const n of NODES) P[n] = DISP(); P[base] = {type:PT.LOC, bw:LOC_BW, count:0, list:[base]};
+  const states = [], steps = [], sigs = new Map();
+  let crossed = null;
+  for(const e of ev){
+    const show = e.kind === 'update' || (e.v !== base && e.v !== nextHop(P, e.u) && (e.kind === 'reject' || (e.kind === 'blocked' && e.wouldWin)));
+    if(show){
+      states.push({P:clonePaths(P), level:e.level, nodeList:e.nodeList, next:e.next, u:e.u});
+      const ans = e.kind === 'update' ? {o:'update', type:e.cand.type, bw:e.cand.bw} : {o:e.kind};
+      const step = {kind:'edge', e, ans, auto:null, group:null};
+      // identical rule inputs as an earlier step => identical answer: no new prediction.
+      // Covered: a pathless target, or a rejection by a target that already holds a better type (or the very same existing path).
+      if(e.before.type === PT.DIS || e.kind === 'reject'){
+        const tgt = e.before.type === PT.DIS ? 'new' : e.before.type < e.cand.type ? 'betterType' : 'has' + e.before.type + '/' + e.before.bw;
+        const sig = [G[e.u].kind, e.u === base, e.pu.type, e.pu.bw, e.pu.count === 1, e.link.type, e.link.bw, vclass(G[e.v].kind), e.kind, tgt].join('|');
+        if(sigs.has(sig)) step.auto = sigs.get(sig); else sigs.set(sig, steps.length);
+      }
+      if(crossed !== null && e.kind !== 'blocked' && crossesSys(G, e.cand.list)) step.group = 0;
+      if(crossed !== null && e.kind === 'blocked' && crossesSys(G, e.pu.list)) step.group = 0;
+      steps.push(step);
+      if(crossed === null && e.kind === 'update' && G[e.u].kind === 'CPU' && G[e.v].kind === 'CPU') crossed = {k:steps.length - 1, u:e.u, v:e.v, type:e.cand.type, bw:e.cand.bw};
+    }
+    if(e.kind === 'update') P[e.v] = {type:e.cand.type, bw:e.cand.bw, count:e.cand.count, list:e.cand.list.slice()};
+  }
+  const groups = [];
+  if(crossed){
+    const ks = steps.map((s, k) => s.group === 0 ? k : -1).filter(k => k >= 0);
+    if(ks.length >= 3){
+      const choices = []; for(const k of ks){ const v = steps[k].e.v; if(!choices.includes(v)) choices.push(v); }
+      const answer = choices.filter(v => !(final[v].type === crossed.type && final[v].bw === crossed.bw));
+      groups.push({id:0, ks, first:ks[0], choices, answer, ref:crossed});
+      for(const k of ks) steps[k].auto = null;
+    } else for(const k of ks) steps[k].group = null;
+  }
+  states.push({P:clonePaths(P), level:null, nodeList:[], next:[], u:null, bfsDone:true});
+  let post = null;
+  if(inp.pxn){
+    post = pxnPass(G, base, inp.nvb, final);
+    const after = clonePaths(P);
+    for(const r of post.res) if(r.on){ after[r.g].type = r.after.type; after[r.g].bw = r.after.bw; after[r.g].count = r.after.count; after[r.g].pxn = post.peer; }
+    steps.push({kind:'pxn', post, ans:post.res.filter(r => r.on).map(r => r.g)});
+    states.push({P:after, level:null, nodeList:[], next:[], u:null, bfsDone:true, postDone:true});
+  }
+  return {G, base, nvb:inp.nvb, pxn:inp.pxn, states, steps, groups, final, ev, crossed};
+}
+// thresholds shown in the path table (Intel host, no C2C): P2P for GPU pairs, GPUDirect RDMA for GPU<->NIC
+function p2pOk(p){ return p.type <= P2P_LEVEL; }
+function gdrOk(p, Pn, peer){ return (p.type === PT.PXN ? Pn[peer].type : p.type) <= GDR_LEVEL; }
+// aggregate question asked before the first step: in the final table, how many GPUs (other than the base) pass the threshold?
+function aggAnswer(T){
+  const P = T.states[T.states.length - 1].P, isNic = kindOf(T.base) === 'NIC';
+  const peer = T.pxn ? T.steps[T.steps.length - 1].post.peer : null;
+  const gs = NODES.filter(n => kindOf(n) === 'GPU' && n !== T.base);
+  return {n:gs.length, ok:gs.filter(g => P[g].type < PT.DIS && (isNic ? gdrOk(P[g], P, P[g].pxn || peer) : p2pOk(P[g]))).length};
+}
+
+// ---------- self-test against an independent oracle ----------
+// Oracle: enumerate every simple path, keep the admissible ones, classify each path as a whole
+// (no per-edge max/min), and take the best by (type, then larger bw, then fewer hops).
+function oracleClassify(edgeOf, kinds, list){ // list = [v, ..., base]
+  const k = list.length - 1;
+  if(k === 0) return {type:PT.LOC, bw:LOC_BW, count:0};
+  const links = []; for(let i = 0; i < k; i++) links.push({a:list[i], b:list[i+1], ...edgeOf(list[i], list[i+1])});
+  const bw = Math.min(...links.map(l => l.bw));
+  let type;
+  if(links.some(l => l.type === LK.SYS)) type = PT.SYS;
+  else if(links.some(l => l.type === LK.PCI && (kinds[l.a] === 'CPU' || kinds[l.b] === 'CPU'))) type = PT.PHB;
+  else if(links.some(l => kinds[l.a] === 'PCI' && kinds[l.b] === 'PCI')) type = PT.PXB;
+  else if(links.some(l => l.type === LK.PCI)) type = PT.PIX;
+  else type = k === 1 ? PT.NVL : PT.NVB;
+  return {type, bw, count:k};
+}
+function oracleAdmissible(edgeOf, kinds, list, nvb){ // interior GPUs forbidden, except base-GPU -> GPU -> GPU over two NVLinks
+  const r = list.slice().reverse(), k = r.length - 1;
+  for(let i = 1; i < k; i++){
+    if(kinds[r[i]] !== 'GPU') continue;
+    const ok = nvb && i === 1 && kinds[r[0]] === 'GPU' && kinds[r[2]] === 'GPU' && edgeOf(r[0], r[1]).type === LK.NVL && edgeOf(r[1], r[2]).type === LK.NVL;
+    if(!ok) return false;
+  }
+  return true;
+}
+function oracleTable(edges, base, nvb){
+  const adj = {}, kinds = {}, emap = {};
+  for(const n of NODES){ adj[n] = []; kinds[n] = kindOf(n); }
+  for(const e of edges){ const key = edgeKey(e.a, e.b) + '#' + e.type; if(!emap[key]){ emap[key] = {type:e.type, bw:0}; adj[e.a].push(e.b); adj[e.b].push(e.a); } emap[key].bw += e.bw; }
+  const edgeOf = (a, b) => { for(const t of [LK.NVL, LK.PCI, LK.SYS]){ const x = emap[edgeKey(a, b) + '#' + t]; if(x) return {type:t, bw:Math.round(x.bw * 1e4) / 1e4}; } return null; };
+  const best = {};
+  const better = (a, b) => !b || a.type < b.type || (a.type === b.type && (a.bw > b.bw || (a.bw === b.bw && a.count < b.count)));
+  const walk = (path) => {             // path from base outwards
+    const list = path.slice().reverse();
+    if(oracleAdmissible(edgeOf, kinds, list, nvb)){
+      const c = oracleClassify(edgeOf, kinds, list), v = path[path.length - 1];
+      if(better(c, best[v])) best[v] = c;
+      for(const y of adj[v]) if(!path.includes(y)){ path.push(y); walk(path); path.pop(); }
+    }
+  };
+  walk([base]);
+  return {best, edgeOf, kinds};
+}
+function oraclePxn(edges, base, nvb, tabN){
+  const gpus = NODES.filter(x => kindOf(x) === 'GPU');
+  let peer = null;
+  for(const g of gpus){ const p = tabN[g]; if(!p) continue; if(!peer || p.bw > tabN[peer].bw || (p.bw === tabN[peer].bw && p.type < tabN[peer].type)) peer = g; }
+  const out = {};
+  for(const g of gpus){
+    if(g === peer || !peer) continue;
+    const toPeer = oracleTable(edges, peer, nvb).best[g], toG = oracleTable(edges, g, nvb).best[peer];
+    const pn = tabN[peer], gn = tabN[g] || {type:PT.DIS, bw:0};
+    const on = !!toG && toG.type <= PT.NVL && pn.type <= PT.PXB && (pn.bw > gn.bw || gn.type > PT.PXN);
+    out[g] = on ? {type:PT.PXN, bw:Math.min(toPeer.bw, pn.bw)} : {type:gn.type, bw:gn.bw};
+  }
+  return {peer, out};
+}
+function compare(inp, label){
+  const T = trace(inp), O = oracleTable(inp.edges, inp.base, inp.nvb);
+  for(const n of NODES){
+    const a = T.final[n], b = O.best[n] || {type:PT.DIS, bw:0, count:0};
+    if(a.type !== b.type || a.bw !== b.bw || a.count !== b.count) throw new Error(label + ': ' + n + ' BFS ' + PTN[a.type] + '/' + a.bw + '/' + a.count + ' vs oracle ' + PTN[b.type] + '/' + b.bw + '/' + b.count);
+  }
+  // step by step: every candidate route, classified as a whole, equals the per-edge max/min result
+  for(const e of T.ev){
+    const adm = oracleAdmissible(O.edgeOf, O.kinds, e.cand.list, inp.nvb);
+    if(e.kind === 'blocked'){ if(adm) throw new Error(label + ': blocked ' + e.u + '->' + e.v + ' but oracle admits the route'); continue; }
+    if(!adm) throw new Error(label + ': BFS used inadmissible route ' + e.cand.list.join('<'));
+    const c = oracleClassify(O.edgeOf, O.kinds, e.cand.list);
+    if(c.type !== e.cand.type || c.bw !== e.cand.bw || c.count !== e.cand.count) throw new Error(label + ': step ' + e.u + '->' + e.v + ' candidate mismatch');
+  }
+  // the stored path of every node is a real route with the stated label
+  for(const n of NODES){ const p = T.final[n]; if(!p.list) continue; const c = oracleClassify(O.edgeOf, O.kinds, p.list); if(c.type !== p.type || c.bw !== p.bw) throw new Error(label + ': stored route of ' + n); }
+  // prediction bookkeeping: every step has a well-formed answer, auto steps really repeat an earlier answer
+  T.steps.forEach((s, k) => { if(s.kind === 'edge' && s.auto !== null){ const a = T.steps[s.auto].ans; if(JSON.stringify(a) !== JSON.stringify(s.ans)) throw new Error(label + ': auto step ' + k + ' differs'); } });
+  for(const g of T.groups) for(const v of g.answer){ const f = T.final[v]; if(f.type === g.ref.type && f.bw === g.ref.bw) throw new Error(label + ': group answer'); }
+  if(inp.pxn){
+    const op = oraclePxn(inp.edges, inp.base, inp.nvb, O.best), post = T.steps[T.steps.length - 1].post;
+    if(op.peer !== post.peer) throw new Error(label + ': PXN peer ' + post.peer + ' vs ' + op.peer);
+    for(const r of post.res){ const o = op.out[r.g]; if(o.type !== r.after.type || o.bw !== r.after.bw) throw new Error(label + ': PXN ' + r.g); }
+  }
+  return T;
+}
+function mulberry32(a){ return function(){ a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+const fmtP = p => PTN[p.type] + '/' + p.bw;
+function stepLine(T, k){
+  const s = T.steps[k];
+  if(s.kind === 'pxn') return '第 ' + (k + 1) + ' 步 PXN: peer ' + s.post.peer + ' -> ' + s.post.res.map(r => r.g + ':' + fmtP(r.before) + '=>' + fmtP(r.after)).join(' ');
+  const e = s.e;
+  return '第 ' + (k + 1) + ' 步 L' + e.level + ' ' + e.u + '(' + fmtP(e.pu) + ') -' + LKN[e.link.type] + ' ' + e.link.bw + '-> ' + e.v + ' [' + PTN[e.before.type] + '] => ' + e.kind +
+    (e.kind === 'blocked' ? '' : ' cand ' + PTN[e.cand.type] + '/' + e.cand.bw + ' n' + e.cand.count) + (s.auto !== null ? ' auto=' + (s.auto + 1) : '') + (s.group !== null ? ' grp' : '');
+}
+function selfTest(dump){
+  const lines = [];
+  const Ts = PRESETS.map(p => compare(parseInput(p.src), p.name));
+  if(dump) Ts.forEach((T, j) => { lines.push('== ' + PRESETS[j].name); T.steps.forEach((s, k) => lines.push(stepLine(T, k)));
+    T.groups.forEach(g => lines.push('group from 第 ' + (g.first + 1) + ' 步: ' + g.ks.length + ' steps, choices ' + g.choices.join(',') + ' answer ' + (g.answer.join(',') || '全是') + ' ' + PTN[g.ref.type] + '/' + g.ref.bw));
+    lines.push('final ' + NODES.map(n => n + ':' + fmtP(T.final[n]) + '/' + T.final[n].count).join(' ')); });
+  // claims quoted in the page prose
+  const [D, E1, E2, E3, E4] = Ts, F = D.final;
+  const want = (c, msg) => { if(!c) throw new Error('prose claim failed: ' + msg); };
+  want(F.GPU1.type === PT.NVL && F.GPU1.bw === 40, 'GPU1 NVL 40');
+  want(F.GPU5.type === PT.NVB && F.GPU5.bw === 40, 'GPU5 NVB 40');
+  want(F.NIC0.type === PT.PIX && F.NIC0.bw === 24, 'NIC0 PIX 24');
+  want(F.NIC1.type === PT.PXB && F.NIC1.bw === 12, 'NIC1 PXB 12');
+  want(F.GPU2.type === PT.PHB && F.GPU2.bw === 24 && F.GPU3.type === PT.PHB, 'GPU2/3 PHB 24');
+  want(F.NIC2.type === PT.SYS && F.NIC2.bw === 10 && F.GPU4.type === PT.SYS && F.GPU4.bw === 10, 'NIC2/GPU4 SYS 10');
+  want(D.steps.length === 22 && D.groups[0].first === 14 && D.groups[0].ks.length === 8 && D.groups[0].answer.join() === 'GPU5', 'default step count / group');
+  want(D.steps[3].e.kind === 'blocked' && D.steps[3].e.u === 'GPU1' && D.steps[3].e.v === 'SW1', 'step 4 GPU1->SW1 blocked');
+  want(D.steps[7].e.kind === 'blocked' && D.steps[7].e.u === 'GPU5' && D.steps[7].e.v === 'GPU4', 'step 8 GPU5->GPU4 blocked');
+  want(D.steps[12].e.kind === 'reject' && D.steps[12].e.v === 'GPU1', 'step 13 SW1->GPU1 reject');
+  const G1 = E1.final; want(G1.GPU4.type === PT.PIX && G1.GPU6.type === PT.PHB && G1.GPU0.type === PT.SYS && G1.GPU1.type === PT.SYS && G1.GPU1.bw === 10, 'exp1');
+  const G2 = E2.final; want(G2.GPU0.type === PT.PXB && G2.GPU0.bw === 12 && G2.GPU2.type === PT.PHB && G2.GPU2.bw === 12 && G2.GPU1.type === PT.PIX && G2.GPU1.bw === 24, 'exp2');
+  const E2b = trace(parseInput('base=NIC1; set SW0-SW1=24')).final; want(E2b.GPU0.bw === 24 && E2b.GPU2.bw === 24 && E2b.GPU0.type === PT.PXB, 'exp2 x16');
+  const G3 = E3.final; want(G3.GPU7.type === PT.NVB && G3.GPU7.bw === 20 && G3.GPU5.type === PT.NVB && G3.GPU5.bw === 20, 'exp3');
+  const s3 = E3.steps.findIndex(s => s.kind === 'edge' && s.e.v === 'GPU7' && s.e.kind === 'update' && s.e.before.type === PT.PIX);
+  want(s3 === 7 && E3.steps[3].e.v === 'GPU7' && E3.steps[4].e.kind === 'update', 'exp3 overwrite at 第 8 步, PIX at 第 4 步');
+  const E3b = trace(parseInput('base=GPU6; nvb=0')).final; want(E3b.GPU7.type === PT.PIX && E3b.GPU7.bw === 24 && E3b.GPU5.type === PT.PHB && E3b.GPU5.bw === 24, 'exp3 nvb=0');
+  const ok = (T, i, u, v, kind, type, bw) => { const e = T.steps[i].e; return e.u === u && e.v === v && e.kind === kind && (type === undefined || (e.cand.type === PT[type] && e.cand.bw === bw)); };
+  want(ok(D,0,'GPU0','GPU1','update','NVL',40) && ok(D,1,'GPU0','SW0','update','PIX',24) && ok(D,2,'GPU1','GPU5','update','NVB',40) && ok(D,4,'SW0','CPU0','update','PHB',24) && ok(D,6,'SW0','SW1','update','PXB',12) && ok(D,11,'CPU0','CPU1','update','SYS',10) && ok(D,17,'SW2','GPU5','reject','SYS',10) && D.groups[0].ks[D.groups[0].ks.length-1] === 21, 'default prose steps');
+  want(ok(E1,1,'SW2','CPU1','update','PHB',24) && ok(E1,2,'SW2','GPU4','update','PIX',24) && ok(E1,8,'GPU5','GPU1','blocked') && ok(E1,9,'SW3','GPU6','update','PHB',24) && E1.groups[0].first === 12 && E1.groups[0].ks[E1.groups[0].ks.length-1] === 20 && E1.groups[0].answer.length === 0, 'exp1 prose steps');
+  want(ok(E2,1,'SW1','GPU1','update','PIX',24) && ok(E2,2,'SW1','SW0','update','PXB',12) && ok(E2,5,'SW0','CPU0','update','PHB',12) && ok(E2,8,'CPU0','GPU2','update','PHB',12), 'exp2 prose steps');
+  want(ok(E3,3,'SW3','GPU7','update','PIX',24) && ok(E3,5,'GPU4','GPU5','update','NVB',20) && ok(E3,7,'GPU4','GPU7','update','NVB',20) && ok(E3,13,'SW2','GPU5','reject','PHB',24), 'exp3 prose steps');
+  want(E4.steps.length === 20 && E4.steps[19].kind === 'pxn' && D.steps.length === 22, 'exp4 step 20');
+  const post = E4.steps[E4.steps.length - 1].post;
+  want(post.peer === 'GPU1' && post.res.filter(r => r.on).map(r => r.g).join() === 'GPU0,GPU5', 'exp4 PXN set');
+  const r0 = post.res.find(r => r.g === 'GPU0'), r5 = post.res.find(r => r.g === 'GPU5');
+  want(r0.after.bw === 24 && r0.before.bw === 12 && r5.after.bw === 24 && r5.before.type === PT.SYS, 'exp4 bw');
+  want(E4.states[E4.states.length - 1].P.GPU0.type === PT.PXN, 'exp4 state');
+  // aggregate question: recount from the final tables by name, independently of aggAnswer's filter
+  const cnt = (T, names) => names.length === aggAnswer(T).ok;
+  want(cnt(D, ['GPU1','GPU5']) && cnt(E1, ['GPU4','GPU5']) && cnt(E2, ['GPU0','GPU1']) && cnt(E3, ['GPU4','GPU5','GPU7']) && cnt(E4, ['GPU0','GPU1','GPU5']), 'aggregate counts');
+  // auto-played steps: the only rejection that repeats an earlier one is 实验三 第 14 步 (same as 第 13 步)
+  want(E3.steps[13].auto === 12 && E3.steps[13].e.kind === 'reject' && E3.steps[12].e.kind === 'reject', 'exp3 step 14 auto');
+  // random inputs, generated as source text a learner could type
+  const rnd = mulberry32(20261111), pick = a => a[Math.floor(rnd() * a.length)];
+  const gpus = NODES.filter(n => kindOf(n) === 'GPU'), bws = [10, 12, 20, 24, 40, 48];
+  let n = 0, cells = 0;
+  for(let t = 0; t < 1500; t++){
+    const base = pick(gpus.concat(['NIC0','NIC1','NIC2','NIC3'])), parts = ['base=' + base];
+    if(rnd() < 0.3) parts.push('nvb=0');
+    if(base.startsWith('NIC') && rnd() < 0.6) parts.push('pxn');
+    const nOps = Math.floor(rnd() * 6);
+    for(let i = 0; i < nOps; i++){
+      const r = rnd();
+      if(r < 0.4){ const e = pick(MACHINE).split(' ')[0]; parts.push('set ' + e + '=' + pick(bws)); }
+      else if(r < 0.75){ const a = pick(gpus), b = pick(gpus); if(a !== b) parts.push('add ' + a + '-' + b + ' NVL ' + pick([20, 40, 60])); }
+      else { const nv = MACHINE.filter(s => / NVL /.test(s)); parts.push('del ' + pick(nv).split(' ')[0]); }
+    }
+    let inp; try{ inp = parseInput(parts.join('; ')); }catch(e){ continue; }   // duplicate add / repeated del: parser refuses, skip
+    compare(inp, 'random#' + t); n++; cells += NODES.length;
+  }
+  if(n < 1000) throw new Error('too few random cases: ' + n);
+  const bad = ['', 'base=SW0', 'base=GPU9', 'base=GPU0; pxn', 'set GPU0-GPU1=20', 'base=GPU0; add GPU0-NIC0 NVL 20', 'base=GPU0; del SW0-GPU0', 'base=GPU0; set GPU0-GPU2=24', 'base=GPU0; frob'];
+  for(const b of bad){ let threw = false; try{ parseInput(b); }catch(e){ threw = true; } if(!threw) throw new Error('parser accepted ' + JSON.stringify(b)); }
+  lines.push('SELFTEST PASS: ' + PRESETS.length + ' presets + ' + n + ' random inputs (' + cells + ' path cells) agree with the exhaustive whole-path oracle; every BFS candidate re-classified; PXN pass checked');
+  return lines;
+}
+if(typeof window === 'undefined' && typeof process !== 'undefined'){
+  for(const l of selfTest(typeof process !== 'undefined' && process.argv.includes('--dump'))) console.log(l);
+}
+</script>
+<script>
+const $=s=>document.querySelector(s);
+const TEXCOL={'#000001':'var(--blue)','#000002':'var(--yellow)','#000003':'var(--teal)','#000004':'var(--red)'};
+function renderTex(){
+  document.querySelectorAll('.tex').forEach(el=>{
+    const tex=el.dataset.src||el.textContent; el.dataset.src=tex;
+    if(window.katex){ try{ katex.render(tex,el,{output:'mathml',colorIsTextColor:true,displayMode:el.classList.contains('display'),throwOnError:false});
+      el.querySelectorAll('[mathcolor]').forEach(n=>{const c=TEXCOL[n.getAttribute('mathcolor').toLowerCase()]; if(c){n.removeAttribute('mathcolor'); n.style.color=c;}}); return; }catch(e){} }
+    el.textContent=tex;
+  });
+}
+$('#openAll').addEventListener('click',()=>document.querySelectorAll('details.more').forEach(d=>d.open=true));
+$('#closeAll').addEventListener('click',()=>document.querySelectorAll('details.more').forEach(d=>d.open=false));
+
+// fixed drawing positions (box centers) for the synthetic machine
+const POS={CPU0:[200,30],CPU1:[560,30],SW0:[90,110],GPU2:[230,110],GPU3:[300,110],SW2:[480,110],SW3:[660,110],
+  GPU0:[35,190],NIC0:[95,190],SW1:[165,190],GPU4:[420,190],GPU5:[480,190],NIC2:[540,190],GPU6:[605,190],GPU7:[665,190],NIC3:[725,190],
+  GPU1:[135,262],NIC1:[200,262]};
+const BW=50,BH=24;
+const TYPE_BTNS=['NVL','NVB','PIX','PXB','PHB','SYS'];
+const fmtBw=b=>b>=LOC_BW?'∞':String(b);
+const pstr=p=>p.type>=PT.DIS?'无路径':`${PTN[p.type]} · ${fmtBw(p.bw)}`;
+const phtml=p=>p.type>=PT.DIS?'无路径':`<span class="ty">${PTN[p.type]}</span> · <span class="bw">${fmtBw(p.bw)}</span>`;
+const esc=t=>String(t).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+
+let T,k=0,score={ok:0,n:0},flash=null,half=false,sel=new Set(),groupDone=new Set(),curSrc='',hw=0,aggDone=false;
+// hw = furthest state ever shown. Showing state j reveals the answers of steps 0..j-1 (and, at the end, the final table),
+// so a prediction scores only when it is made at k === hw; otherwise it is practice (已揭晓，不计分).
+const presetBox=$('#presets'), choiceBox=$('#choices');
+PRESETS.forEach((p,j)=>{const b=document.createElement('button');b.className='chip';b.type='button';b.textContent=p.name;b.dataset.p=j;b.addEventListener('click',()=>load(p.src,p.startAtPost));presetBox.append(b)});
+document.querySelectorAll('[data-load]').forEach(b=>b.addEventListener('click',()=>{const p=PRESETS[+b.dataset.load];load(p.src,p.startAtPost);$('#lab').scrollIntoView({behavior:'smooth',block:'start'})}));
+$('#custom').addEventListener('submit',e=>{e.preventDefault();load($('#customInput').value,false)});
+
+function load(src,atPost){
+  let inp; try{ inp=parseInput(src); }catch(err){ const e=$('#err'); e.textContent=err.message; e.hidden=false; return; }
+  $('#err').hidden=true; $('#customInput').value=src; curSrc=src; T=trace(inp);
+  k=atPost&&T.pxn?T.steps.length-1:0; hw=k; aggDone=false; score={ok:0,n:0}; flash=null; half=false; sel=new Set(); groupDone=new Set();
+  presetBox.querySelectorAll('.chip').forEach(b=>b.setAttribute('aria-pressed',String(PRESETS[+b.dataset.p].src===src)));
+  render();
+}
+const last=()=>T.states.length-1;
+// what kind of prediction the step at k asks for (null = just step)
+function mode(){
+  if(!$('#predict').checked||k>=last()) return null;
+  const st=T.steps[k];
+  if(k===0&&hw===0&&!aggDone&&st.kind==='edge') return 'agg';
+  if(st.kind==='pxn') return 'pxn';
+  if(st.group!==null) return (k===T.groups[st.group].first&&!groupDone.has(st.group))?'group':null;
+  if(st.auto!==null) return null;
+  return 'edge';
+}
+const fresh=()=>k===hw;
+function tally(ok){ if(!fresh()) return; score.n++; if(ok) score.ok++; }
+function groupEnd(g){ let j=g.first; while(j+1<T.steps.length&&T.steps[j+1].group===g.id) j++; return j; }
+
+// ---------- graph ----------
+function edgeList(){
+  const seen=new Map();
+  for(const n of NODES) for(const l of T.G[n].links){ const key=edgeKey(n,l.to)+'#'+l.type; if(!seen.has(key)) seen.set(key,{a:n,b:l.to,type:l.type,bw:l.bw}); }
+  return [...seen.values()];
+}
+function edgePath(a,b,type){
+  const [x1,y1]=POS[a],[x2,y2]=POS[b];
+  if(type===LK.NVL){
+    const dx=Math.abs(x2-x1), y0=Math.max(y1,y2)+BH/2, my=y0+28+0.12*dx, mx=(x1+x2)/2;
+    return {d:`M${x1},${y1+BH/2} Q${mx},${my} ${x2},${y2+BH/2}`, lx:mx-6, ly:(y0+my)/2+11};
+  }
+  const t=0.64; return {d:`M${x1},${y1} L${x2},${y2}`, lx:x1+(x2-x1)*t+4, ly:y1+(y2-y1)*t+2};
+}
+const linkSet=list=>{ const s=new Set(); if(list) for(let i=0;i+1<list.length;i++) s.add(edgeKey(list[i],list[i+1])); return s; };
+function neckOf(list){ // the narrowest link on a stored route
+  let best=null, wider=false; if(!list) return null;
+  for(let i=0;i+1<list.length;i++){ const l=T.G[list[i]].links.find(x=>x.to===list[i+1]); if(best&&l.bw!==best.bw) wider=true; if(!best||l.bw<best.bw) best={k:edgeKey(list[i],list[i+1]),bw:l.bw}; }
+  if(best) best.wider=wider; return best;
+}
+function drawGraph(s,md){
+  const st=k<last()?T.steps[k]:null, prev=k>0?T.steps[k-1]:null;
+  const showPrev=!!prev&&(flash||!md);
+  const route=new Set(), cut=new Set(); let neck=null, hit=null;
+  if(showPrev&&prev.kind==='edge'){
+    const e=prev.e;
+    if(e.kind==='update'){ linkSet(e.cand.list).forEach(x=>route.add(x)); hit=e.v; const nk=neckOf(e.cand.list); if(nk&&nk.wider) neck=nk.k; }
+    else if(e.kind==='blocked') cut.add(edgeKey(e.u,e.v));
+    else { cut.add(edgeKey(e.u,e.v)); linkSet(s.P[e.v].list).forEach(x=>route.add(x)); hit=e.v; }
+  }
+  const cand=new Set(); let U=null,V=null;
+  if(st&&st.kind==='edge'){ cand.add(edgeKey(st.e.u,st.e.v)); U=st.e.u; V=st.e.v; }
+  const ask=new Set(); if(md==='group') T.groups[T.steps[k].group].choices.forEach(n=>ask.add(n));
+  if(md==='pxn') st.post.res.forEach(r=>ask.add(r.g));
+  const fl=flash&&flash.multi?flash:null;
+  let h='';
+  for(const e of edgeList()){
+    const p=edgePath(e.a,e.b,e.type), key=edgeKey(e.a,e.b);
+    let cls='e '+(e.type===LK.NVL?'nvl':e.type===LK.SYS?'sys':'pci');
+    if(cand.has(key)) cls+=' cand'; else if(cut.has(key)) cls+=' cut'; else if(neck===key) cls+=' neck'; else if(route.has(key)) cls+=' route';
+    h+=`<path class="${cls}" d="${p.d}"/><text class="bwl" x="${p.lx}" y="${p.ly}">${e.bw}</text>`;
+  }
+  for(const n of NODES){
+    const [x,y]=POS[n], p=s.P[n];
+    let cls='n k-'+kindOf(n); if(n===T.base) cls+=' base'; if(n===U) cls+=' u'; if(n===V) cls+=' v'; if(n===hit) cls+=' hit';
+    if(ask.has(n)) cls+=' ask'; if((md==='group'||md==='pxn')&&sel.has(n)) cls+=' picked';
+    if(fl&&fl.nodes&&fl.nodes.includes(n)) cls+=fl.ok?' good':' good';
+    if(fl&&fl.wrong&&fl.wrong.includes(n)) cls+=' bad';
+    let lab='';
+    if(n===T.base) lab='<tspan class="ty">起点</tspan>';
+    else if(p.type<PT.DIS) lab=`<tspan class="ty">${PTN[p.type]}</tspan><tspan class="bw"> ${fmtBw(p.bw)}</tspan>`;
+    h+=`<g class="${cls}" data-n="${n}"><rect x="${x-BW/2}" y="${y-BH/2}" width="${BW}" height="${BH}" rx="5"/><text class="nm" x="${x}" y="${y}">${n}</text>`+
+       (lab?`<text class="pl" x="${x}" y="${y+BH/2+12}">${lab}</text>`:'')+'</g>';
+  }
+  $('#topo').innerHTML=h;
+  const focus=U||hit||(md==='pxn'?st.post.peer:null);
+  if(focus) requestAnimationFrame(()=>{ const sc=$('#topo').parentElement, g=$(`#topo [data-n="${focus}"]`); if(!g||sc.scrollWidth<=sc.clientWidth) return;
+    const r=g.getBoundingClientRect(), b=sc.getBoundingClientRect(); if(r.left<b.left+8||r.right>b.right-8) sc.scrollLeft+=r.left-b.left-sc.clientWidth/2+r.width/2; });
+}
+// ---------- path table ----------
+function drawTable(s,md){
+  const st=k<last()?T.steps[k]:null, pendV=(md==='edge'&&st)?st.e.v:null, prev=k>0?T.steps[k-1]:null;
+  const hitV=prev&&prev.kind==='edge'&&prev.e.kind==='update'&&(flash||!md)?prev.e.v:null;
+  const isNic=kindOf(T.base)==='NIC', peer=T.pxn?T.steps[T.steps.length-1].post.peer:null;
+  const head=isNic?'GDR（≤ PXB）':'P2P（≤ PXB）';
+  let h=`<tr><th>到 ${T.base}</th><th>类型</th><th>带宽</th><th>跳数（模型）</th><th>${head}</th></tr>`;
+  const rows=NODES.filter(n=>n!==T.base&&(kindOf(n)==='GPU'||kindOf(n)==='NIC'));
+  for(const n of rows){
+    const p=s.P[n]; let thr='<span class="na">—</span>';
+    const relevant=isNic?kindOf(n)==='GPU':kindOf(n)==='GPU';
+    if(relevant&&p.type<PT.DIS&&n!==pendV&&!(md&&md!=='edge'&&ownsPending(n,md))){
+      const ok=isNic?gdrOk(p,s.P,p.pxn||peer):p2pOk(p);
+      thr=ok?'<span class="yes">✓</span>':'<span class="no">✗</span>';
+      if(isNic&&p.type===PT.PXN) thr+=` <span class="na">按 ${p.pxn} 的 ${PTN[s.P[p.pxn].type]}</span>`;
+    }
+    const cls=(n===hitV?'hit':'')+(n===pendV?' v':'');
+    h+=`<tr class="${cls}"><td>${n}</td><td class="ty">${p.type<PT.DIS?PTN[p.type]:'—'}</td><td class="bw">${p.type<PT.DIS?fmtBw(p.bw):'—'}</td><td>${p.type<PT.DIS?p.count:'—'}</td><td>${thr}</td></tr>`;
+  }
+  $('#ptable').innerHTML=h;
+}
+function ownsPending(n,md){ return md==='pxn'&&T.steps[k].post.res.some(r=>r.g===n); }
+
+// ---------- text ----------
+const RULE={link:'链路本身的类型',pxb:'两端都是 PCIe 交换 → PXB',phb:'有一端是 CPU → PHB',nvb:'u 是 1 跳 NVL 的 GPU → NVB'};
+function better(c,b){ if(b.type>=PT.DIS) return '现有无路径';
+  if(c.type<b.type) return `${PTN[c.type]} 比 ${PTN[b.type]} 类型好`;
+  if(c.type>b.type) return `${PTN[c.type]} 比 ${PTN[b.type]} 类型差`;
+  if(c.bw>b.bw) return `同类型，带宽 ${c.bw} &gt; ${b.bw}`;
+  if(c.bw<b.bw) return `同类型，带宽 ${c.bw} &lt; ${b.bw}`;
+  return c.count<b.count?`同类型同带宽，跳数更少`:`同类型同带宽，跳数不更少`; }
+function deriv(st){
+  const e=st.e, pu=e.pu, c=e.cand;
+  if(e.kind==='blocked'){
+    const why=e.link.type!==LK.NVL?'这条链路不是 NVLink':kindOf(e.v)!=='GPU'?'对端不是 GPU':!T.nvb?'NVB 已关闭':`${e.u} 离起点已经 ${pu.count} 跳，只有 1 跳的 GPU 能中转`;
+    return `<div class="row"><span class="no">${e.u} 是起点以外的 GPU，不能中转：${why}。${e.v} 不变。</span></div>`;
+  }
+  return `<div class="row"><span>τ = ${PTN[c.raw]}（${RULE[c.rule]}）</span></div>`+
+    `<div class="row"><span>type = max(<span class="ty">${PTN[pu.type]}</span>, <span class="ty">${PTN[c.raw]}</span>) = <span class="ty">${PTN[c.type]}</span>；bw = min(<span class="bw">${fmtBw(pu.bw)}</span>, <span class="bw">${e.link.bw}</span>) = <span class="bw">${c.bw}</span>；${c.count} 跳</span></div>`+
+    `<div class="row"><span class="${e.kind==='update'?'yes':'no'}">${better(c,e.before)} → ${e.kind==='update'?'覆盖':'不覆盖，保留 '+pstr(e.before)}</span></div>`;
+}
+function inputs(st){
+  const e=st.e;
+  return `<div class="row"><span class="lbl">u = ${e.u}</span><span>${phtml(e.pu)}，${e.pu.count} 跳</span></div>`+
+    `<div class="row"><span class="lbl">链路</span><span>${e.u} → ${e.v}：${LKN[e.link.type]} · <span class="bw">${e.link.bw}</span></span></div>`+
+    `<div class="row"><span class="lbl">${e.v} 现有</span><span>${phtml(e.before)}</span></div>`;
+}
+function outcomeText(st){
+  const e=st.e;
+  if(e.kind==='update') return `${e.v} 更新为 ${pstr(e.cand)}，${e.cand.count} 跳`;
+  if(e.kind==='blocked') return `${e.u} 不能中转，${e.v} 不变`;
+  return `候选 ${pstr(e.cand)} 不比现有 ${pstr(e.before)} 好，${e.v} 不变`;
+}
+function frontText(s){
+  if(s.level===null) return T.pxn&&s.postDone?'BFS 结束，PXN 改写完成':'BFS 结束';
+  const cur=s.nodeList.map(n=>n===s.u?`<span class="cu">${n}</span>`:n).join(' ');
+  return `第 ${s.level} 层 · 本层：<b>${cur}</b> · 已加入下一层：${s.next.length?s.next.join(' '):'（无）'}`;
+}
+
+function render(){
+  if(k>hw) hw=k;
+  const s=T.states[k], md=mode(), st=k<last()?T.steps[k]:null, prev=k>0?T.steps[k-1]:null;
+  $('#lab').classList.toggle('predicting',!!md);
+  drawGraph(s,md); drawTable(s,md);
+  $('#front').innerHTML=frontText(s);
+  // choices
+  choiceBox.innerHTML=''; choiceBox.className='choices';
+  const mk=(label,fn,cls,pressed)=>{ const b=document.createElement('button'); b.type='button'; b.className='choice'+(cls?' '+cls:''); b.textContent=label;
+    if(pressed!==undefined){ b.classList.add('tog'); b.setAttribute('aria-pressed',String(pressed)); } b.addEventListener('click',fn); choiceBox.append(b); return b; };
+  let title='', who='';
+  const practice=md&&md!=='agg'&&!fresh()?'（这一步的结果已经显示过，不计分）':'';
+  if(md==='agg'){
+    const A=aggAnswer(T), isNic=kindOf(T.base)==='NIC';
+    choiceBox.classList.add('multi');
+    for(let i=0;i<=A.n;i++) mk(String(i),()=>guessAgg(i));
+    title=isNic?`有几块 GPU 能对 ${T.base} 开 GDR？`:`有几块 GPU 能和 ${T.base} 走 P2P？`;
+    who=`先估总数：BFS${T.pxn?'和 PXN 改写':''}做完以后，到 ${T.base} 的路径类型不超过阈值 PXB 的 GPU 有几块（不算起点）？`;
+  } else if(md==='edge'&&half){
+    title='带宽是多少（GB/s）？'; who=`第 ${k+1} 步：类型 ${PTN[st.ans.type]} 对了。${practice}`;
+    choiceBox.classList.add('multi');
+    bwOptions(st).forEach(v=>mk(String(v),()=>guessBw(v)));
+  } else if(md==='group'){
+    const g=T.groups[st.group], end=groupEnd(g);
+    choiceBox.classList.add('multi');
+    g.choices.forEach(n=>mk(n,()=>{sel.has(n)?sel.delete(n):sel.add(n);render()},'',sel.has(n)));
+    mk(sel.size?'确认所选':'确认：全部是 '+PTN[g.ref.type]+' · '+g.ref.bw,()=>guessGroup(g),'wide');
+    title=`哪些节点最后不是 ${PTN[g.ref.type]} · ${g.ref.bw}？`;
+    who=`第 ${k+1}–${end+1} 步都在 ${g.ref.u} → ${g.ref.v} 这条 ${PTN[g.ref.type]} 链路之后。选出最终路径不是 ${PTN[g.ref.type]} · ${g.ref.bw} 的节点，一个都没有就直接确认。${practice}`;
+  } else if(md==='pxn'){
+    const post=st.post;
+    choiceBox.classList.add('multi');
+    post.res.forEach(r=>mk(r.g,()=>{sel.has(r.g)?sel.delete(r.g):sel.add(r.g);render()},'',sel.has(r.g)));
+    mk(sel.size?'确认所选':'确认：一块都不改',()=>guessPxn(st),'wide');
+    title='PXN 会改写哪些 GPU 到 '+T.base+' 的路径？';
+    who=`第 ${k+1} 步：BFS 已结束。${T.base} 的本地 GPU 是 <b>${post.peer}</b>（${pstr(s.P[post.peer])}）。${practice}`;
+  } else if(md==='edge'||(!md&&st&&st.kind==='edge')||(!md&&!st&&prev&&prev.kind==='edge')){
+    choiceBox.classList.add('types');
+    const lastE=prev&&prev.kind==='edge'?prev:null;
+    TYPE_BTNS.forEach(t=>{ const b=mk(t,()=>guessType(t)); mark(b,t,lastE,md); });
+    [['blocked','不更新：GPU 不能中转'],['reject','不更新：不比已有路径好']].forEach(([id,l])=>{ const b=mk(l,()=>guessType(id),'wide'); mark(b,id,lastE,md); });
+    title=md?`${st.e.v} 的路径会变成什么？`:'刚才那一步';
+    who=md?`第 ${k+1} 步 · 第 ${st.e.level} 层：扩展 <b>${st.e.u}</b>，沿 ${LKN[st.e.link.type]} 链路看 <b>${st.e.v}</b>。${practice}`:
+      (st&&st.kind==='edge'&&st.auto!==null&&$('#predict').checked?`第 ${k+1} 步与第 ${st.auto+1} 步的输入相同（同类节点、同样的路径、同样的链路，${autoTarget(st)}），结果也相同。`:
+       st&&st.kind==='edge'&&st.group!==null&&groupDone.has(st.group)&&$('#predict').checked?`第 ${k+1} 步属于已经回答过的那一组。`:
+       (prev&&prev.kind==='edge'?`第 ${k} 步：${outcomeText(prev)}。`:'尚未开始'));
+  } else {
+    title=st&&st.kind==='pxn'?'PXN 改写':prev&&prev.kind==='pxn'?'PXN 改写的结果':'';
+    who=st&&st.kind==='pxn'?`第 ${k+1} 步：BFS 已结束，下一步做 PXN 改写。`:prev&&prev.kind==='pxn'?pxnSummary(prev):(prev&&prev.group!==null?`第 ${k} 步：${outcomeText(prev)}。`:'');
+  }
+  $('#choicesTitle').textContent=title; $('#who').innerHTML=who;
+  // calc
+  let c='';
+  c+=`<div class="row"><span class="lbl">规则</span><span>type = max(<span class="ty">type(u)</span>, τ)，bw = min(<span class="bw">bw(u)</span>, w)</span></div>`;
+  if(st&&st.kind==='edge') c+=`<div class="row"><span class="lbl" style="min-width:auto">第 ${k+1} 步的输入</span></div>`+inputs(st);
+  if(prev&&prev.kind==='edge'&&(flash||!md)) c+=`<div class="row" style="margin-top:6px"><span class="lbl" style="min-width:auto">第 ${k} 步</span></div>`+deriv(prev);
+  if(prev&&prev.kind==='pxn') c+=pxnCalc(prev);
+  $('#calc').innerHTML=c;
+  $('#bBack').disabled=k===0; $('#bNext').disabled=k>=last(); $('#bEnd').disabled=k>=last();
+  $('#bNext').textContent=md?'跳过，直接看答案 →':'下一步 →';
+  const stt=$('#status'), where=`已执行 ${k}/${last()} 步`;
+  if(flash&&flash.skip) stt.innerHTML=flash.msg;
+  else if(flash) stt.innerHTML=(flash.ok?'<span class="good">✓ 对了</span> · ':'<span class="bad">✗ 不对</span> · ')+flash.msg;
+  else stt.textContent=k>=last()?'结束 · '+where:where;
+  $('#score').textContent=score.n?`预测 ${score.ok}/${score.n}`:'';
+}
+function autoTarget(st){
+  const e=st.e;
+  if(e.before.type>=PT.DIS) return '目标都还没有路径';
+  if(e.before.type<e.cand.type) return '目标都已有类型更好的路径';
+  return `目标现有的路径也一样是 ${pstr(e.before)}`;
+}
+function mark(b,id,lastE,md){
+  b.tabIndex=md?0:-1;
+  const ansId=st=>st.ans.o==='update'?PTN[st.ans.type]:st.ans.o;
+  if(flash&&flash.edge&&!md){ if(flash.guess===id) b.classList.add(flash.ok?'good':'bad'); if(!flash.ok&&ansId(flash.step)===id) b.classList.add('good'); }
+  else if(!md&&lastE&&ansId(lastE)===id) b.classList.add('fired');
+}
+function bwOptions(st){
+  const set=new Set();
+  for(const n of NODES) for(const l of T.G[n].links) set.add(l.bw);
+  if(st.e.pu.bw<LOC_BW) set.add(st.e.pu.bw);
+  set.add(st.ans.bw);
+  return [...set].sort((a,b)=>a-b);
+}
+function pxnSummary(st){
+  const on=st.post.res.filter(r=>r.on);
+  return `第 ${k} 步：经 ${st.post.peer} 中转，`+(on.length?on.map(r=>`${r.g} ${pstr(r.before)} → ${pstr(r.after)}`).join('；'):'没有 GPU 被改写')+'。';
+}
+function pxnCalc(st){
+  return st.post.res.map(r=>`<div class="row"><span class="lbl">${r.g}</span><span class="${r.on?'yes':'no'}">`+
+    (r.on?`(1)(2)(4) 都成立 → PXN，bw = min(<span class="bw">${r.viaBw}</span>, <span class="bw">${r.peerBw}</span>) = <span class="bw">${r.after.bw}</span>`:
+      `不改：`+(!r.c2?`和 ${st.post.peer} 没有直连 NVLink (2)`:!r.c1?`${st.post.peer} 离网口不够近 (1)`:`既不更快也没有避开 CPU (4)`))+'</span></div>').join('');
+}
+// ---------- predictions ----------
+function guessType(id){
+  const md=mode(); if(md!=='edge'||half) return;
+  const st=T.steps[k], ans=st.ans.o==='update'?PTN[st.ans.type]:st.ans.o;
+  if(id===ans&&st.ans.o==='update'){ half=true; flash=null; render(); return; }
+  finishEdge(st,id,id===ans);
+}
+function guessBw(v){ if(mode()!=='edge'||!half) return; const st=T.steps[k]; half=false; finishEdge(st,PTN[st.ans.type],v===st.ans.bw,v); }
+function finishEdge(st,id,ok,bw){
+  tally(ok);
+  const extra=bw!==undefined&&!ok?`带宽应为 ${st.ans.bw}，你选了 ${bw}。`:'';
+  flash={edge:true,guess:id,ok,step:st,msg:esc(extra)+esc(outcomeText(st))}; k++; render();
+}
+function guessGroup(g){
+  if(mode()!=='group') return;
+  const pick=[...sel].sort(), ans=g.answer.slice().sort(), ok=JSON.stringify(pick)===JSON.stringify(ans);
+  tally(ok); groupDone.add(g.id);
+  const end=groupEnd(g);
+  flash={multi:true,ok,nodes:g.answer,wrong:pick.filter(n=>!g.answer.includes(n)),
+    msg:esc(g.answer.length?`最后不是 ${PTN[g.ref.type]} · ${g.ref.bw} 的：`+g.answer.map(n=>`${n}（${pstr(T.final[n])}）`).join('、'):`全部都是 ${PTN[g.ref.type]} · ${g.ref.bw}`)};
+  sel=new Set(); k=end+1; render();
+}
+function guessPxn(st){
+  if(mode()!=='pxn') return;
+  const pick=[...sel].sort(), ans=st.ans.slice().sort(), ok=JSON.stringify(pick)===JSON.stringify(ans);
+  tally(ok);
+  flash={multi:true,ok,nodes:st.ans,wrong:pick.filter(n=>!st.ans.includes(n)),msg:esc(st.ans.length?'改写为 PXN 的：'+st.ans.join('、'):'没有 GPU 被改写')};
+  sel=new Set(); k++; render();
+}
+function guessAgg(i){
+  if(mode()!=='agg') return;
+  const A=aggAnswer(T), ok=i===A.ok; tally(ok); aggDone=true;
+  flash={agg:true,ok,msg:esc(`答案是 ${A.ok} 块`+(ok?'。':`，你选了 ${i} 块。`)+'接着一步一步推出每块 GPU 的路径。')}; render();
+}
+function step(d){
+  if(d>0&&mode()==='agg'){ const A=aggAnswer(T); aggDone=true; flash={agg:true,skip:true,ok:true,msg:esc(`答案是 ${A.ok} 块（未作答，不计分）。`)}; render(); return; }
+  flash=null; half=false; sel=new Set(); k=Math.max(0,Math.min(last(),k+d)); render();
+}
+$('#bNext').addEventListener('click',()=>step(1));
+$('#bBack').addEventListener('click',()=>step(-1));
+$('#bReset').addEventListener('click',()=>{k=0;hw=0;aggDone=false;flash=null;half=false;sel=new Set();groupDone=new Set();score={ok:0,n:0};render()});
+$('#bEnd').addEventListener('click',()=>{flash=null;half=false;sel=new Set();k=last();render()});
+$('#predict').addEventListener('change',()=>{flash=null;half=false;sel=new Set();render()});
+document.addEventListener('keydown',e=>{ if(e.target.closest('input,textarea'))return; if(e.key==='ArrowRight')step(1); if(e.key==='ArrowLeft')step(-1); });
+renderTex();
+load(PRESETS[0].src,false);
+</script>

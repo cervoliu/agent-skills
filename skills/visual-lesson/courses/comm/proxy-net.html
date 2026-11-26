@@ -1,0 +1,1018 @@
+<meta charset="utf-8">
+<title>Proxy 线程与网络插件</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Noto+Sans+SC:wght@400;500;700&family=Noto+Serif+SC:wght@600;900&display=swap">
+<style>
+/* Layout: one reading column (≤720px) interleaved with wide "stage" widgets (≤1080px); sticky top bar */
+/* Semantic colors: blue = tail side (data published: send kernel step / tail, recv proxy transmitted = tail),
+   teal = head side (credits: send proxy done = head, recv kernel step = head),
+   yellow = StepPerSlice S only, brown = host proxy thread and its pending requests (isend 发 / irecv 收), muted = messages on the wire, red = blocked / stale, green = correct */
+:root{
+  --bg:#f3f5f6; --panel:#ffffff; --stage:#e9eef1; --ink:#1a1e23; --muted:#5a6570; --line:#d3dae0;
+  --blue:#1b7aa0; --yellow:#a07400; --teal:#0d7c66; --red:#c0392b; --green:#3b8226; --brown:#985a1c;
+  --f-body:"Noto Sans SC", -apple-system, "PingFang SC", system-ui, sans-serif;
+  --f-head:"Noto Serif SC", "Songti SC", serif;
+  --f-mono:"JetBrains Mono", ui-monospace, Menlo, monospace;
+}
+@media (prefers-color-scheme: dark){ :root:not([data-theme="light"]){
+  --bg:#101317; --panel:#171b21; --stage:#0b0e11; --ink:#e7e5e0; --muted:#97a1ab; --line:#29303a;
+  --blue:#58c4dd; --yellow:#f0d25a; --teal:#5cd0b3; --red:#fc6255; --green:#83c167; --brown:#d1955b; color-scheme:dark } }
+:root[data-theme="dark"]{
+  --bg:#101317; --panel:#171b21; --stage:#0b0e11; --ink:#e7e5e0; --muted:#97a1ab; --line:#29303a;
+  --blue:#58c4dd; --yellow:#f0d25a; --teal:#5cd0b3; --red:#fc6255; --green:#83c167; --brown:#d1955b; color-scheme:dark }
+
+body{background:var(--bg);color:var(--ink);font-family:var(--f-body);font-size:16px;line-height:1.75;
+  padding-left:max(16px, env(safe-area-inset-left, 0px));padding-right:max(16px, env(safe-area-inset-right, 0px))}
+body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top, 0px);z-index:10;background:var(--bg)}
+.top{position:sticky;top:env(safe-area-inset-top, 0px);z-index:5;background:var(--bg);border-bottom:1px solid var(--line);
+  display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;justify-content:space-between;padding-block:10px;max-width:1080px;margin:0 auto}
+.crumb{font-size:13px;color:var(--muted);letter-spacing:.04em}
+.crumb b{color:var(--ink);font-weight:500}
+main{max-width:1080px;margin:0 auto;padding-block:8px 80px}
+.col{max-width:720px;margin:0 auto}
+.kicker{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--blue);margin:40px 0 4px}
+h1{font-family:var(--f-head);font-weight:900;font-size:clamp(30px,5vw,44px);line-height:1.2;margin:0 0 12px;text-wrap:balance}
+h2{font-family:var(--f-head);font-weight:600;font-size:22px;margin:48px 0 8px;text-wrap:balance}
+h3{font-size:12px;font-weight:500;letter-spacing:.1em;color:var(--muted);margin:0 0 8px}
+p{margin:10px 0}
+.lede{font-size:18px;color:var(--muted)}
+code,.mono{font-family:var(--f-mono);font-size:.9em}
+.tex.display{display:block;overflow-x:auto;padding:6px 0;margin:6px 0;font-size:1.12em}
+math{font-family:"STIX Two Math","Cambria Math","Latin Modern Math",math}
+.k-blue{color:var(--blue)} .k-yellow{color:var(--yellow)} .k-teal{color:var(--teal)} .k-red{color:var(--red)} .k-brown{color:var(--brown)}
+.takeaway{border-top:2px solid var(--ink);border-bottom:1px solid var(--line);padding:10px 0;margin:24px 0;font-weight:500}
+pre.code{font-family:var(--f-mono);font-size:13px;line-height:1.6;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 12px;overflow-x:auto}
+p code,li code,.body code{overflow-wrap:anywhere}
+ul.plain{padding-left:1.2em;margin:8px 0} ul.plain li{margin:4px 0}
+.loadrow{margin:12px 0 4px}
+table.api{border-collapse:collapse;font-size:14px;margin:8px 0;width:100%}
+table.api td{border-top:1px solid var(--line);padding:4px 8px 4px 0;vertical-align:top}
+table.api td:first-child{font-family:var(--f-mono);font-size:13px;white-space:nowrap}
+.tblwrap{overflow-x:auto}
+
+/* content tree: expandable nodes sit right under the paragraph they deepen; nesting draws the tree */
+details.more{margin:10px 0;border-left:1px solid var(--line);padding-left:14px}
+details.more>summary{cursor:pointer;list-style:none;color:var(--blue);font-weight:500;font-size:15px;padding:2px 0;display:flex;gap:8px;align-items:baseline}
+details.more>summary::-webkit-details-marker{display:none}
+details.more>summary::before{content:"+";font-family:var(--f-mono);color:var(--muted);width:1ch;flex:none}
+details.more[open]>summary::before{content:"−"}
+details.more>summary:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+details.more>.body{padding:2px 0 6px}
+details.more>.body>p:first-child{margin-top:4px}
+details.more details.more>summary{font-size:14.5px}
+.treebtns{display:flex;gap:6px}
+
+/* stage widget (stepper) */
+.stage{background:var(--stage);border:1px solid var(--line);border-radius:14px;padding:18px;margin:24px 0;position:relative}
+.stage-head{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:14px}
+.chip{font:inherit;font-size:13px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:4px 10px;cursor:pointer}
+.chip[aria-pressed="true"]{border-color:var(--blue);color:var(--blue)}
+.chip:focus-visible,.btn:focus-visible,.choice:focus-visible,input:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+#presets{display:flex;flex-wrap:wrap;gap:6px}
+#custom{display:flex;gap:6px;flex:1 1 260px;min-width:0}
+#custom input{flex:1;min-width:0;font-family:var(--f-mono);font-size:13px;padding:4px 8px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--ink)}
+.err{color:var(--red);font-size:13px;margin:0 0 10px}
+.pane{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px;min-width:0}
+.lab{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:14px;align-items:start}
+@media (max-width:820px){.lab{grid-template-columns:minmax(0,1fr)}}
+.choices{display:grid;gap:6px}
+.choice{font:inherit;font-size:14px;text-align:left;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:6px 10px;cursor:default}
+.predicting .choice{cursor:pointer}
+.predicting .choice:hover{border-color:var(--blue)}
+.choice.good{border-color:var(--green);box-shadow:0 0 0 2px var(--green)}
+.choice.bad{border-color:var(--red);box-shadow:0 0 0 2px var(--red)}
+.choice.fired{border-color:var(--ink);box-shadow:0 0 0 1px var(--ink)}
+.controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:16px}
+.btn{font:inherit;font-size:14px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:5px 12px;cursor:pointer}
+.btn.primary{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.btn:disabled{opacity:.4;cursor:default}
+.toggle{display:flex;gap:6px;align-items:center;font-size:14px;margin-left:4px}
+.status{flex:1 1 220px;font-size:14px;color:var(--muted);min-width:0}
+.status .good{color:var(--green)} .status .bad{color:var(--red)}
+.score{font-family:var(--f-mono);font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
+.prereq{font-size:13px;color:var(--muted);margin:-2px 0 0}
+.prereq:empty{display:none}
+.prereq a,.dag a{color:var(--blue)}
+.dag{margin-top:56px;border-top:1px solid var(--line);padding-top:14px;display:grid;gap:6px;font-size:13px;color:var(--muted)}
+.dag .row{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline}
+.dag .lbl{min-width:3.5em}
+.dag .none{opacity:.7}
+@media (prefers-reduced-motion: reduce){*{animation:none!important;transition:none!important}}
+
+/* lesson widget: two nodes, two proxies, one network */
+.scroll{overflow-x:auto;padding-bottom:2px}
+.world{width:min-content;display:grid;gap:6px}
+.nlab{font-size:12px;color:var(--muted);letter-spacing:.06em;margin-top:2px}
+.line{font-family:var(--f-mono);font-size:12.5px;line-height:1.5;white-space:nowrap;padding:2px 6px;border-radius:6px;border:1px solid transparent;width:max-content}
+.line .who{font-family:var(--f-body);font-size:12.5px;font-weight:500;margin-right:6px}
+.line.kern .who{color:var(--ink)} .line.prox .who{color:var(--brown)}
+.line.act{border-color:var(--ink)}
+.line.blk{border-color:var(--red);box-shadow:0 0 0 1px var(--red)}
+.slots,.tags{display:grid;grid-template-columns:repeat(8,34px);gap:3px}
+.slot{font-family:var(--f-mono);font-size:13px;height:38px;border:1px solid var(--line);border-radius:6px;background:var(--panel);color:var(--muted);
+  display:flex;flex-direction:column;align-items:center;justify-content:center;line-height:1.1;position:relative}
+.slot .v{color:var(--ink);font-weight:600}
+.slot .p{font-size:10px;color:var(--red)}
+.slot .i{position:absolute;top:1px;left:3px;font-size:9px;color:var(--muted)}
+.slot.unread{background:color-mix(in oklab, var(--blue) 18%, var(--panel));border-color:var(--blue)}
+.slot.pend{border:2px dashed var(--red)}
+.slot.hit{box-shadow:0 0 0 2px var(--ink)}
+.slot.stale{background:color-mix(in oklab, var(--red) 22%, var(--panel))}
+.tags span{font-family:var(--f-mono);font-size:11px;text-align:center;color:var(--muted);height:16px;line-height:16px}
+.tags .fl{color:var(--brown);font-weight:600} .tags .ok{color:var(--green);font-weight:600} .tags .wt{color:var(--brown)} .tags .fx{color:var(--red);font-weight:600}
+.netbox{border:1px dashed var(--line);border-radius:8px;padding:4px 8px;font-size:12.5px;min-height:28px;display:flex;flex-wrap:wrap;gap:4px 6px;align-items:center;width:calc(8 * 34px + 7 * 3px);box-sizing:border-box}
+.netbox .who{font-weight:500;color:var(--muted);margin-right:2px}
+.msg{font-family:var(--f-mono);font-size:12px;border:1px solid var(--muted);color:var(--ink);border-radius:5px;padding:0 5px;background:var(--stage)}
+.msg.rx{border-style:dashed}
+.legend{font-size:11.5px;color:var(--muted);line-height:1.5;margin-top:8px}
+.choices.agg{grid-template-columns:repeat(auto-fill,minmax(64px,1fr))}
+.choices.agg .wide{grid-column:1/-1}
+.calc{font-family:var(--f-mono);font-size:12.5px;line-height:1.7;margin-top:12px;border-top:1px solid var(--line);padding-top:8px}
+.calc .row{display:flex;gap:8px;flex-wrap:wrap}
+.calc .lbl{color:var(--muted);font-family:var(--f-body);font-size:12.5px;min-width:4.5em}
+.calc .no{color:var(--red)} .calc .yes{color:var(--green)}
+.whoq{font-size:14px;margin:0 0 8px}
+svg.wire{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:visible}
+svg.wire path{fill:none;stroke:var(--ink);stroke-width:1.6;stroke-dasharray:5 4;opacity:.7}
+svg.wire circle{fill:var(--ink);opacity:.7}
+</style>
+
+<div class="top">
+  <div class="crumb">分布式通信课程 · <b>Proxy 线程与网络插件</b></div>
+  <div class="treebtns"><button class="chip" id="openAll">全部展开</button><button class="chip" id="closeAll">全部收起</button></div>
+</div>
+
+<main>
+<div class="col">
+  <p class="kicker">NCCL · net transport</p>
+  <h1>Proxy 线程与网络插件：kernel 照常写槽，主机线程替它发网卡</h1>
+  <p class="lede">跨节点时，连接 FIFO 的 kernel 一侧一行不改。改变的是另一端：对面不再是一个 kernel，而是本机 CPU 上的 proxy 线程。它轮询 kernel 推进的计数，调用网络插件的 isend / irecv / test，再把计数推回去。</p>
+  <p class="prereq"><!--PREREQ-->前置：<a href="https://claude.ai/artifact/AGnnpWYjxSMwKS2G2BdPgo">连接 FIFO：step 计数与 8 槽信用</a><!--/PREREQ--></p>
+
+  <h2>问题：tail 写给谁</h2>
+  <p>“连接 FIFO：step 计数与 8 槽信用”里，发送 kernel 写完一个 slice 就把 step 写到接收方能看见的 <span class="k-blue">tail</span>，接收 kernel 读完再写回 <span class="k-teal">head</span>。两边都是 GPU，计数器跨 NVLink 或 PCIe 直接读写。</p>
+  <p>换成两台机器，ring 上的“下一个 rank”在另一个节点。NCCL 的 kernel 代码并不知道这一点。网络连接的 <code>ncclConnInfo</code> 在建连时被这样填（<code>src/transport/net.cc</code>）：</p>
+<pre class="code">// 发送端
+send-&gt;conn.head = gdcMem ? (uint64_t*)gdcMem : &amp;sendMem-&gt;head;
+send-&gt;conn.tail = &amp;recvMem-&gt;tail;
+// 接收端
+recv-&gt;conn.head = &amp;sendMem-&gt;head;
+recv-&gt;conn.tail = gdcMem ? (uint64_t*)gdcMem : &amp;recvMem-&gt;tail;</pre>
+  <p>两个指针都指向<b>本节点</b>的内存。发送 kernel 照常等 <span class="tex">\color{#000003}{\mathrm{head}} + 8 \ge \color{#000001}{\mathrm{step}} + \color{#000002}{S}</span>，照常写本地的槽，照常把 <span class="k-blue">tail</span> 写出去，只是写到了本机的 <code>recvMem-&gt;tail</code>。没有哪块远端的 GPU 在读它。（<code>gdcMem</code> 是默认关闭的 GDRCopy 优化；默认情况下两个指针分别是本机的 <code>sendMem-&gt;head</code> 和 <code>recvMem-&gt;tail</code>。）</p>
+  <p>读它的是主机上的一个线程。它看到 tail 变大，就调用网卡把那个槽发出去；网卡说发完了，它再把 <span class="k-teal">head</span> 推进，槽还给 kernel。接收端对称：另一个线程先替空槽挂好接收，数据到了就推进接收 kernel 的 <span class="k-blue">tail</span>。NCCL 把这个线程叫 <b>proxy</b>，把“调用网卡”这一层抽象成<b>网络插件</b> <code>ncclNet</code>。</p>
+  <details class="more"><summary>为什么不让 kernel 自己驱动网卡</summary><div class="body">
+    <p>RDMA 网卡的标准编程接口是主机侧的 verbs 库：在主机上构造工作请求，写进网卡的发送队列，再写一次网卡的门铃寄存器（一次 MMIO 写）通知网卡；完成以后去轮询完成队列。这些队列和门铃默认由主机驱动和用户态库管理，GPU 线程既拿不到也不应该直接碰。细节和它们的代价是“高性能网络与互联”课程的内容，这里只用一句结论：传统路径上，<b>发起网络操作的必须是 CPU</b>。</p>
+    <p>让 GPU 直接写网卡门铃是可以做到的，但需要把队列和门铃映射给 GPU，并在 GPU 上重写一套 verbs。DeepEP v1 带的 <code>ibgda_device.cuh</code> 里就有 GPU 侧的 <code>ibgda_ring_db</code>（“ring doorbell”），这就是 IBGDA。实验四回到这条路。</p>
+  </div></details>
+  <details class="more"><summary>计数器和槽放在主机内存还是显存</summary><div class="body">
+    <p><code>net.cc</code> 建连时用一张 <code>connectMap</code> 记录每块内存的位置。<code>sendMem</code> / <code>recvMem</code>（head、tail 和 <code>connFifo</code> 都在里面）固定登记为主机内存：proxy 与 kernel 在同一进程时用 <code>cudaHostCalloc</code> 分配成 GPU 可直接访问的锁页内存，不在同一进程时（例如 PXN 由别的 rank 的 proxy 服务）改用共享内存段。于是 kernel 忙等 head 时读的是主机内存，每次轮询都要跨 PCIe（或 C2C）（由内存位置推断）。</p>
+    <p>数据槽的位置取决于能不能用 GPUDirect RDMA（<code>useGdr</code>）。能用时接收端各协议的缓冲区都放显存，发送端除 LL 以外放显存（发送端 LL 缓冲区总在主机内存），网卡直接 DMA 进出显存。不能用 GDR 时都放主机内存，由网卡从主机内存收发。</p>
+    <p>还有一个可选优化：开启 GDRCopy（<code>NCCL_GDRCOPY_ENABLE</code>，默认 0）且 proxy 与 kernel 在同一进程、同一块 GPU 上时，发送端的 head、接收端的 tail 改放在显存里，CPU 通过 GDRCopy 映射以写合并的方式写入，kernel 轮询变成读本地显存。这就是上面代码里的 <code>gdcMem</code> 分支。</p>
+  </div></details>
+  <details class="more"><summary>proxy 不一定是自己的：PXN</summary><div class="body">
+    <p>发送端建连时 <code>ncclTopoGetNetDev</code> 会给出一个 <code>proxyRank</code>。它可以不是自己：如果离目标网卡最近的是同节点另一块 GPU，连接就交给那个 rank 的 proxy（<code>comm-&gt;useNetPXN = true</code>，日志里网卡号后面多一个括号里的 rank）。从建连代码看，缓冲区由那个 proxy 线程在它自己的 GPU 上分配（共享给发送方），发送 kernel 经 NVLink 把数据写过去，再由那边的 proxy 走它旁边的网卡发出。这就是 PXN（<code>NCCL_PXN_DISABLE</code>，2.12 起）。</p>
+    <p>源码注释写明接收端还不支持 PXN（“We don't support PXN on receive yet”），接收连接总是用自己的 proxy。</p>
+  </div></details>
+
+  <h2>来源：同一个 FIFO，换了一个对端</h2>
+  <p>把“GPU 搬数据、CPU 管网卡”分开，是 GPU 通信库在 GPU 不能直接发起网络操作时的自然分工。NCCL 的做法是让分界线恰好落在连接 FIFO 上：kernel 只认识 8 个槽和两个单调计数，proxy 也只认识这几个计数。前置课程里的发送条件、接收条件和“先 fence 再写 tail”原样保留，kernel 的等待和发布条件与对面是 GPU 还是 CPU 线程无关，只多写一个 <code>connFifo[slot].size</code>。</p>
+  <p>NCCL 2.0（NVIDIA，2017）开始支持跨节点通信，节点间走 socket 或 InfiniBand verbs（IB 网卡的主机侧编程接口）；此前的 NCCL 1.x 只在单节点内工作。</p>
+  <p>这一层接口有自己的演进史。proxy 调用的 <code>isend</code> / <code>irecv</code> / <code>test</code> 与 MPI 非阻塞点对点（<code>MPI_Isend</code> / <code>MPI_Irecv</code> / <code>MPI_Test</code>）同名同义。<code>ncclNet</code> 从 v2 一路改到 v12（示例插件目录里还保留着 <code>net_v2.h</code> 到 <code>net_v12.h</code>），外部插件用 <code>NCCL_NET_PLUGIN</code> 选择（文档标注 2.11 起）。借用邻近 GPU 网卡的 PXN 是 2.12 加入的，GPU 直接发起网络的 GIN 是 2.28.7 加入的。</p>
+  <p>GPU 课程的“Ring AllReduce”把一步画成一条“发给下一个 rank”的箭头。跨节点的那条箭头现在拆成五段：发送 kernel → 发送 proxy → 网络 → 接收 proxy → 接收 kernel。网卡、链路和 RDMA（网卡直接读写远端机器内存，不经对方 CPU）语义属于“高性能网络与互联”课程；proxy 用计数把这五段串起来。</p>
+
+  <h2>定义：一次 progress 调用做一件事</h2>
+  <p>proxy 线程的主循环（<code>src/proxy.cc</code> 的 <code>ncclProxyProgress</code>）反复遍历所有活跃的操作，对每个调用一次 <code>progress</code> 函数。网络传输的这两个函数是 <code>net.cc</code> 里的 <code>sendProxyProgress</code> 和 <code>recvProxyProgress</code>。每个操作带着自己的计数，都以 step 为单位，从操作开始时的 <code>base</code> 数起，每次加 <span class="tex">\color{#000002}{S}</span>（<code>sliceSteps</code>），共 <span class="tex">N</span> 步。</p>
+  <details class="more"><summary>proxy 线程的主循环</summary><div class="body">
+    <p><code>ncclProxyProgress</code> 是一个 <code>do … while</code>：调用 <code>progressOps</code> 让每个活跃操作走一次 progress；如果这一轮所有操作都空转，或者每隔 <code>NCCL_PROGRESS_APPENDOP_FREQ</code>（默认 8）轮，就去取主线程在启动 kernel 时（<code>enqueue.cc</code> 里的 <code>ncclProxyStart</code>）排进来的新操作；什么都没取到就 <code>std::this_thread::yield()</code>。它不睡眠、不等中断，靠一个 CPU 核持续轮询主机内存里的计数和网卡的完成队列。</p>
+    <p>所以 progress 函数必须“只做一点、马上返回”：一个线程同时推进所有 channel、所有连接的发送和接收，任何一处阻塞都会拖住其他连接。实验台里的一个 p / q 事件就是这里的一次 <code>op-&gt;progress(proxyState, op)</code>。</p>
+  </div></details>
+  <p>一个 proxy 操作可以同时推进几条连接：点对点 send/recv 用共享缓冲区时，同一批操作里在同一 channel 上发往不同对端的几条连接会并进一个操作。源码把每条叫一个 sub，下面称<b>子连接</b>，各有一套计数；集合通信用专属缓冲区，一个操作只有一个子连接。</p>
+  <p><b>发送 proxy</b> 有三个计数。一次调用按顺序检查三个阶段，做成第一个能做的就转去下一个子连接（源码里是 <code>continue</code>；只有一个子连接时等于返回）：</p>
+  <div class="tex display">\begin{aligned}
+  \textsf{post}&amp;:\ \mathrm{posted} &lt; N \ \wedge\ \mathrm{posted} &lt; \color{#000003}{\mathrm{done}} + 8 &amp;&amp;\Rightarrow\ \mathrm{posted} \mathrel{+}= \color{#000002}{S}\\
+  \textsf{isend}&amp;:\ \mathrm{transmitted} &lt; \mathrm{posted}\ \wedge\ \color{#000001}{\mathrm{tail}} &gt; \mathrm{transmitted}\ \wedge\ \text{isend 给出请求} &amp;&amp;\Rightarrow\ \mathrm{transmitted} \mathrel{+}= \color{#000002}{S}\\
+  \textsf{test}&amp;:\ \color{#000003}{\mathrm{done}} &lt; \mathrm{transmitted}\ \wedge\ \text{test 说完成} &amp;&amp;\Rightarrow\ \color{#000003}{\mathrm{done}} \mathrel{+}= \color{#000002}{S},\ \ \color{#000003}{\mathrm{head}} \leftarrow \color{#000003}{\mathrm{done}}
+  \end{aligned}</div>
+  <p><span class="k-blue">tail</span> 是发送 kernel 写来的计数，<span class="k-teal">head</span> 是 proxy 写回给它的计数。posted 是“已经算作交给 GPU 的槽”，transmitted 是“已经交给网卡的槽”，done 是“网卡确认发完、可以重用的槽”。三个计数沿着同一串 step 前后追赶：</p>
+  <div class="tex display">\color{#000003}{\mathrm{done}} \;\le\; \mathrm{transmitted} \;\le\; \mathrm{posted} \;\le\; \color{#000003}{\mathrm{done}} + 8</div>
+  <p>源码里的上限写作 <code>maxDepth = min(NCCL_STEPS, NCCL_SHARED_STEPS / nsubs)</code>，<code>NCCL_SHARED_STEPS</code> = 16；一个操作只有一个子连接时它就是 8。第一个不等号来自 test 只检查 <span class="tex">\mathrm{done} &lt; \mathrm{transmitted}</span>，第二个来自 isend 只检查 <span class="tex">\mathrm{transmitted} &lt; \mathrm{posted}</span>，第三个来自 post 的条件。最后一个不等式就是 8 槽：任何时刻在 proxy 手里的槽不超过 8 个 step。</p>
+<pre class="code">// sendProxyProgress，节选（src/transport/net.cc）
+if (sub-&gt;posted &lt; sub-&gt;nsteps &amp;&amp; sub-&gt;posted &lt; sub-&gt;done + maxDepth) {
+  sub-&gt;posted += args-&gt;sliceSteps;  continue;            // post
+}
+if (sub-&gt;transmitted &lt; sub-&gt;posted &amp;&amp; sub-&gt;transmitted &lt; sub-&gt;done + NCCL_STEPS) {
+  if (connFifo[buffSlot].size != -1 &amp;&amp; *recvTail &gt; tail) {   // tail = base + transmitted
+    ncclNet-&gt;isend(netSendComm, buff, size, ..., sub-&gt;requests + buffSlot);
+    if (sub-&gt;requests[buffSlot] != NULL) { sub-&gt;transmitted += args-&gt;sliceSteps; continue; }
+  }
+}
+if (sub-&gt;done &lt; sub-&gt;transmitted) {
+  ncclNet-&gt;test(sub-&gt;requests[buffSlot], &amp;done, &amp;size);
+  if (done) { connFifo[buffSlot].size = -1; sub-&gt;done += args-&gt;sliceSteps; *sendHead = sub-&gt;base + sub-&gt;done; }
+}</pre>
+  <p>isend 前还要看 <code>connFifo[slot].size</code>：这是发送 kernel 在 <code>waitPeer</code> 里写下的本 slice 字节数（“连接 FIFO”里的 connFifo 在这里派上用场），proxy 靠它知道该发多少字节；test 完成后先把它复位成 −1，再推进 head。</p>
+  <details class="more"><summary>为什么发送端的 post 只是记账</summary><div class="body">
+    <p>集合通信（ring、tree）的网络连接用专属缓冲区，建连时 head 初始化为 0（<code>net.cc</code>：“Don't give credits yet in shared mode”那一行给共享模式写 −8，专属模式写 0）。kernel 一开始就有 8 个 step 的信用，post 阶段只把 posted 加上去，不写任何 kernel 能看见的东西。真正把槽还给 kernel 的是 test 阶段的 <code>*sendHead = base + done</code>。</p>
+    <p>点对点 send/recv 的网络连接（没有 graph 且 <code>connIndex</code> ≠ 0 时）默认用共享缓冲区。那时 head 从 −8 开始，post 阶段先从共享池里取一个槽，把偏移写进 <code>connFifo[slot].offset</code>，再写 <code>head = base + posted − 8</code>：信用在 post 时发放，而不是在 done 时归还。实验台只模拟专属缓冲区。</p>
+    <details class="more"><summary>base：每次操作从哪一步开始</summary><div class="body">
+      <p>每个新操作开始时 <code>sub-&gt;base = ROUNDUP(resources-&gt;step, chunkSteps)</code>，并把 <code>resources-&gt;step</code> 推到 <code>base + nsteps</code>。和 kernel 侧 <code>loadSendConn</code> 的向上取整一样，两边各自对齐到 chunk 边界，所以计数在操作之间同样只增不减。实验台取 base = 0。</p>
+    </div></details>
+  </div></details>
+  <p><b>接收 proxy</b> 有四个计数，多出来的 received 用来隔开“网卡说收到了”和“kernel 可以读了”。它分四个阶段，每个阶段一旦有进展就整次返回（源码里是 <code>if (args-&gt;idle == 0) return</code>）：</p>
+  <div class="tex display">\begin{aligned}
+  \textsf{irecv}&amp;:\ \mathrm{posted} &lt; N \ \wedge\ \mathrm{posted} &lt; \color{#000003}{\mathrm{done}} + 8\ \wedge\ \text{irecv 给出请求} &amp;&amp;\Rightarrow\ \mathrm{posted} \mathrel{+}= \color{#000002}{S}\\
+  \textsf{test}&amp;:\ \mathrm{received} &lt; \mathrm{posted}\ \wedge\ \text{test 说收到} &amp;&amp;\Rightarrow\ \mathrm{received} \mathrel{+}= \color{#000002}{S}\ \ (\text{需要时发 iflush})\\
+  \textsf{tail}&amp;:\ \color{#000001}{\mathrm{transmitted}} &lt; \mathrm{received}\ \wedge\ \text{flush（若有）完成} &amp;&amp;\Rightarrow\ \color{#000001}{\mathrm{transmitted}} \mathrel{+}= \color{#000002}{S},\ \ \color{#000001}{\mathrm{tail}} \leftarrow \color{#000001}{\mathrm{transmitted}}\\
+  \textsf{done}&amp;:\ \color{#000003}{\mathrm{done}} &lt; \color{#000001}{\mathrm{transmitted}}\ \wedge\ \color{#000003}{\mathrm{head}} &gt; \color{#000003}{\mathrm{done}} &amp;&amp;\Rightarrow\ \color{#000003}{\mathrm{done}} \to \min(\color{#000003}{\mathrm{head}}, \color{#000001}{\mathrm{transmitted}})
+  \end{aligned}</div>
+  <p>接收端的 transmitted 含义变了：它是“交给接收 kernel 的 step”，直接写成 kernel 读的 <span class="k-blue">tail</span>；<span class="k-teal">head</span> 由接收 kernel 写来，done 追上它之后槽才能再挂 irecv。前三个阶段每次推进一个 slice，done 阶段是一个 while 循环，一次可以追好几个 slice。同理：</p>
+  <div class="tex display">\color{#000003}{\mathrm{done}} \;\le\; \color{#000001}{\mathrm{transmitted}} \;\le\; \mathrm{received} \;\le\; \mathrm{posted} \;\le\; \color{#000003}{\mathrm{done}} + 8</div>
+  <p><b>实验台是一个模型</b>，简化如下：</p>
+  <ul class="plain">
+    <li>一个操作只有一个子连接、Simple 协议、专属缓冲区，base = 0；p / q 各代表一次 progress 调用，分支顺序和条件照抄源码。</li>
+    <li>网络是一个先进先出的队列，n 事件投递最早的一条消息，同时让发送端和接收端的请求都变成“已完成”。</li>
+    <li>IB 插件的 isend 要等接收端挂好对应的 irecv（见实验三）。真实的“接收端已就绪”要靠接收端的一次 RDMA 写传回发送端，模型把这段路程算作瞬时。</li>
+    <li>默认例子按 Ampere 这类需要 flush 的 GPUDirect RDMA（GDR）平台建模，flush 在数据可见之后才算完成（实验二）。</li>
+  </ul>
+
+  <h2>实验台</h2>
+  <p>默认例子：两个节点各一块 GPU，<span class="tex">\color{#000002}{S}=2</span>，发 6 个 slice（<span class="tex">N = 12</span> 个 step，超过 8 个槽）。发送 kernel 很快、网络很慢。问题：发送 kernel 第几次尝试时第一次被挡住，挡住它的是网卡还是 proxy？每次 proxy 调用落在哪个阶段、空转时在等谁，都由这几个计数的比较决定。</p>
+</div>
+
+<section class="stage" id="lab" aria-label="proxy 实验台">
+  <div class="stage-head">
+    <div role="group" aria-label="预设" id="presets"></div>
+    <form id="custom"><input id="customInput" aria-label="自定义事件序列" spellcheck="false"><button class="chip" type="submit">载入</button></form>
+  </div>
+  <p class="err" id="err" hidden></p>
+  <div class="lab">
+    <div class="pane"><h3>两个节点 · 槽里是 slice 编号</h3><div class="scroll" id="scroller"><div id="view"></div></div>
+      <div class="legend">事件：s / r = 发送 / 接收 kernel 尝试一次，p / q = 发送 / 接收 proxy 调用一次 progress，n = 网络投递一条消息，d = 滞后的显存写入落地。槽下标记：<span class="k-brown">发</span> = isend 在途，<span style="color:var(--green)">✓</span> = 网卡已完成未被 test，<span class="k-brown">收</span> = irecv 已挂，<span class="k-red">F</span> = flush 已发出。揭晓后才标出：蓝底 = 已发布未回收的槽，红虚线和红字 →#k = 这个 slice 的数据还没落进显存。</div></div>
+    <div class="pane"><h3 id="choicesTitle">下一个事件</h3><p class="whoq" id="who"></p><div class="choices" id="choices"></div><div class="calc" id="calc"></div></div>
+  </div>
+  <div class="controls">
+    <button class="btn" id="bReset" title="重置">⟲</button>
+    <button class="btn" id="bBack" title="上一步 (←)">← 上一步</button>
+    <button class="btn primary" id="bNext" title="下一步 (→)">下一步 →</button>
+    <button class="btn" id="bEnd">跳到结尾</button>
+    <label class="toggle"><input type="checkbox" id="predict" checked> 先预测</label>
+    <span class="status" id="status" aria-live="polite"></span>
+    <span class="score" id="score"></span>
+  </div>
+  <svg class="wire" id="wire" aria-hidden="true"></svg>
+</section>
+
+<div class="col">
+  <p>默认例子的几个关键时刻：</p>
+  <ul class="plain">
+    <li>第 5 个事件，发送 kernel 阻塞：<span class="tex">\color{#000003}{\mathrm{head}} + 8 = 0 + 8 = 8 &lt; \color{#000001}{\mathrm{step}} + \color{#000002}{S} = 8 + 2 = 10</span>。这时网卡上一个字节都还没发，挡住 kernel 的是 proxy 还没归还的信用。</li>
+    <li>第 10–13 个事件发送 proxy 连续 post 4 次（posted 到 8 = done + 8），第 14–17 个事件 isend 槽 0–7，第 18 个事件空转：4 个请求都在网络里，<span class="tex">\mathrm{done} = 0 &lt; \mathrm{transmitted} = 8</span> 但 test 未完成。</li>
+    <li>第 19 个事件网络送达 slice #0，第 20 个事件 test 完成，<span class="k-teal">head</span> 变成 2。第 21 个事件 kernel 恰好够格写 slice #4：<span class="tex">2 + 8 = 10 \ge 8 + 2 = 10</span>，第 22 个事件又阻塞：<span class="tex">10 &lt; 12</span>。</li>
+    <li>第 24 个事件发送 proxy 空转，原因有两个：slice #4 已写好，可接收端只挂了 posted = 8 个 step 的 irecv，isend 返回 NULL；而 slice #1 还在网络里，test 也不完成。直到第 27 个事件接收 kernel 读走 #0、第 28 个事件接收 proxy 回收、第 29 个事件为 slice #4 挂上 irecv，第 30 个事件的 isend 才成功。</li>
+    <li>第 58 个事件，接收 proxy 一次调用把 done 从 2 追到 10，回收了 4 个 slice；最后接收 kernel 按 #0 到 #5 的顺序读完，和发送顺序一致。</li>
+  </ul>
+  <p>同一个 slice 的生命周期里，发送 proxy 有 3 个有效动作（post、isend、test），接收 proxy 有 3 个（irecv、test、tail），再加上一次可以合并的回收。kernel 只看到 head 和 tail 两个数字在变。</p>
+
+  <h2>实验一：接收 kernel 慢，信用要绕一圈</h2>
+  <p>默认例子里慢的是网络。反过来让网络很快、接收 kernel 很慢：发 10 个 slice，接收 kernel 一直不读。</p>
+  <p>问题：发送 kernel 最多能比接收 kernel 多写几个 step？发送 proxy 第一次空转时在等谁？</p>
+  <div class="loadrow"><button class="chip" data-load="1">在实验台载入实验一</button></div>
+  <p>发送端的 test 只关心“网卡发完了没有”，于是 4 个 slice 送达后（第 21–28 个事件）发送 proxy 照常回收并再 post，发送 kernel 又写进 4 个 slice（第 29–32 个事件），第 33 个事件才阻塞：<span class="tex">\color{#000003}{\mathrm{head}} + 8 = 8 + 8 = 16 &lt; 16 + 2 = 18</span>。</p>
+  <p>此刻发送 kernel 已经比接收 kernel 多写了 16 个 step：8 个已落进接收端的槽（还没交给接收 kernel），8 个躺在发送端的槽里等 isend。第 43、44 个事件发送 proxy 第一次空转，原因只有一个：接收端没有空槽可挂 irecv。</p>
+  <p>16 不是巧合。把五段链上的不等式接起来：</p>
+  <div class="tex display">\color{#000001}{\mathrm{step}_s} \le \color{#000003}{\mathrm{done}_s} + 8 \le \mathrm{transmitted}_s + 8 \le \mathrm{posted}_r + 8 \le \color{#000003}{\mathrm{done}_r} + 16 \le \color{#000003}{\mathrm{step}_r} + 16</div>
+  <p>第一步是发送 kernel 的写条件，第三步是 IB 插件“没挂 irecv 就不让 isend”，第四步是接收 proxy 的 irecv 条件，最后一步是 done 只能追到接收 kernel 的 head。两端各贡献 8 个槽，端到端最多 16 个 step 在路上。</p>
+  <p>第 45 个事件接收 kernel 终于读走 slice #0。这个信用要依次经过接收 proxy 回收（第 46 个）、挂 irecv（第 47 个）、发送 proxy isend（第 48 个）、网络送达（第 49 个）、发送 proxy test 完成（第 50 个），第 51 个事件发送 kernel 才写进 slice #8：<span class="tex">10 + 8 = 18 \ge 16 + 2 = 18</span>。一个信用从接收 kernel 回到发送 kernel，要穿过 5 个事件，其中 4 个是 proxy 调用。</p>
+
+  <h2>实验二：flush，网卡说收到了不等于 GPU 看得见</h2>
+  <p>接收 proxy 的 test 返回“完成”，依据是网卡完成队列里的一条记录；数据本身则是网卡经 PCIe 写进显存的。NCCL 的拓扑代码规定：用 GDR（GPUDirect RDMA：网卡直接把数据写进显存，不经主机内存）接收时，Ampere 及更早的 GPU 必须 flush（注释：“Flush is required on Ampere and earlier”）。实验台对此的解释是一个模型：CPU 看到完成记录时，写进显存的数据未必已经对 GPU 上的读可见。</p>
+  <p>NCCL 的办法是 flush：test 收到后发一次 <code>iflush</code>。IB 插件把它实现成一次 RDMA 读，读的是刚收到的那块显存，走一条连回本机的队列对（QP）。按 PCIe 的排序规则，读不会越过先前已发出的写，所以读的完成意味着之前网卡写进显存的数据都已落地。NCCL 另一种不经网卡、由 CPU 直接读一次显存的 flush（GDRCopy flush）的注释说的是同一个道理：一次 PCIe 读会“stall … until all prior PCIe posted writes … are committed”。接收 proxy 在 tail 阶段 test 这个 flush 请求，完成了才推进 tail。</p>
+  <p>实验二的两个预设用完全相同的事件序列，<span class="tex">\color{#000002}{S}=4</span>（一圈只有 2 个 slice，slice #2 很快就会重用槽 0–3），开启 lag：n 只送来完成通知，数据要等一个单独的 d 事件才落进显存。</p>
+  <p>问题：两个预设里，接收 kernel 读 slice #2 所在的槽 0–3 时，分别拿到哪个 slice？</p>
+  <div class="loadrow"><button class="chip" data-load="2">载入实验二（有 flush）</button> <button class="chip" data-load="3">载入实验二′（去掉 flush）</button></div>
+  <p>如果数据还没落地就推进 tail，接收 kernel 会读到旧数据。两个预设的对比：</p>
+  <ul class="plain">
+    <li><b>有 flush</b>：第 26 个事件送达 slice #2 的通知，第 27 个事件接收 proxy test 收到并发出 flush，第 28 个事件空转：flush 在等数据落地。第 29 个事件接收 kernel 阻塞：<span class="tex">\color{#000001}{\mathrm{tail}} = 8 &lt; 8 + 4 = 12</span>。第 30 个事件数据落地，第 31 个事件 flush 完成、tail 推进到 12，第 32 个事件读出 #2。</li>
+    <li><b>去掉 flush</b>：第 28 个事件 tail 直接推进到 12，第 29 个事件接收 kernel 检查 <span class="tex">12 \ge 8 + 4</span> 通过，读槽 0–3，拿到的是上一圈的 <span class="k-red">slice #0</span>。第 30 个事件数据才落地，已经晚了。</li>
+  </ul>
+  <p>这和“连接 FIFO”里去掉 fence 的反例是同一种错误：计数器判定本身正确，错在“tail 可见 ⇒ 数据可见”这个前提。节点内由发送 kernel 的 fence 保证，跨节点在需要 flush 的平台上由接收 proxy 的 flush 保证（计算能力 ≥ 9.0 时 NCCL 默认认为不需要，不发 flush）。</p>
+  <details class="more"><summary>什么时候需要 flush</summary><div class="body">
+    <p>接收 proxy 只在四个条件同时成立时 flush：Simple 协议、这次收到的字节数大于 0、缓冲区在显存（<code>useGdr</code>）、<code>needFlush</code> 为真。<code>needFlush</code> 由 <code>ncclTopoNeedFlush</code>（<code>src/graph/paths.cc</code>）决定：默认需要，注释写着“Flush is required on Ampere and earlier”；计算能力 ≥ 9.0（Hopper 起）默认不需要，例外是控制路径走 C2C、数据路径走 PCIe 的 DataDirect 网卡。插件自己声明 <code>forceFlush</code> 或设置 <code>NCCL_NET_FORCE_FLUSH</code> 会强制开启，IB 插件还可以用 <code>NCCL_GDR_FLUSH_DISABLE</code> 关掉它。</p>
+    <p>flush 只对 Simple 协议发出。合理的解释是 LL 和 LL128 的数据和标志写在一起，接收 kernel 自己检查标志，不依赖 tail 来判断数据是否可见，见“Simple、LL 与 LL128：数据到了没有”。</p>
+    <details class="more"><summary>不经网卡的 flush：GDRCopy</summary><div class="body">
+      <p>在已开启 GDRCopy（且 proxy 与 kernel 同进程、同一块 GPU）的前提下再开启 GDRCopy flush（<code>NCCL_GDRCOPY_FLUSH_ENABLE</code>，默认 0）时，<code>recvProxyProgress</code> 不发 RDMA 读，而是在 x86 上先 <code>mfence</code>，再由 CPU 从映射到 BAR 的显存读一个字。注释解释了两步各自的作用：<code>mfence</code> 防止这次读被推测执行到轮询完成队列之前；这次 PCIe 读会一直等到之前所有到达这块 GPU 的 PCIe 写（包括网卡的 DMA）提交。flush 在同一次调用里同步完成。</p>
+    </div></details>
+  </div></details>
+
+  <h2>实验三：换一个网络插件</h2>
+  <p>proxy 和网卡之间只隔着一张函数表。<code>src/include/plugin/net/net_v12.h</code> 里的 <code>ncclNet_v12_t</code> 是当前版本（<code>nccl_net.h</code> 把 <code>ncclNet_t</code> 定义成它），和 proxy 路径相关的几项：</p>
+  <div class="tblwrap"><table class="api">
+    <tr><td>listen / connect / accept</td><td>建连。connect 和 accept 不许阻塞，返回空句柄表示“还没好，再调一次”。</td></tr>
+    <tr><td>regMr / regMrDmaBuf</td><td>注册缓冲区，类型是 <code>NCCL_PTR_HOST</code> 或 <code>NCCL_PTR_CUDA</code>。</td></tr>
+    <tr><td>isend / irecv</td><td>异步收发。注释：“May return request == NULL if the call cannot be performed (or would block)”。</td></tr>
+    <tr><td>iflush</td><td>让以 <code>NCCL_PTR_CUDA</code> 收到的数据对 GPU 可见。</td></tr>
+    <tr><td>test</td><td>查询请求是否完成，顺带返回字节数。</td></tr>
+  </table></div>
+  <p>还有 <code>init</code>、<code>devices</code>、<code>getProperties</code>、<code>deregMr</code>、<code>close*</code>、<code>getDeviceMr</code>、<code>irecvConsumed</code>、<code>makeVDevice</code>、<code>finalize</code>、<code>setNetAttr</code> 等。proxy 只用这张表，所以 IB、socket 和第三方网络可以互换：内置的 IB 和 socket 实现在 <code>src/transport/net_ib/</code> 与 <code>net_socket.cc</code>，第三方插件以动态库形式加载。</p>
+  <p>换插件不改 proxy 一行代码，改变的是 isend 何时返回请求、test 何时说完成：</p>
+  <ul class="plain">
+    <li><b>IB</b>：<code>ncclIbIrecv</code> 把接收缓冲区的地址和远端访问密钥（rkey）用一次 RDMA 写放进发送端的 <code>ctsFifo</code>。<code>ncclIbIsend</code> 先看这个 FIFO（注释 “Wait for the receiver to have posted the corresponding receive”），对应的槽还没填就返回 NULL；填了就用 RDMA 写直接把数据写进接收端挂好的那块缓冲区。test 轮询完成队列。</li>
+    <li><b>socket</b>：<code>ncclNetSocketIsend</code> 只是取一个空闲请求就返回，从不返回 NULL；真正的收发发生在 <code>ncclNetSocketTest</code> 里：先交换长度，再逐段读写套接字（配置了多个套接字时分给辅助线程）。它只支持主机内存（<code>ptrSupport = NCCL_PTR_HOST</code>），<code>iflush</code> 直接返回错误：数据先落主机内存，不存在 GDR 的可见性问题。</li>
+  </ul>
+  <p>实验三的 socket 预设先让发送端单独跑 27 个事件，期间接收 proxy 一次都不调用；IB 预设的前 9 个事件与它相同，之后才让接收 proxy 挂 irecv。</p>
+  <p>问题：socket 插件下，接收端挂 irecv 之前，发送 proxy 能把几个 slice 交出去？换成 IB 呢？</p>
+  <div class="loadrow"><button class="chip" data-load="4">载入实验三（socket）</button> <button class="chip" data-load="5">载入实验三′（IB）</button></div>
+  <p>socket 插件下，第 9–12 个事件 isend 全部成功，第 18–23 个事件 test 陆续完成，到第 27 个事件发送端已经把 12 个 step 全部发出，接收端一个 irecv 都还没挂（posted = 0），数据躺在接收端的 TCP 缓冲里。之后接收 proxy 挂 irecv、test 时再从 TCP 缓冲拷进槽里（第 32–35 个事件）。</p>
+  <p>IB 下，第 9 个事件发送 proxy 就空转：isend 返回 NULL，一个 slice 也交不出去。第 10–13 个事件接收 proxy 挂好 irecv 之后，第 15–18 个事件的 isend 才成功。</p>
+  <p>这里同样是模型：真实的 socket 发送请求在数据写进本机内核缓冲时就算完成，而内核缓冲和 TCP 窗口有上限，满了以后 test 会迟迟不完成。实验台把 TCP 缓冲画成无限大，所以上面实验一里那条 16 步的上界对 socket 不成立。</p>
+
+  <h2>实验四：GPU 直接发起网络</h2>
+  <p>proxy 路径上，每个 slice 都要等 CPU 线程轮询到计数才能动，实验一里一个信用回到发送 kernel 要穿过 4 次 proxy 调用。如果 kernel 自己能往网卡的发送队列里写请求、自己写网卡的门铃寄存器（通知网卡“队列里有新请求”的一次寄存器写），这些环节都可以去掉。IBGDA 就是这样做的（DeepEP v1 的节点间 kernel <code>internode.cu</code> 和 <code>internode_ll.cu</code> 都包含 <code>ibgda_device.cuh</code>），NCCL 的 device API 里也有一套 GIN（GPU-Initiated Networking，2.28.7 起），kernel 里直接调用 <code>put</code>，用远端的 signal 告诉对方数据到了（counter 是本地的：源缓冲区可以重用时加一）。</p>
+  <p>实验四是一个<b>粗略模型</b>，只用来对比环节数：去掉两个 proxy，发送 kernel 写完直接 put 到网络，网络送达时直接把接收端的 <span class="k-blue">tail</span>（signal）加 <span class="tex">\color{#000002}{S}</span>，接收 kernel 读完的 <span class="k-teal">head</span> 直接被发送 kernel 看见。</p>
+  <p>问题：同样 6 个 slice，要多少个事件？发送 kernel 还会被挡住吗？</p>
+  <div class="loadrow"><button class="chip" data-load="6">在实验台载入实验四</button></div>
+  <p>全部读完只用了 19 个事件，没有一次 proxy 调用。默认例子的 66 个事件里有 45 次 proxy 调用，去掉 6 次空转还有 39 次有效动作：6 个 slice 各 6 次（发送端 post、isend、test，接收端 irecv、test、tail），加上 3 次接收端回收。</p>
+  <p>第 5 个事件发送 kernel 照样阻塞：<span class="tex">0 + 8 &lt; 8 + 2</span>。8 槽信用并没有消失，只是不再经过 CPU。</p>
+  <p>真实的 GIN API 不是 8 槽 FIFO，而是 put 加远端 signal（外加本地 counter）；head 回传也要走一次网络。模型低估了它的开销，只说明一件事：省掉的是 proxy 那一跳，不是流控。</p>
+  <details class="more"><summary>GIN 也可以有 proxy</summary><div class="body">
+    <p>GIN 有多种后端（<code>nccl_device/core.h</code> 里的 <code>ncclGinType_t</code>）：<code>NCCL_GIN_TYPE_PROXY</code> 是 CPU proxy 后端，kernel 把描述符写进一个队列，主机线程取出来再调网卡；<code>NCCL_GIN_TYPE_GDAKI</code> 用 DOCA GPUNetIO 在 GPU 上直接构造请求并敲门铃，才是真正省掉 proxy 的那条路。文档说明两种后端的硬件和驱动要求不同，一个通信器可以同时加载多种，每个 device communicator 只用一种。</p>
+    <p>可见“GPU 发起”说的是编程模型：kernel 里写 put。底下是否还有 CPU 线程帮忙，取决于后端。</p>
+  </div></details>
+
+  <h2>小结</h2>
+  <p class="takeaway">跨节点时连接 FIFO 的两端变成 kernel 和 proxy。发送 proxy 用 posted / transmitted / done 三个计数把 tail 变成 isend、把 test 完成变成 head；接收 proxy 用 posted / received / transmitted / done 四个计数把空槽变成 irecv、把收到的数据（flush 之后）变成 tail。每次 progress 调用只做一个阶段。</p>
+  <p>四个实验各对应一条性质：信用要穿过两个 proxy 和网络才回到发送 kernel，端到端最多 16 个 step 在路上；接收端“网卡说收到”和“GPU 看得见”之间隔着 flush；插件只决定 isend 何时被接受、test 何时完成；GPU 发起网络省掉的是 proxy 一跳，流控依旧。</p>
+
+  <h2>接下来</h2>
+  <p>实验二里 proxy 为了确认数据可见要多一次 flush，发送端为了确认数据写完要看 tail。“Simple、LL 与 LL128：数据到了没有”把标志和数据写在一起：<code>sendProxyProgress</code> 遇到 LL 协议时不看 tail，而是逐行检查缓冲区里的标志。</p>
+  <p>实验四省掉 proxy 之后，kernel 要自己回答“我的 put 什么时候对对方可见”。“NVSHMEM 对称堆：一个指针，所有 PE”和“put 何时可见：fence、quiet 与 signal”讲 GPU 发起的单边通信，“DeepEP 低延迟模式：槽位与计数信号”是用它写成的 MoE 通信。</p>
+
+  <!-- generated by courses/build_nav.py from the course manifest; do not hand-edit -->
+  <nav class="dag" aria-label="课程图"><!--DAGNAV--><div class="row"><span class="lbl">前置</span><a href="https://claude.ai/artifact/AGnnpWYjxSMwKS2G2BdPgo">连接 FIFO：step 计数与 8 槽信用</a></div><div class="row"><span class="lbl">后续</span><span class="none">暂无</span></div><div class="row"><span class="lbl">课程图</span><a href="https://claude.ai/artifact/B9k9pchXJe79NvPswMgE77">分布式通信课程</a></div><!--/DAGNAV--></nav>
+</div>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
+<script id="logic">
+// ---- pure logic: no DOM. Extract this block and run it with node. ----
+// Model of one NCCL net connection (transport/net.cc): send kernel -> send proxy -> network plugin -> recv proxy -> recv kernel.
+// Each proxy event = ONE call of sendProxyProgress / recvProxyProgress, which performs at most one phase, in source order.
+const NSTEPS = 8;                       // NCCL_STEPS
+const PRESETS = [
+  {name:'默认：网络慢', src:'S=2 slices=6 ib; s s s s s q q q q p p p p p p p p p n p s s p p q q r q q p n n n n p p p p p s p p q q q q q q q q q q r r r r r q q p n p q q r q'},
+  {name:'实验一：接收 kernel 慢', auto:28, src:'S=2 slices=10 ib; s s s s q q q q p p p p p p p p n n n n p p p p p p p p s s s s s q q q q q q q q q p p r q q p n p s'},
+  {name:'实验二：GDR 写入滞后', auto:25, src:'S=4 slices=3 ib lag; q q s s p p p p n d n d q q q q r r q q p p p s p n q q r d q r'},
+  {name:'实验二′：去掉 flush', auto:25, src:'S=4 slices=3 ib lag noflush; q q s s p p p p n d n d q q q q r r q q p p p s p n q q r d q r'},
+  {name:'实验三：socket 插件', auto:4, src:'S=2 slices=6 socket; s s s s p p p p p p p p p n n n n p p p p p p s s p p q q q q q q q q q q r r'},
+  {name:'实验三′：换成 IB', auto:4, src:'S=2 slices=6 ib; s s s s p p p p p q q q q q p p p p p n n n n q q q q q q q q q r r r r r'},
+  {name:'实验四：GPU 直接发起（模型）', src:'S=2 slices=6 gin; s s s s s n n r r s s n n n n r r r r'},
+];
+
+function parseInput(src){
+  const str = String(src).trim();
+  const semi = str.indexOf(';');
+  if(semi < 0) throw new Error('格式是 “S=2 slices=6 ib; s p n q r …”：分号前写参数，分号后写事件序列');
+  const head = str.slice(0, semi).trim().split(/[\s,]+/).filter(Boolean);
+  let S = 2, slices = null, net = 'ib', lag = false, flush = true;
+  for(const h of head){
+    let m;
+    if((m = /^S=(\d+)$/i.exec(h))){ S = +m[1]; continue; }
+    if((m = /^slices=(\d+)$/i.exec(h))){ slices = +m[1]; continue; }
+    if(/^(ib|socket|gin)$/i.test(h)){ net = h.toLowerCase(); continue; }
+    if(/^lag$/i.test(h)){ lag = true; continue; }
+    if(/^noflush$/i.test(h)){ flush = false; continue; }
+    throw new Error('分号前只认 S=数字、slices=数字、ib / socket / gin、lag、noflush，不认识 “' + h + '”');
+  }
+  if(![1,2,4,8].includes(S)) throw new Error('S（StepPerSlice）必须整除 NCCL_STEPS = 8，只能是 1、2、4、8（你写的是 ' + S + '）');
+  if(slices === null) throw new Error('分号前要写要发的 slice 数，例如 slices=6');
+  if(slices < 1 || slices > 16) throw new Error('slices 取 1 到 16（你写的是 ' + slices + '）');
+  if(net !== 'ib' && (lag || !flush)) throw new Error('lag / noflush 描述 GPUDirect RDMA 写入显存的时序，只用于 ib');
+  const ops = str.slice(semi + 1).replace(/[\s,]+/g, '').toLowerCase().split('');
+  if(!ops.length) throw new Error('分号后至少要有一个事件，例如 s p n q r');
+  if(ops.length > 400) throw new Error('事件太多：上限 400 个，你写了 ' + ops.length + ' 个');
+  for(const o of ops) if(!'spnqrd'.includes(o))
+    throw new Error('不认识的事件 “' + o + '”：s 发送 kernel，p 发送 proxy，n 网络投递，q 接收 proxy，r 接收 kernel，d 滞后的显存写入落地');
+  if(net === 'gin' && ops.some(o => o === 'p' || o === 'q')) throw new Error('gin 模式没有 proxy：只用 s、n、r');
+  if(ops.includes('d') && !lag) throw new Error('d（显存写入落地）只在 lag 模式下存在：在分号前加上 lag');
+  return {S, slices, N: slices * S, net, lag, flush: net === 'ib' && flush, ops};
+}
+
+const slotsOf = (step, S) => Array.from({length:S}, (_, j) => (step + j) % NSTEPS);
+
+function initState(){
+  return {
+    sk:0, sslot:Array(NSTEPS).fill(null),                 // send kernel step (= tail it publishes) and send buffer
+    sp:{posted:0, transmitted:0, done:0}, sreq:{},          // send proxy counters; sreq[step] = 'flight' | 'ok'
+    wire:[], rx:[],                                         // messages on the wire; socket: bytes waiting in the receiver's TCP buffer
+    rp:{posted:0, received:0, transmitted:0, done:0}, rreq:{}, freq:{},  // recv proxy counters; rreq[step] = 'wait'|'ok'; freq[step] = ids a flush waits for
+    rslot:Array(NSTEPS).fill(null), pend:[],                // recv buffer as the GPU sees it; lag: NIC writes not yet visible
+    rk:0, reads:[]                                          // recv kernel step (= head it publishes)
+  };
+}
+const clone = s => JSON.parse(JSON.stringify(s));
+
+function sendProxyCall(st, P){                            // sendProxyProgress, one sub, non-shared buffers
+  const {S, N} = P, sp = st.sp;
+  if(sp.posted < N && sp.posted < sp.done + NSTEPS){
+    const step = sp.posted; sp.posted += S;
+    return {kind:'post', step, slots:slotsOf(step, S), cond:{posted:step, done:sp.done}};
+  }
+  const why = [];
+  let tryIsend = sp.transmitted < sp.posted && sp.transmitted < sp.done + NSTEPS;
+  if(tryIsend){
+    const t = sp.transmitted;
+    if(st.sk > t){                                         // *recvTail > base + transmitted
+      if(P.net === 'socket' || st.rp.posted > t){          // ib: receiver's irecv for this step already posted (CTS)
+        const id = st.sslot[t % NSTEPS];
+        st.wire.push({id, step:t}); st.sreq[t] = 'flight'; sp.transmitted += S;
+        return {kind:'isend', step:t, id, slots:slotsOf(t, S), cond:{tail:st.sk, transmitted:t, rposted:st.rp.posted}};
+      }
+      why.push('peer');
+    } else why.push('gpu');
+  }
+  if(sp.done < sp.transmitted){
+    const t = sp.done;
+    if(st.sreq[t] === 'ok'){
+      delete st.sreq[t]; sp.done += S;                     // head = base + done
+      return {kind:'done', step:t, slots:slotsOf(t, S), head:sp.done};
+    }
+    why.push('net');
+  }
+  if(sp.done >= N) return {kind:'fin'};
+  return {kind:'idle', why, cond:{posted:sp.posted, transmitted:sp.transmitted, done:sp.done, tail:st.sk, rposted:st.rp.posted}};
+}
+
+function recvProxyCall(st, P){                            // recvProxyProgress, one sub; returns after the first phase that progressed
+  const {S, N} = P, rp = st.rp;
+  if(rp.posted < N && rp.posted < rp.done + NSTEPS){
+    const t = rp.posted; st.rreq[t] = 'wait'; rp.posted += S;
+    return {kind:'irecv', step:t, slots:slotsOf(t, S), cond:{posted:t, done:rp.done}};
+  }
+  const why = [];
+  if(rp.posted > rp.received){
+    const t = rp.received;
+    let arrived;
+    if(P.net === 'socket'){
+      arrived = st.rx.length > 0 && st.rx[0].step === t;
+      if(arrived){ const m = st.rx.shift(); for(const i of slotsOf(t, S)) st.rslot[i] = m.id; }   // test() copies from the socket into host memory
+    } else arrived = st.rreq[t] === 'ok';
+    if(arrived){
+      delete st.rreq[t]; rp.received += S;
+      let flushed = false;
+      if(P.flush){ st.freq[t] = st.pend.map(p => p.seq); flushed = true; }      // iflush: an RDMA read ordered behind earlier NIC writes
+      return {kind:'recv', step:t, slots:slotsOf(t, S), flush:flushed};
+    }
+    why.push('net');
+  }
+  if(rp.received > rp.transmitted){
+    const t = rp.transmitted;
+    const waits = st.freq[t];
+    const pendingNow = waits ? waits.filter(q => st.pend.some(p => p.seq === q)) : [];
+    if(pendingNow.length === 0){
+      delete st.freq[t]; rp.transmitted += S;              // tail = base + transmitted
+      return {kind:'tail', step:t, slots:slotsOf(t, S), tail:rp.transmitted, flushed:!!waits};
+    }
+    why.push('flush');
+  }
+  if(rp.transmitted > rp.done){
+    const head = st.rk;
+    if(head > rp.done){
+      const from = rp.done;
+      while(head > rp.done && rp.transmitted > rp.done) rp.done += S;
+      return {kind:'done', from, to:rp.done, count:(rp.done - from) / S, head, slots:Array.from({length:rp.done - from}, (_, j) => (from + j) % NSTEPS)};
+    }
+    why.push('gpu');
+  }
+  if(rp.done >= N) return {kind:'fin'};
+  return {kind:'idle', why, cond:{posted:rp.posted, received:rp.received, transmitted:rp.transmitted, done:rp.done, head:st.rk}};
+}
+
+let SEQ = 0;
+function step1(st, op, P){
+  const {S, N} = P;
+  if(op === 's'){
+    if(st.sk >= N) return {kind:'fin'};
+    const head = P.net === 'gin' ? st.rk : st.sp.done;    // gin model: credit = receiver's head, seen directly
+    if(head + NSTEPS >= st.sk + S){
+      const t = st.sk, id = t / S;
+      for(const i of slotsOf(t, S)) st.sslot[i] = id;
+      st.sk += S;
+      if(P.net === 'gin'){ st.wire.push({id, step:t}); }
+      return {kind:'write', step:t, id, slots:slotsOf(t, S), lhs:head + NSTEPS, rhs:t + S, put:P.net === 'gin'};
+    }
+    return {kind:'block', lhs:head + NSTEPS, rhs:st.sk + S};
+  }
+  if(op === 'p') return sendProxyCall(st, P);
+  if(op === 'q') return recvProxyCall(st, P);
+  if(op === 'n'){
+    if(!st.wire.length) return {kind:'noop'};
+    const m = st.wire.shift(), sl = slotsOf(m.step, S);
+    if(P.net === 'socket'){ st.rx.push(m); st.sreq[m.step] = 'ok'; return {kind:'deliver', step:m.step, id:m.id, slots:sl, into:'rx'}; }
+    if(P.net === 'gin'){ for(const i of sl) st.rslot[i] = m.id; st.rp.transmitted = m.step + S; return {kind:'deliver', step:m.step, id:m.id, slots:sl, into:'slot', signal:st.rp.transmitted}; }
+    if(P.lag) st.pend.push({id:m.id, step:m.step, slots:sl, seq:++SEQ});
+    else for(const i of sl) st.rslot[i] = m.id;
+    st.sreq[m.step] = 'ok'; st.rreq[m.step] = 'ok';
+    return {kind:'deliver', step:m.step, id:m.id, slots:sl, into:P.lag ? 'pend' : 'slot'};
+  }
+  if(op === 'd'){
+    if(!st.pend.length) return {kind:'noop'};
+    const p = st.pend.shift(); for(const i of p.slots) st.rslot[i] = p.id;
+    return {kind:'land', step:p.step, id:p.id, slots:p.slots};
+  }
+  if(op === 'r'){
+    if(st.rk >= N) return {kind:'fin'};
+    const tail = st.rp.transmitted;                        // ib/socket: written by the recv proxy; gin: the signal
+    if(tail >= st.rk + S){
+      const t = st.rk, sl = slotsOf(t, S), expect = t / S, got = st.rslot[sl[0]];
+      st.rk += S; st.reads.push(got);
+      return {kind:'read', step:t, slots:sl, expect, got, stale:got !== expect, lhs:tail, rhs:t + S};
+    }
+    return {kind:'block', lhs:tail, rhs:st.rk + S};
+  }
+  throw new Error('unknown op ' + op);
+}
+
+// trace(inp): states[k] = state before event k; states[k].out = what event k did (k -> k+1)
+function trace(inp){
+  let st = initState();
+  const states = [];
+  for(const op of inp.ops){
+    const snap = clone(st); snap.op = op;
+    st = clone(st);
+    snap.out = step1(st, op, inp);
+    states.push(snap);
+  }
+  const fin = clone(st); fin.op = null; fin.out = null; fin.done = true; states.push(fin);
+  return {states, inp};
+}
+
+// the answer id a learner's choice is judged against
+const SCORED = {s:1, p:1, q:1, r:1};
+function answerSet(out, op){
+  if(op === 's') return [out.kind === 'write' ? 'w' : out.kind === 'block' ? 'blk' : 'fin'];
+  if(op === 'r') return [out.kind === 'read' ? (out.stale ? 'stale' : 'rd') : out.kind === 'block' ? 'blk' : 'fin'];
+  if(out.kind === 'idle') return out.why.slice();
+  return [out.kind];
+}
+const isQuiet = (out, op) => op === 's' || op === 'r' ? out.kind !== 'write' && out.kind !== 'read' : out.kind === 'idle' || out.kind === 'fin';
+
+// ---- independent oracle: per-slice lifecycle flags, no step counters ----
+function oracleRun(inp){
+  const {S, N, net, lag, flush, ops} = inp, n = N / S, cap = NSTEPS / S;   // cap = slices that fit in 8 slots
+  const L = Array.from({length:n}, () => ({credit:false, written:false, sent:false, sentOk:false, freed:false,
+    posted:false, arrived:false, inRx:false, landed:false, received:false, flushWait:null, published:false, read:false, recycled:false}));
+  const rbuf = Array(NSTEPS).fill(null), pend = [];
+  const res = [];
+  let seq = 0;
+  const first = f => { for(let i = 0; i < n; i++) if(f(L[i], i)) return i; return -1; };
+  const count = f => L.filter(f).length;
+  for(const op of ops){
+    let r;
+    if(op === 's'){
+      const i = first(x => !x.written);
+      if(i < 0) r = {kind:'fin'};
+      else {
+        const busy = net === 'gin' ? count(x => x.written && !x.read) : count(x => x.written && !x.freed);
+        if(busy < cap){ L[i].written = true; r = {kind:'write', id:i}; }
+        else r = {kind:'block'};
+      }
+    } else if(op === 'p'){
+      const outstanding = count(x => x.credit && !x.freed);
+      const i0 = first(x => !x.credit);
+      if(i0 >= 0 && outstanding < cap){ L[i0].credit = true; r = {kind:'post', id:i0}; }
+      else {
+        const why = [];
+        r = null;
+        const j = first(x => x.credit && !x.sent);
+        if(j >= 0){
+          if(!L[j].written) why.push('gpu');
+          else if(net === 'ib' && !L[j].posted) why.push('peer');
+          else { L[j].sent = true; L[j].onWire = true; r = {kind:'isend', id:j}; }
+        }
+        if(!r){
+          const d = first(x => x.sent && !x.freed);
+          if(d >= 0){ if(L[d].sentOk){ L[d].freed = true; r = {kind:'done', id:d}; } else why.push('net'); }
+        }
+        if(!r) r = L.every(x => x.freed) ? {kind:'fin'} : {kind:'idle', why};
+      }
+    } else if(op === 'n'){
+      // the oldest message on the wire: lowest sent-but-not-delivered slice
+      const i = net === 'gin' ? first(x => x.written && !x.arrived) : first(x => x.onWire);
+      if(i < 0) r = {kind:'noop'};
+      else {
+        L[i].onWire = false; L[i].arrived = true;
+        if(net === 'socket'){ L[i].inRx = true; L[i].sentOk = true; }
+        else if(net === 'gin'){ for(let j = 0; j < S; j++) rbuf[(i * S + j) % NSTEPS] = i; L[i].published = true; }
+        else { L[i].sentOk = true; if(lag) pend.push({i, seq:++seq}); else { for(let j = 0; j < S; j++) rbuf[(i * S + j) % NSTEPS] = i; } }
+        r = {kind:'deliver', id:i};
+      }
+    } else if(op === 'd'){
+      const p = pend.find(x => !x.wire);
+      if(!p) r = {kind:'noop'};
+      else { pend.splice(pend.indexOf(p), 1); for(let j = 0; j < S; j++) rbuf[(p.i * S + j) % NSTEPS] = p.i; L[p.i].landed = true; r = {kind:'land', id:p.i}; }
+    } else if(op === 'q'){
+      const outstanding = count(x => x.posted && !x.recycled);
+      const i0 = first(x => !x.posted);
+      if(i0 >= 0 && outstanding < cap){ L[i0].posted = true; r = {kind:'irecv', id:i0}; }
+      else {
+        const why = [];
+        r = null;
+        const a = first(x => x.posted && !x.received);
+        if(a >= 0){
+          if(L[a].arrived){
+            L[a].received = true;
+            if(net === 'socket'){ L[a].inRx = false; for(let j = 0; j < S; j++) rbuf[(a * S + j) % NSTEPS] = a; }
+            if(flush) L[a].flushWait = pend.filter(x => !x.wire).map(x => x.seq);
+            r = {kind:'recv', id:a, flush};
+          } else why.push('net');
+        }
+        if(!r){
+          const b = first(x => x.received && !x.published);
+          if(b >= 0){
+            const w = L[b].flushWait;
+            if(!w || !w.some(sq => pend.some(p => p.seq === sq))){ L[b].published = true; L[b].flushWait = null; r = {kind:'tail', id:b}; }
+            else why.push('flush');
+          }
+        }
+        if(!r){
+          const c = first(x => x.published && !x.recycled);
+          if(c >= 0){
+            if(L[c].read){ let k = 0; for(let i = c; i < n && L[i].published && L[i].read && !L[i].recycled; i++){ L[i].recycled = true; k++; } r = {kind:'done', id:c, count:k}; }
+            else why.push('gpu');
+          }
+        }
+        if(!r) r = L.every(x => x.recycled) ? {kind:'fin'} : {kind:'idle', why};
+      }
+    } else if(op === 'r'){
+      const i = first(x => !x.read);
+      if(i < 0) r = {kind:'fin'};
+      else if(L[i].published){ L[i].read = true; const got = rbuf[(i * S) % NSTEPS]; r = {kind:'read', id:i, got, stale:got !== i}; }
+      else r = {kind:'block'};
+    }
+    res.push(r);
+    // invariants on the flags: credits/irecvs never exceed the 8 slots, lifecycle order respected
+    if(count(x => x.credit && !x.freed) > cap || count(x => x.posted && !x.recycled) > cap) throw new Error('oracle: more than 8 slots outstanding');
+    if(net !== 'gin' && count(x => x.written && !x.freed) > cap) throw new Error('oracle: send buffer overflow');
+    if(net === 'ib' && count(x => x.written && !x.read) > 2 * cap) throw new Error('oracle: more than 16 steps between the two kernels');
+    for(const x of L){ if(x.freed && !x.sentOk) throw new Error('oracle: freed before completion'); if(x.recycled && !x.read) throw new Error('oracle: recycled before read'); }
+  }
+  return {res, L};
+}
+
+function compare(inp, label){
+  const T = trace(inp), O = oracleRun(inp).res;
+  const S = inp.S;
+  let stale = 0;
+  const prev = {sp:{posted:0, transmitted:0, done:0}, rp:{posted:0, received:0, transmitted:0, done:0}};
+  for(let k = 0; k < inp.ops.length; k++){
+    const a = T.states[k].out, b = O[k], op = inp.ops[k], where = label + ' 第 ' + (k + 1) + ' 个事件 (' + op + ')';
+    if(a.kind !== b.kind) throw new Error(where + ': kind ' + a.kind + ' vs oracle ' + b.kind);
+    if(a.kind === 'idle' && JSON.stringify(a.why) !== JSON.stringify(b.why)) throw new Error(where + ': idle reasons ' + a.why + ' vs ' + b.why);
+    if('step' in a && b.id !== undefined && a.step / S !== b.id) throw new Error(where + ': slice ' + a.step / S + ' vs oracle ' + b.id);
+    if(a.kind === 'done' && op === 'q' && a.count !== b.count) throw new Error(where + ': done count');
+    if(a.kind === 'read'){ if(a.got !== b.got || a.stale !== b.stale) throw new Error(where + ': read mismatch'); if(a.stale) stale++; }
+    if(a.kind === 'recv' && a.flush !== b.flush) throw new Error(where + ': flush flag');
+    // counter invariants: monotone, ordered chains, at most 8 steps outstanding per side
+    const st = T.states[k + 1], sp = st.sp, rp = st.rp;
+    if(inp.net !== 'gin'){
+      if(!(sp.done <= sp.transmitted && sp.transmitted <= sp.posted && sp.posted <= sp.done + NSTEPS)) throw new Error(where + ': send chain ' + JSON.stringify(sp));
+      if(!(rp.done <= rp.transmitted && rp.transmitted <= rp.received && rp.received <= rp.posted && rp.posted <= rp.done + NSTEPS)) throw new Error(where + ': recv chain ' + JSON.stringify(rp));
+      for(const key in sp) if(sp[key] < prev.sp[key]) throw new Error(where + ': send counter went back');
+      for(const key in rp) if(rp[key] < prev.rp[key]) throw new Error(where + ': recv counter went back');
+      if(st.sk - sp.done > NSTEPS || st.sk < sp.transmitted) throw new Error(where + ': send kernel vs proxy');
+      if(st.rk > rp.transmitted || st.rk < rp.done) throw new Error(where + ': recv kernel vs proxy');
+      if(sp.transmitted > rp.posted && inp.net === 'ib') throw new Error(where + ': isend without matching irecv');
+      if(inp.net === 'ib' && st.sk - st.rk > 2 * NSTEPS) throw new Error(where + ': end-to-end bound step_s - step_r <= 16 violated');
+      prev.sp = {...sp}; prev.rp = {...rp};
+    } else if(st.sk - st.rk > NSTEPS) throw new Error(where + ': gin window');
+  }
+  const reads = T.states[T.states.length - 1].reads;
+  if(!(inp.lag && !inp.flush)){
+    if(stale) throw new Error(label + ': stale read although flushed / no lag');
+    reads.forEach((id, j) => { if(id !== j) throw new Error(label + ': read order ' + reads.join(',')); });
+  }
+  return {stale, reads:reads.length, T};
+}
+
+
+// ---- every number quoted in the prose, recomputed from the trace ----
+function checkProseClaims(){
+  const run = j => trace(parseInput(PRESETS[j].src));
+  const need = (c, msg) => { if(!c) throw new Error('prose claim failed: ' + msg); };
+  const ev = (T, i) => T.states[i - 1].out, after = (T, i) => T.states[i];
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  let T = run(0);
+  need(T.inp.ops.length === 66 && T.inp.ops.filter(o => o === 'p' || o === 'q').length === 45, 'default: 66 events, 45 proxy calls');
+  { const pq = T.states.slice(0, -1).filter(x => x.op === 'p' || x.op === 'q'), idle = pq.filter(x => x.out.kind === 'idle' || x.out.kind === 'fin');
+    const rdone = pq.filter(x => x.op === 'q' && x.out.kind === 'done').length;
+    need(idle.length === 6 && pq.length - idle.length === 39 && rdone === 3 && 39 === 6 * 6 + rdone, 'default: 6 idle, 39 effective = 6*6 + 3 recv-done'); }
+  need(ev(T,5).kind === 'block' && ev(T,5).lhs === 8 && ev(T,5).rhs === 10, 'default #5 block 8 < 10');
+  for(let i = 10; i <= 13; i++) need(ev(T,i).kind === 'post', 'default #10-13 post');
+  need(after(T,13).sp.posted === 8, 'posted 8 after #13');
+  for(let i = 14; i <= 17; i++) need(ev(T,i).kind === 'isend' && ev(T,i).step === 2 * (i - 14), 'default #14-17 isend slots 0-7');
+  need(ev(T,18).kind === 'idle' && same(ev(T,18).why, ['net']) && ev(T,18).cond.done === 0 && ev(T,18).cond.transmitted === 8, 'default #18 idle net');
+  need(ev(T,19).kind === 'deliver' && ev(T,19).id === 0 && ev(T,20).kind === 'done' && ev(T,20).head === 2, 'default #19-20');
+  need(ev(T,21).kind === 'write' && ev(T,21).id === 4 && ev(T,21).lhs === 10 && ev(T,21).rhs === 10, 'default #21 write #4 10 >= 10');
+  need(ev(T,22).kind === 'block' && ev(T,22).lhs === 10 && ev(T,22).rhs === 12, 'default #22 block 10 < 12');
+  need(ev(T,24).kind === 'idle' && same(ev(T,24).why, ['peer','net']) && ev(T,24).cond.rposted === 8, 'default #24 idle peer+net, recv posted 8');
+  need(ev(T,27).kind === 'read' && ev(T,27).got === 0 && ev(T,28).kind === 'done' && ev(T,29).kind === 'irecv' && ev(T,29).step === 8 && ev(T,30).kind === 'isend' && ev(T,30).id === 4, 'default #27-30 credit chain');
+  need(ev(T,58).kind === 'done' && ev(T,58).from === 2 && ev(T,58).to === 10 && ev(T,58).count === 4, 'default #58 done 2 -> 10');
+  need(same(after(T,66).reads, [0,1,2,3,4,5]), 'default reads in order');
+  T = run(1);
+  for(let i = 21; i <= 28; i++) need(ev(T,i).kind === (i % 2 ? 'done' : 'post'), 'exp1 #21-28 done/post');
+  for(let i = 29; i <= 32; i++) need(ev(T,i).kind === 'write' && ev(T,i).id === i - 25, 'exp1 #29-32 writes #4-#7');
+  need(ev(T,33).kind === 'block' && ev(T,33).lhs === 16 && ev(T,33).rhs === 18 && after(T,32).sk - after(T,32).rk === 16, 'exp1 #33 block, 16 steps apart');
+  need(same(ev(T,43).why, ['peer']) && same(ev(T,44).why, ['peer']), 'exp1 #43-44 idle peer only');
+  need(ev(T,45).kind === 'read' && ev(T,46).kind === 'done' && ev(T,47).kind === 'irecv' && ev(T,48).kind === 'isend' && ev(T,49).kind === 'deliver' && ev(T,50).kind === 'done' && ev(T,50).head === 10, 'exp1 #45-50 chain');
+  need(ev(T,51).kind === 'write' && ev(T,51).id === 8 && ev(T,51).lhs === 18 && ev(T,51).rhs === 18, 'exp1 #51 write #8 18 >= 18');
+  T = run(2); const U = run(3);
+  need(same(T.inp.ops, U.inp.ops) && T.inp.S === 4, 'exp2 presets share one sequence, S = 4');
+  need(ev(T,26).into === 'pend' && ev(T,26).id === 2 && ev(T,27).kind === 'recv' && ev(T,27).flush && same(ev(T,28).why, ['flush']), 'exp2 #26-28');
+  need(ev(T,29).kind === 'block' && ev(T,29).lhs === 8 && ev(T,29).rhs === 12 && ev(T,30).kind === 'land' && ev(T,31).kind === 'tail' && ev(T,31).tail === 12 && ev(T,32).got === 2 && !ev(T,32).stale, 'exp2 flush #29-32');
+  need(ev(U,28).kind === 'tail' && ev(U,28).tail === 12 && ev(U,29).kind === 'read' && ev(U,29).got === 0 && ev(U,29).stale && same(ev(U,29).slots, [0,1,2,3]) && ev(U,30).kind === 'land', 'exp2 noflush #28-30');
+  T = run(4);
+  for(let i = 9; i <= 12; i++) need(ev(T,i).kind === 'isend', 'socket #9-12 isend');
+  need(after(T,12).rp.posted === 0, 'socket: no irecv yet');
+  need([18,20,22,23].every(i => ev(T,i).kind === 'done') && [19,21].every(i => ev(T,i).kind === 'post'), 'socket #18-23');
+  need(after(T,27).sp.transmitted === 12 && after(T,27).rp.posted === 0, 'socket: all 12 steps sent, recv posted 0');
+  for(let i = 32; i <= 35; i++) need(ev(T,i).kind === 'recv', 'socket #32-35 recv');
+  need(ev(T,13).kind === 'idle' && same(ev(T,13).why, ['net']), 'socket #13 first idle, waiting on the network');
+  need(after(T,39).reads.length === 2, 'socket: 2 slices read at the end');
+  const Tib = run(5);
+  need(same(Tib.inp.ops.slice(0, 9), T.inp.ops.slice(0, 9)) && Tib.inp.net === 'ib' && T.inp.net === 'socket', 'exp3 IB twin: same first 9 events');
+  for(let i = 5; i <= 8; i++) need(ev(Tib,i).kind === 'post', 'ib twin #5-8 post');
+  need(ev(Tib,9).kind === 'idle' && same(ev(Tib,9).why, ['peer']) && after(Tib,14).sp.transmitted === 0 && after(Tib,14).rp.posted === 8, 'ib twin #9 idle peer, nothing sent before the irecvs');
+  for(let i = 10; i <= 13; i++) need(ev(Tib,i).kind === 'irecv', 'ib twin #10-13 irecv');
+  for(let i = 15; i <= 18; i++) need(ev(Tib,i).kind === 'isend' && ev(Tib,i).id === i - 15, 'ib twin #15-18 isend #0-#3');
+  need(same(ev(Tib,19).why, ['net']) && same(after(Tib,37).reads, [0,1,2,3]) && ev(Tib,37).kind === 'block', 'ib twin #19 idle net, reads #0-#3, #37 blocks');
+  T = run(6);
+  need(T.inp.ops.length === 19 && !T.inp.ops.some(o => o === 'p' || o === 'q') && after(T,19).reads.length === 6, 'gin: 19 events, no proxy, 6 read');
+  need(ev(T,5).kind === 'block' && ev(T,5).lhs === 8 && ev(T,5).rhs === 10, 'gin #5 block 8 < 10');
+  return 'prose claims: all quoted event numbers recomputed';
+}
+
+function mulberry32(a){ return function(){ a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+
+function selfTest(){
+  const lines = [];
+  PRESETS.forEach(p => { const inp = parseInput(p.src), r = compare(inp, p.name);
+    const fin = r.T.states[r.T.states.length - 1];
+    lines.push(p.name + ': ' + inp.ops.length + ' 个事件, 接收 kernel 读出 ' + r.reads + '/' + inp.slices + ', 旧数据 ' + r.stale); });
+  lines.push(checkProseClaims());
+  const rnd = mulberry32(20261111);
+  let n = 0, staleSeen = 0, flushStale = 0;
+  for(let t = 0; t < 4000; t++){
+    const S = [1,2,4][Math.floor(rnd() * 3)], slices = 1 + Math.floor(rnd() * 8), mode = Math.floor(rnd() * 5);
+    const net = ['ib','ib','ib','socket','gin'][mode], lag = mode === 1 || mode === 2, noflush = mode === 2;
+    const alph = net === 'gin' ? 'snr' : lag ? 'spnqrd' : 'spnqr';
+    const len = 1 + Math.floor(rnd() * 100);
+    const ops = Array.from({length:len}, () => alph[Math.floor(rnd() * alph.length)]);
+    // fair round-robin tail: every actor gets enough turns to finish -> liveness check
+    const rr = net === 'gin' ? 'snr' : lag ? 'spnqdr' : 'spnqr';
+    const tailLen = rr.length * (5 * slices + 4);
+    const full = ops.concat(Array.from({length:tailLen}, (_, j) => rr[j % rr.length]));
+    const head = 'S=' + S + ' slices=' + slices + ' ' + net + (lag ? ' lag' : '') + (noflush ? ' noflush' : '');
+    const inp = parseInput(head + '; ' + full.join(' '));
+    const r = compare(inp, 'random#' + t);
+    if(full.length === ops.length + tailLen && r.reads !== slices) throw new Error('random#' + t + ': liveness, only ' + r.reads + '/' + slices + ' read');
+    if(noflush) staleSeen += r.stale; else flushStale += r.stale;
+    n++;
+  }
+  if(!staleSeen) throw new Error('random lag+noflush runs never produced a stale read');
+  const bad = ['s p', 'S=3 slices=2; s', 'S=2; s', 'S=2 slices=2; x', 'S=2 slices=2 gin; p', 'S=2 slices=2; d', 'S=2 slices=2 socket lag; s', 'S=2 slices=0; s', 'S=2 slices=2;'];
+  for(const b of bad){ let threw = false; try{ parseInput(b); }catch(e){ threw = true; } if(!threw) throw new Error('parser accepted ' + b); }
+  lines.push('SELFTEST PASS: ' + PRESETS.length + ' presets + ' + n + ' random runs agree with the per-slice oracle (' + staleSeen + ' stale reads in lag+noflush runs, ' + flushStale + ' elsewhere)');
+  return lines;
+}
+if(typeof window === 'undefined' && typeof module !== 'undefined'){
+  for(const l of selfTest()) console.log(l);
+}
+</script>
+<script>
+const $=s=>document.querySelector(s);
+const TEXCOL={'#000001':'var(--blue)','#000002':'var(--yellow)','#000003':'var(--teal)','#000004':'var(--red)'};
+function renderTex(){
+  document.querySelectorAll('.tex').forEach(el=>{
+    const tex=el.dataset.src||el.textContent; el.dataset.src=tex;
+    if(window.katex){ try{ katex.render(tex,el,{output:'mathml',colorIsTextColor:true,displayMode:el.classList.contains('display'),throwOnError:false});
+      el.querySelectorAll('[mathcolor]').forEach(n=>{const c=TEXCOL[n.getAttribute('mathcolor').toLowerCase()]; if(c){n.removeAttribute('mathcolor'); n.style.color=c;}}); return; }catch(e){} }
+    el.textContent=tex;
+  });
+}
+$('#openAll').addEventListener('click',()=>document.querySelectorAll('details.more').forEach(d=>d.open=true));
+$('#closeAll').addEventListener('click',()=>document.querySelectorAll('details.more').forEach(d=>d.open=false));
+
+let T,k=0,score={ok:0,n:0},flash=null,solo=new Set(),answered=new Map();
+const presetBox=$('#presets'), choiceBox=$('#choices');
+PRESETS.forEach((p,j)=>{const b=document.createElement('button');b.className='chip';b.type='button';b.textContent=p.name;b.dataset.p=j;b.addEventListener('click',()=>load(p.src));presetBox.append(b)});
+document.querySelectorAll('[data-load]').forEach(b=>b.addEventListener('click',()=>{load(PRESETS[+b.dataset.load].src);$('#lab').scrollIntoView({behavior:'smooth',block:'start'})}));
+$('#custom').addEventListener('submit',e=>{e.preventDefault();load($('#customInput').value)});
+
+function load(src){
+  let inp; try{ inp=parseInput(src); }catch(err){ const e=$('#err'); e.textContent=err.message; e.hidden=false; return; }
+  $('#err').hidden=true; $('#customInput').value=src; T=trace(inp);
+  const pr=PRESETS.find(p=>p.src===src); T.auto=Math.min(pr&&pr.auto||0,last());   // events before auto play without prediction
+  k=T.auto; score={ok:0,n:0}; flash=null; solo=new Set(); answered=new Map();
+  presetBox.querySelectorAll('.chip').forEach(b=>b.setAttribute('aria-pressed',String(PRESETS[+b.dataset.p].src===src)));
+  render();
+}
+const last=()=>T.states.length-1;
+const P=()=>T.inp;
+const scoredAt=j=>j<last()&&j>=(T.auto||0)&&!!SCORED[T.states[j].op];
+const predicting=()=>$('#predict').checked&&scoredAt(k);
+const esc=t=>String(t).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+const rng=sl=>sl.length>1?sl[0]+'–'+sl[sl.length-1]:String(sl[0]);
+const ACTOR={s:'发送 kernel 尝试写',p:'发送 proxy 调用一次 progress',n:'网络投递最早的一条消息',q:'接收 proxy 调用一次 progress',r:'接收 kernel 尝试读',d:'一笔滞后的显存写入落地'};
+
+function choicesFor(op){
+  const inp=P(), gin=inp.net==='gin';
+  if(op==='s') return [{id:'w',label:gin?'写入并直接 put':'写入下一个 slice'},{id:'blk',label:'阻塞：等 head'},{id:'fin',label:'无事：已全部写完'}];
+  if(op==='r'){ const c=[{id:'rd',label:'读出，数据正确'}]; if(inp.lag) c.push({id:'stale',label:'读出，但拿到旧数据'}); c.push({id:'blk',label:'阻塞：等 tail'},{id:'fin',label:'无事：已全部读完'}); return c; }
+  if(op==='p'){ const c=[{id:'post',label:'post：posted += S'},{id:'isend',label:'isend 下一个槽：transmitted += S'},{id:'done',label:'test 完成：done += S，写 head'},{id:'gpu',label:'空转：等 GPU 写（tail 不够）'}];
+    if(inp.net==='ib') c.push({id:'peer',label:'空转：等对端 irecv（isend 给 NULL）'});
+    c.push({id:'net',label:'空转：等网络（test 未完成）'},{id:'fin',label:'无事：全部完成'}); return c; }
+  if(op==='q'){ const c=[{id:'irecv',label:'irecv 下一个槽：posted += S'},{id:'recv',label:inp.flush?'test 收到：received += S，发 flush':'test 收到：received += S'},{id:'tail',label:'推进 tail：transmitted += S'},{id:'done',label:'回收：done 追上 head'},{id:'net',label:'空转：等数据到达'}];
+    if(inp.flush) c.push({id:'flush',label:'空转：等 flush 完成'});
+    c.push({id:'gpu',label:'空转：等接收 kernel 读（head）'},{id:'fin',label:'无事：全部完成'}); return c; }
+  return [];
+}
+
+function describe(out,op){
+  if(!out) return '';
+  const S=P().S, gin=P().net==='gin', c=out.cond||{};
+  const why=w=>({gpu:op==='p'?`tail = ${c.tail} ≤ transmitted = ${c.transmitted}，GPU 还没写下一个 slice`:`head = ${c.head} ≤ done = ${c.done}，接收 kernel 还没读`,
+    peer:`接收端 posted = ${c.rposted} ≤ transmitted = ${c.transmitted}，isend 给 NULL`,
+    net:op==='p'?`done = ${c.done} 的请求还在网络里`:`received = ${c.received} 的数据还没到`,
+    flush:`flush 在等数据落进显存`}[w]);
+  switch(op){
+    case 's':
+      if(out.kind==='write') return `发送 kernel 写 slice #${out.id} 进槽 ${rng(out.slots)}${gin?' 并直接 put':''}：head + 8 = ${out.lhs} ≥ step + S = ${out.rhs}`;
+      if(out.kind==='block') return `发送 kernel 阻塞：head + 8 = ${out.lhs} < step + S = ${out.rhs}`;
+      return '发送 kernel 已写完全部 slice';
+    case 'r':
+      if(out.kind==='read') return `接收 kernel 读槽 ${rng(out.slots)}，拿到 #${out.got===null?'（空）':out.got}：tail = ${out.lhs} ≥ step + S = ${out.rhs}`+(out.stale?`。应该是 #${out.expect}：旧数据`:'');
+      if(out.kind==='block') return `接收 kernel 阻塞：tail = ${out.lhs} < step + S = ${out.rhs}`;
+      return '接收 kernel 已读完全部 slice';
+    case 'p':
+      if(out.kind==='post') return `post：posted = ${c.posted} < done + 8 = ${c.done+8}，posted → ${c.posted+S}`;
+      if(out.kind==='isend') return `isend 槽 ${rng(out.slots)}（slice #${out.id}）：tail = ${c.tail} > transmitted = ${c.transmitted}`+(P().net==='ib'?`，接收端 posted = ${c.rposted} > ${c.transmitted}`:'');
+      if(out.kind==='done') return `test 完成：slice #${out.step/S} 已送达，done → ${out.head}，head = ${out.head}`;
+      if(out.kind==='idle') return '发送 proxy 空转：'+out.why.map(why).join('；');
+      return '发送 proxy：全部完成';
+    case 'q':
+      if(out.kind==='irecv') return `irecv 槽 ${rng(out.slots)}：posted = ${c.posted} < done + 8 = ${c.done+8}`;
+      if(out.kind==='recv') return `test 收到 slice #${out.step/S}，received → ${out.step+S}`+(out.flush?'，发出 flush':'')+(P().net==='socket'?'（从 TCP 缓冲拷进槽）':'');
+      if(out.kind==='tail') return (out.flushed?'flush 已完成，':'')+`tail → ${out.tail}`;
+      if(out.kind==='done') return `回收 ${out.count} 个 slice：head = ${out.head}，done ${out.from} → ${out.to}`;
+      if(out.kind==='idle') return '接收 proxy 空转：'+out.why.map(why).join('；');
+      return '接收 proxy：全部完成';
+    case 'n':
+      if(out.kind==='noop') return '网络里没有在途消息';
+      if(out.into==='rx') return `slice #${out.id} 进了接收端的 TCP 缓冲，发送请求完成`;
+      if(out.into==='pend') return `slice #${out.id} 的完成通知到了，写进显存槽 ${rng(out.slots)} 的数据还在路上`;
+      if(gin) return `slice #${out.id} 写进接收槽 ${rng(out.slots)}，signal（tail）→ ${out.signal}`;
+      return `slice #${out.id} 写进接收槽 ${rng(out.slots)}，两端的请求完成`;
+    case 'd':
+      if(out.kind==='noop') return '没有滞后的写入';
+      return `slice #${out.id} 的数据落进显存槽 ${rng(out.slots)}`;
+  }
+  return '';
+}
+
+function runAt(j){
+  const ops=T.states.map(x=>x.op); if(!SCORED[ops[j]]) return null; if(j>0&&ops[j-1]===ops[j]) return null;
+  let e=j; while(e+1<ops.length&&ops[e+1]===ops[j]) e++;
+  return e-j+1>=4?{a:j,b:e}:null;
+}
+function firstQuiet(r){ for(let j=r.a;j<=r.b;j++) if(isQuiet(T.states[j].out,T.states[j].op)) return j; return null; }
+const aggNow=()=>{ if(!predicting()||solo.has(k)) return null; return runAt(k); };
+const QUIET={s:'写不进去',r:'读不出来',p:'空转',q:'空转'};
+
+function slotHtml(v,i,cls,extra){ return `<div class="slot${cls}" data-i="${i}"><span class="i">${i}</span><span class="v">${v===null?'·':'#'+v}</span>${extra||''}</div>`; }
+
+function render(){
+  const s=T.states[k], prev=k>0?T.states[k-1]:null, pred=predicting(), agg=aggNow(), inp=P(), S=inp.S, gin=inp.net==='gin';
+  $('#lab').classList.toggle('predicting',pred);
+  const lastOut=prev?prev.out:null, lastOp=prev?prev.op:null;
+  const hit=new Set(); if(lastOut&&lastOut.slots&&!(lastOp==='n'&&lastOut.into==='rx')){ const side=(lastOp==='s'||lastOp==='p')?'s':'r'; lastOut.slots.forEach(i=>hit.add(side+i)); }
+  const showDerived=!pred;
+  // send side
+  const sUnread=new Set(); if(showDerived&&!gin) for(let t=s.sp.done;t<s.sk;t++) sUnread.add(t%8);
+  if(showDerived&&gin) for(let t=s.rk;t<s.sk;t++) sUnread.add(t%8);
+  const sTag=Array(8).fill('');
+  for(const t in s.sreq){ const cls=s.sreq[t]==='ok'?'ok':'fl', txt=s.sreq[t]==='ok'?'✓':'发'; slotsOf(+t,S).forEach(i=>sTag[i]=`<span class="${cls}">${txt}</span>`); }
+  const rTag=Array(8).fill('');
+  for(const t in s.rreq){ const cls=s.rreq[t]==='ok'?'ok':'wt', txt=s.rreq[t]==='ok'?'✓':'收'; slotsOf(+t,S).forEach(i=>rTag[i]=`<span class="${cls}">${txt}</span>`); }
+  for(const t in s.freq){ slotsOf(+t,S).forEach(i=>rTag[i]=`<span class="fx">F</span>`); }
+  const rUnread=new Set(); if(showDerived) for(let t=s.rk;t<s.rp.transmitted;t++) rUnread.add(t%8);
+  const pendMap={}; s.pend.forEach(p=>p.slots.forEach(i=>pendMap[i]=p.id));
+  const staleSet=new Set(lastOut&&lastOp==='r'&&lastOut.stale?lastOut.slots:[]);
+  const nextOp=k<last()?s.op:null;
+  const act=e=>pred&&nextOp===e?' act':'';
+  const blk=e=>lastOut&&lastOut.kind==='block'&&lastOp===e?' blk':'';
+  let h='<div class="world">';
+  h+=`<div class="nlab">发送节点</div>`;
+  h+=`<div class="line kern${act('s')}${blk('s')}" data-end="s"><span class="who">发送 kernel</span>step = <span class="k-blue">tail = ${s.sk}</span> · 看到 <span class="k-teal">head = ${gin?s.rk:s.sp.done}</span></div>`;
+  h+='<div class="slots">'+s.sslot.map((v,i)=>slotHtml(v,i,(sUnread.has(i)?' unread':'')+(!flash&&hit.has('s'+i)?' hit':''))).join('')+'</div>';
+  if(!gin){
+    h+='<div class="tags">'+sTag.map(x=>`<span>${x}</span>`).join('')+'</div>';
+    h+=`<div class="line prox${act('p')}" data-end="p"><span class="who">发送 proxy</span>posted ${s.sp.posted} · transmitted ${s.sp.transmitted} · <span class="k-teal">done ${s.sp.done}</span></div>`;
+  }
+  const wire=s.wire.map(m=>`<span class="msg">#${m.id}</span>`).join('')||'<span style="color:var(--muted)">空</span>';
+  h+=`<div class="netbox${act('n')}" data-end="n"><span class="who">网络</span>${wire}</div>`;
+  if(inp.net==='socket'){ const rx=s.rx.map(m=>`<span class="msg rx">#${m.id}</span>`).join('')||'<span style="color:var(--muted)">空</span>'; h+=`<div class="netbox"><span class="who">接收端 TCP 缓冲</span>${rx}</div>`; }
+  h+=`<div class="nlab">接收节点</div>`;
+  if(!gin){
+    h+=`<div class="line prox${act('q')}" data-end="q"><span class="who">接收 proxy</span>posted ${s.rp.posted} · received ${s.rp.received} · <span class="k-blue">transmitted ${s.rp.transmitted}</span> · <span class="k-teal">done ${s.rp.done}</span></div>`;
+    h+='<div class="tags">'+rTag.map(x=>`<span>${x}</span>`).join('')+'</div>';
+  }
+  h+='<div class="slots">'+s.rslot.map((v,i)=>slotHtml(v,i,(rUnread.has(i)?' unread':'')+(showDerived&&i in pendMap?' pend':'')+(staleSet.has(i)?' stale':'')+(!flash&&hit.has('r'+i)?' hit':''),(showDerived&&i in pendMap)?`<span class="p">→#${pendMap[i]}</span>`:'')).join('')+'</div>';
+  h+=`<div class="line kern${act('r')}${blk('r')}" data-end="r"><span class="who">接收 kernel</span>step = <span class="k-teal">head = ${s.rk}</span> · 看到 <span class="k-blue">tail = ${s.rp.transmitted}</span></div>`;
+  h+='</div>';
+  $('#view').innerHTML=h;
+
+  // choices
+  choiceBox.innerHTML=''; choiceBox.classList.toggle('agg',!!agg);
+  const mk=(label,fn,cls)=>{ const b=document.createElement('button'); b.type='button'; b.className='choice'+(cls?' '+cls:''); b.textContent=label; b.addEventListener('click',fn); choiceBox.append(b); return b; };
+  if(agg){
+    for(let j=agg.a;j<=agg.b;j++) mk(`第 ${j+1} 个`,()=>guessRun(agg,j));
+    mk(`都没有${QUIET[s.op]}`,()=>guessRun(agg,null),'wide');
+    mk('逐个预测',()=>{solo.add(k);render();},'wide');
+  } else {
+    if(pred){
+      choicesFor(nextOp).forEach(o=>{ const b=mk(o.label,()=>guess(o.id)); b.tabIndex=0; });
+    } else {
+      const showOp=flash&&!flash.run?flash.op:lastOp, out=flash&&!flash.run?flash.out:lastOut;
+      if(showOp&&SCORED[showOp]&&out){
+        const ans=answerSet(out,showOp);
+        choicesFor(showOp).forEach(o=>{ const b=mk(o.label,()=>{}); b.tabIndex=-1;
+          if(flash&&!flash.run){ if(flash.g===o.id) b.classList.add(flash.ok?'good':'bad'); if(ans.includes(o.id)&&o.id!==flash.g) b.classList.add(flash.ok?'fired':'good'); }
+          else if(ans.includes(o.id)) b.classList.add('fired'); });
+      }
+    }
+  }
+  const who=$('#who');
+  if(agg) who.innerHTML=`第 ${agg.a+1}–${agg.b+1} 个事件：连续 ${agg.b-agg.a+1} 次<b>${ACTOR[s.op]}</b>。`;
+  else if(pred) who.innerHTML=`第 ${k+1} 个事件：<b>${ACTOR[s.op]}</b>。它会做什么？`;
+  else if(k<last()&&!scoredAt(k)) who.innerHTML=`第 ${k+1} 个事件：<b>${ACTOR[s.op]}</b>（不需要预测）。`;
+  else who.innerHTML=prev?`第 ${k} 个事件：<b>${ACTOR[lastOp]}</b>`:'尚未开始';
+  $('#choicesTitle').textContent=agg?`这一串里哪一个第一次${QUIET[s.op]}？`:pred?'预测下一个事件':'刚才的事件';
+  // rules + the event just taken
+  const rows=gin?[['发送 kernel','head + 8 ≥ step + S'],['接收 kernel','tail ≥ step + S']]:
+    [['发送 kernel','head + 8 ≥ step + S'],['发送 proxy','post › isend › test'],['接收 proxy','irecv › test › tail › done'],['接收 kernel','tail ≥ step + S']];
+  $('#calc').innerHTML=rows.map(r=>`<div class="row"><span class="lbl">${r[0]}</span><span>${esc(r[1])}</span></div>`).join('')+
+    (lastOut?`<div class="row"><span class="lbl">第 ${k} 个</span><span class="${lastOut.kind==='block'||lastOut.stale?'no':'yes'}">${esc(describe(lastOut,lastOp))}</span></div>`:'');
+  $('#bBack').disabled=k===0; $('#bNext').disabled=k>=last(); $('#bEnd').disabled=k>=last();
+  $('#bNext').textContent=pred?'跳过，直接看答案 →':'下一步 →';
+  const st=$('#status'), where=`已执行 ${k}/${last()} 个事件`;
+  if(flash) st.innerHTML=(flash.ok?'<span class="good">✓ 对了</span> · ':'<span class="bad">✗ 不对</span> · ')+(flash.run?esc(flash.run.fq===null?`第 ${flash.run.a+1}–${k} 个都没有${QUIET[flash.op]}。`:`第 ${flash.run.fq+1} 个第一次${QUIET[flash.op]}。`):'')+esc(describe(flash.out,flash.op));
+  else if(k>=last()) st.textContent='序列结束 · '+where+` · 接收 kernel 读出 ${s.reads.length}/${inp.slices} 个 slice`;
+  else st.textContent=where;
+  $('#score').textContent=score.n?`预测 ${score.ok}/${score.n}`:'';
+  requestAnimationFrame(drawWire);
+}
+
+function drawWire(){
+  const svg=$('#wire'); svg.innerHTML='';
+  if(!T||k===0||(flash&&flash.run)) return;
+  const prev=T.states[k-1], out=prev.out, op=prev.op;
+  if(!out||!out.slots||(op==='n'&&out.into==='rx')) return;
+  const box=$('#lab').getBoundingClientRect(), vb=$('#scroller').getBoundingClientRect();
+  const clampX=x=>Math.min(Math.max(x,vb.left),vb.right)-box.left;
+  const actor=document.querySelector(`#view [data-end="${op==='d'?'n':op}"]`); if(!actor) return;
+  const rows=document.querySelectorAll('#view .slots'); const row=(op==='s'||op==='p')?rows[0]:rows[1]; if(!row) return;
+  const cells=out.slots.map(i=>row.querySelector(`.slot[data-i="${i}"]`)).filter(Boolean); if(!cells.length) return;
+  const a=actor.getBoundingClientRect(), c0=cells[0].getBoundingClientRect();
+  const x1=clampX(a.left+Math.min(a.width/2,60)), x2=clampX(cells.map(e=>{const r=e.getBoundingClientRect();return r.left+r.width/2}).reduce((p,q)=>p+q,0)/cells.length);
+  const above=a.bottom<=c0.top+1;
+  const y1=(above?a.bottom:a.top)-box.top, y2=(above?c0.top:c0.bottom)-box.top, my=(y1+y2)/2;
+  svg.innerHTML=`<path d="M${x1},${y1} C${x1},${my} ${x2},${my} ${x2},${y2}"/><circle cx="${x2}" cy="${y2}" r="3"/>`;
+}
+
+function tally(key,ok){ if(answered.has(key)) return; answered.set(key,ok); score.n++; if(ok) score.ok++; }   // one score entry per position
+function guess(id){
+  if(!predicting()||aggNow()) return;
+  const s=T.states[k], ans=answerSet(s.out,s.op), ok=ans.includes(id);
+  tally(k,ok); flash={g:id,out:s.out,op:s.op,ok}; k++; render();
+}
+function guessRun(r,j){
+  if(!predicting()) return;
+  const fq=firstQuiet(r), ok=j===fq, stop=fq===null?r.b:fq;
+  tally(r.a,ok); for(let j=r.a+1;j<=stop;j++) if(!answered.has(j)) answered.set(j,null);   // the run's positions count as answered
+  flash={g:null,out:T.states[stop].out,op:T.states[stop].op,ok,run:{a:r.a,fq}}; k=stop+1; render();
+}
+function step(d){ flash=null; k=Math.max(0,Math.min(last(),k+d)); render(); }
+$('#bNext').addEventListener('click',()=>step(1));
+$('#bBack').addEventListener('click',()=>step(-1));
+$('#bReset').addEventListener('click',()=>{k=T.auto||0;flash=null;solo=new Set();score={ok:0,n:0};answered=new Map();render()});
+$('#bEnd').addEventListener('click',()=>{flash=null;k=last();render()});
+$('#predict').addEventListener('change',()=>{flash=null;render()});
+document.addEventListener('keydown',e=>{ if(e.target.closest&&e.target.closest('input,textarea'))return; if(e.key==='ArrowRight')step(1); if(e.key==='ArrowLeft')step(-1); });
+window.addEventListener('resize',()=>requestAnimationFrame(drawWire));
+$('#scroller').addEventListener('scroll',()=>requestAnimationFrame(drawWire));
+document.querySelectorAll('details').forEach(d=>d.addEventListener('toggle',()=>requestAnimationFrame(drawWire)));
+renderTex();
+load(PRESETS[0].src);
+</script>

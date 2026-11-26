@@ -1,0 +1,754 @@
+<meta charset="utf-8">
+<title>Ring AllReduce</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Noto+Sans+SC:wght@400;500;700&family=Noto+Serif+SC:wght@600;900&display=swap">
+<style>
+/* Layout: one reading column (≤720px) interleaved with wide "stage" widgets (≤1080px); sticky top bar */
+/* Semantic colors: blue = GPU rank i, yellow = the chunk being sent / step, teal = complete sums, red = communication cost; plot curves: ink = ring, brown = tree; wrong = feedback on a wrong guess / parse error */
+:root{
+  --bg:#f3f5f6; --panel:#ffffff; --stage:#e9eef1; --ink:#1a1e23; --muted:#5a6570; --line:#d3dae0;
+  --blue:#1b7aa0; --yellow:#a07400; --teal:#0d7c66; --red:#c0392b; --green:#3b8226; --brown:#985a1c; --wrong:#a03a8a;
+  --f-body:"Noto Sans SC", -apple-system, "PingFang SC", system-ui, sans-serif;
+  --f-head:"Noto Serif SC", "Songti SC", serif;
+  --f-mono:"JetBrains Mono", ui-monospace, Menlo, monospace;
+}
+@media (prefers-color-scheme: dark){ :root:not([data-theme="light"]){
+  --bg:#101317; --panel:#171b21; --stage:#0b0e11; --ink:#e7e5e0; --muted:#97a1ab; --line:#29303a;
+  --blue:#58c4dd; --yellow:#f0d25a; --teal:#5cd0b3; --red:#fc6255; --green:#83c167; --brown:#d1955b; --wrong:#e086cf; color-scheme:dark } }
+:root[data-theme="dark"]{
+  --bg:#101317; --panel:#171b21; --stage:#0b0e11; --ink:#e7e5e0; --muted:#97a1ab; --line:#29303a;
+  --blue:#58c4dd; --yellow:#f0d25a; --teal:#5cd0b3; --red:#fc6255; --green:#83c167; --brown:#d1955b; --wrong:#e086cf; color-scheme:dark }
+
+body{background:var(--bg);color:var(--ink);font-family:var(--f-body);font-size:16px;line-height:1.75;
+  padding-left:max(16px, env(safe-area-inset-left, 0px));padding-right:max(16px, env(safe-area-inset-right, 0px))}
+body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top, 0px);z-index:10;background:var(--bg)}
+.top{position:sticky;top:env(safe-area-inset-top, 0px);z-index:5;background:var(--bg);border-bottom:1px solid var(--line);
+  display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;justify-content:space-between;padding-block:10px;max-width:1080px;margin:0 auto}
+.crumb{font-size:13px;color:var(--muted);letter-spacing:.04em}
+.crumb b{color:var(--ink);font-weight:500}
+main{max-width:1080px;margin:0 auto;padding-block:8px 80px}
+.col{max-width:720px;margin:0 auto}
+.kicker{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--blue);margin:40px 0 4px}
+h1{font-family:var(--f-head);font-weight:900;font-size:clamp(30px,5vw,44px);line-height:1.2;margin:0 0 12px;text-wrap:balance}
+h2{font-family:var(--f-head);font-weight:600;font-size:22px;margin:48px 0 8px;text-wrap:balance}
+h3{font-size:12px;font-weight:500;letter-spacing:.1em;color:var(--muted);margin:0 0 8px}
+p{margin:10px 0}
+.lede{font-size:18px;color:var(--muted)}
+code,.mono{font-family:var(--f-mono);font-size:.9em}
+.tex.display{display:block;overflow-x:auto;padding:6px 0;margin:6px 0;font-size:1.12em}
+math{font-family:"STIX Two Math","Cambria Math","Latin Modern Math",math}
+.k-blue{color:var(--blue)} .k-yellow{color:var(--yellow)} .k-teal{color:var(--teal)} .k-red{color:var(--red)}
+.takeaway{border-top:2px solid var(--ink);border-bottom:1px solid var(--line);padding:10px 0;margin:24px 0;font-weight:500}
+pre.code{font-family:var(--f-mono);font-size:13px;line-height:1.6;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 12px;overflow-x:auto}
+ul.plain{padding-left:1.2em;margin:8px 0} ul.plain li{margin:4px 0}
+.loadrow{margin:12px 0 4px}
+
+/* content tree */
+details.more{margin:10px 0;border-left:1px solid var(--line);padding-left:14px}
+details.more>summary{cursor:pointer;list-style:none;color:var(--blue);font-weight:500;font-size:15px;padding:2px 0;display:flex;gap:8px;align-items:baseline}
+details.more>summary::-webkit-details-marker{display:none}
+details.more>summary::before{content:"+";font-family:var(--f-mono);color:var(--muted);width:1ch;flex:none}
+details.more[open]>summary::before{content:"−"}
+details.more>summary:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+details.more>.body{padding:2px 0 6px}
+details.more>.body>p:first-child{margin-top:4px}
+details.more details.more>summary{font-size:14.5px}
+.treebtns{display:flex;gap:6px}
+
+/* stage */
+.stage{background:var(--stage);border:1px solid var(--line);border-radius:14px;padding:18px;margin:24px 0;position:relative}
+.stage-head{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:14px}
+.chip{font:inherit;font-size:13px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:4px 10px;cursor:pointer}
+.chip[aria-pressed="true"]{border-color:var(--blue);color:var(--blue)}
+.chip:focus-visible,.btn:focus-visible,.choice:focus-visible,.cell:focus-visible,input:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+#custom{display:flex;gap:6px;flex:1 1 260px;min-width:0}
+#custom input{flex:1;min-width:0;font-family:var(--f-mono);font-size:13px;padding:4px 8px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--ink)}
+.err{color:var(--wrong);font-size:13px;margin:0 0 10px}
+.pane{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px;min-width:0}
+.lab{display:grid;grid-template-columns:minmax(0,1fr) 280px;gap:14px;align-items:start}
+@media (max-width:760px){.lab{grid-template-columns:minmax(0,1fr)}}
+.scroll{overflow-x:auto;padding:3px}
+.grid{display:grid;gap:5px;width:max-content;align-items:stretch}
+.axis{font-size:11px;color:var(--muted);font-family:var(--f-mono);align-self:center;text-align:center}
+.rowlab{font-size:12px;font-family:var(--f-mono);color:var(--blue);align-self:center;padding-right:4px;white-space:nowrap}
+.rowlab.ask{color:var(--ink);font-weight:600}
+.rowlab.ask::after{content:" ◂";color:var(--yellow)}
+.cell{min-width:50px;border:1px solid var(--line);border-radius:7px;background:var(--panel);color:var(--ink);padding:3px 4px 4px;font:inherit;
+  display:flex;flex-direction:column;align-items:center;gap:3px;cursor:default;transition:background .25s}
+.cell .v{font-family:var(--f-mono);font-size:13px;font-weight:600;line-height:1.25;text-align:center;white-space:pre}
+.cell .dots{display:flex;gap:1px}
+.cell .dots i{width:5px;height:5px;border-radius:1px;border:1px solid var(--blue);box-sizing:border-box}
+.cell .dots i.on{background:var(--blue)}
+.cell.full{background:color-mix(in oklab, var(--teal) 22%, var(--panel));border-color:var(--teal)}
+.cell.full .dots i{border-color:var(--teal)} .cell.full .dots i.on{background:var(--teal)}
+.cell.sent{outline:2px dashed var(--yellow);outline-offset:1px}
+.cell.recv{box-shadow:0 0 0 2px var(--yellow)}
+.predicting .cell.askable{cursor:pointer}
+.predicting .cell.askable:hover{border-color:var(--yellow)}
+.cell.good{box-shadow:0 0 0 3px var(--green)!important}
+.cell.bad{box-shadow:0 0 0 3px var(--wrong)!important}
+.legend{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:12px;color:var(--muted);margin-top:10px}
+.legend span{display:inline-flex;gap:5px;align-items:center}
+.sw{display:inline-block;width:14px;height:12px;border-radius:3px;border:1px solid var(--line)}
+.sw.full{background:color-mix(in oklab, var(--teal) 22%, var(--panel));border-color:var(--teal)}
+.sw.sent{outline:2px dashed var(--yellow);outline-offset:0;border-color:transparent}
+.sw.recv{box-shadow:0 0 0 2px var(--yellow);border-color:transparent}
+.sw.dot{width:6px;height:6px;border-radius:1px;background:var(--blue);border-color:var(--blue)}
+svg.ring{width:100%;max-width:220px;display:block;margin:0 auto}
+svg.ring .node{fill:var(--panel);stroke:var(--blue);stroke-width:1.5}
+svg.ring .nlab{fill:var(--blue);font-family:var(--f-mono);font-size:12px;text-anchor:middle;dominant-baseline:central}
+svg.ring .edge{fill:none;stroke:var(--line);stroke-width:2}
+svg.ring .edge.on{stroke:var(--yellow)}
+svg.ring .elab{fill:var(--yellow);font-family:var(--f-mono);font-size:11px;font-weight:600;text-anchor:middle;dominant-baseline:central}
+svg.ring .ah{fill:var(--line)} svg.ring .ah.on{fill:var(--yellow)}
+.qtext{font-size:14px;margin:4px 0 8px;min-height:1.5em}
+.choices{display:grid;grid-template-columns:repeat(auto-fill,minmax(40px,1fr));gap:6px}
+.choice{font:inherit;font-family:var(--f-mono);text-align:center;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:5px 0;cursor:pointer}
+.choice:hover{border-color:var(--yellow)}
+.choice.good{border-color:var(--green);box-shadow:0 0 0 2px var(--green)}
+.choice.bad{border-color:var(--wrong);box-shadow:0 0 0 2px var(--wrong)}
+.calc{margin-top:14px;font-size:14px;line-height:1.8}
+.calc .row{display:flex;gap:10px;flex-wrap:wrap}
+.calc .lbl{color:var(--muted);min-width:5.5em;font-size:13px}
+.calc .mono{font-size:13px}
+.controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:16px}
+.btn{font:inherit;font-size:14px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:5px 12px;cursor:pointer}
+.btn.primary{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.btn:disabled{opacity:.4;cursor:default}
+.toggle{display:flex;gap:6px;align-items:center;font-size:14px;margin-left:4px}
+.status{flex:1 1 220px;font-size:14px;color:var(--muted);min-width:0}
+.status .good{color:var(--green)} .status .bad{color:var(--wrong)}
+.score{font-family:var(--f-mono);font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
+/* cost plot (α-β model) */
+.plotbox{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px;margin:16px 0}
+.plotbox .head{display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center;margin-bottom:6px}
+svg.plot{width:100%;display:block}
+svg.plot .ax{stroke:var(--muted);stroke-width:1}
+svg.plot .gl{stroke:var(--line);stroke-width:1}
+svg.plot .tk{fill:var(--muted);font-family:var(--f-mono);font-size:10px}
+svg.plot .ring{fill:none;stroke:var(--ink);stroke-width:2.2}
+svg.plot .tree{fill:none;stroke:var(--brown);stroke-width:2.2;stroke-dasharray:6 4}
+svg.plot .cross{stroke:var(--red);stroke-width:1.2;stroke-dasharray:3 3}
+svg.plot .lr{fill:var(--ink);font-size:12px} svg.plot .lt{fill:var(--brown);font-size:12px} svg.plot .lc{fill:var(--red);font-size:11px;font-family:var(--f-mono)}
+.prereq{font-size:13px;color:var(--muted);margin:-2px 0 0}
+.prereq:empty{display:none}
+.prereq a,.dag a{color:var(--blue)}
+.dag{margin-top:56px;border-top:1px solid var(--line);padding-top:14px;display:grid;gap:6px;font-size:13px;color:var(--muted)}
+.dag .row{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline}
+.dag .lbl{min-width:3.5em}
+.dag .none{opacity:.7}
+@media (prefers-reduced-motion: reduce){*{animation:none!important;transition:none!important}}
+p code,li code,.body code{overflow-wrap:anywhere}
+</style>
+
+<div class="top">
+  <div class="crumb">GPU 课程 · <b>Ring AllReduce</b></div>
+  <div class="treebtns"><button class="chip" id="openAll">全部展开</button><button class="chip" id="closeAll">全部收起</button></div>
+</div>
+
+<main>
+<div class="col">
+  <p class="kicker">集合通信</p>
+  <h1>Ring AllReduce：沿着环接力求和</h1>
+  <p class="lede">数据并行训练的每一步，都要把 p 张 GPU 上的梯度加成同一份。把每张 GPU 的数据切成 p 块，沿环接力 2(p−1) 步，求和就完成了，而且每张 GPU 发出的数据量几乎不随 p 增长。</p>
+  <p class="prereq"><!--PREREQ--><!--/PREREQ--></p>
+
+  <h2>问题：p 份梯度要变成同一份和</h2>
+  <p>数据并行把一个 batch 拆给 p 张 GPU，每张 GPU 用同一份模型算自己那一份的梯度。参数更新之前，所有 GPU 必须拿到同一个平均梯度，否则各自的模型就分叉了：</p>
+<pre class="code">for batch in loader:
+    loss = model(batch[rank]).mean()
+    loss.backward()                          # 第 rank 张 GPU 得到自己的 g_rank
+    for g in grads:
+        all_reduce(g, op=SUM)                # 之后每张 GPU 上 g = g_0 + … + g_{p-1}
+        g /= p
+    optimizer.step()                         # p 张 GPU 做完全相同的更新</pre>
+  <p>设每张 GPU 上的向量有 S 字节，<code>all_reduce</code> 的语义是逐元素求和，再把结果放到每一张 GPU 上：</p>
+  <div class="tex display">\mathrm{out}_{\color{#000001}{i}}[x] \;=\; \sum_{j=0}^{p-1} \mathrm{in}_{j}[x]\qquad \text{对每张 GPU } \color{#000001}{i}=0,\dots,p-1 \text{ 和每个元素 } x</div>
+  <p>最直接的做法是让大家把向量都发给 GPU 0，由它求和，再广播回去。GPU 0 要收 p−1 份、发 p−1 份，它的链路成了瓶颈。先约定代价模型：每张 GPU 的链路是全双工的，发和收可以同时进行，各自带宽 β。只算传输时间：</p>
+  <div class="tex display">T_{\text{naive}} \;\ge\; \color{#000004}{\frac{(p-1)\,S}{\beta}}</div>
+  <p>这是 GPU 0 光收 p−1 份就要花的时间；就算边收边把算好的部分广播出去，也快不过这个数（先收齐再广播、不做流水时是它的两倍）。p = 4 时 GPU 0 要收 3S，p = 64 时要收 63S，时间随 p 线性增长。模型几百 MB 的梯度，每一步都这样搬，GPU 越多反而越慢。其余 p−1 张 GPU 的链路大部分时间却闲着。</p>
+  <details class="more"><summary>总量其实一样，问题出在集中</summary><div class="body">
+    <p>朴素做法全网一共传 <span class="tex">2(p-1)S</span>：p−1 份上行加 p−1 份下行。后面会看到，ring 的总量也恰好是 <span class="tex">p\cdot 2(p-1)\tfrac{S}{p} = 2(p-1)S</span>。两者的差别不在总量，而在分摊：朴素做法把全部流量压在一个端口上，ring 把它平均摊给 p 个端口，同时进行。</p>
+    <details class="more"><summary>Parameter server 遇到的是同一个问题</summary><div class="body">
+      <p>早期的分布式训练用参数服务器：worker 把梯度推给 server，再拉回新参数。单个 server 就是上面的 GPU 0。常见的补救是把参数切片，分给多个 server，每个 server 只负责一片的求和。切成 p 片、每台机器兼任一片的 server，其实就是下面的“reduce-scatter + all-gather”，只是通信图是全连接而不是环。</p>
+    </div></details>
+  </div></details>
+  <p>解决办法来自 HPC。把 allreduce 拆成 reduce-scatter 与 all-gather 两半，是 1990 年代 MPI 集合通信研究里的老办法（至少可追溯到 van de Geijn 1994）；Rabenseifner 2004 年系统地优化了这类归约算法，用递归减半、递归加倍实现这两半，Thakur、Rabenseifner、Gropp 2005 年把它们整理进了 MPICH。Patarasuk 与 Yuan 在 2009 年证明：把这两半都放在一个环上做，每个进程的通信量达到理论下界，也就是<b>带宽最优</b>。NVIDIA 的 NCCL 从第一版起就在 GPU 之间用环做集合通信，早于 2017 年 Baidu 把 ring allreduce 引入深度学习训练框架，随后 Uber 的 Horovod 让它流行开来。</p>
+
+  <h2>定义：两个半程</h2>
+  <p>把每张 GPU 的向量切成 p 块，记第 <span class="tex">\color{#000002}{c}</span> 块为 <span class="tex">\mathrm{in}_j[\color{#000002}{c}]</span>。AllReduce 拆成两个集合操作。<b>ReduceScatter</b>：每张 GPU 最终只持有一块的完整和 <span class="tex">\textstyle\sum_j \mathrm{in}_j[\color{#000002}{c}]</span>，不同 GPU 持有不同的块。<b>AllGather</b>：每张 GPU 把自己那块发给所有人，最后人人有全部 p 块。</p>
+  <div class="tex display">\textsf{AllReduce} \;=\; \textsf{AllGather}\circ\textsf{ReduceScatter}</div>
+  <p>NCCL 文档在 AllGather 一节里写明了这个等价：先 ReduceScatter 再 AllGather，等价于 AllReduce。前一半负责“加”，后一半只负责“抄”。</p>
+
+  <h2>机制：只有一条规则</h2>
+  <p>把 p 张 GPU 连成一个环，GPU <span class="tex">\color{#000001}{i}</span> 只往右邻 <span class="tex">\color{#000001}{i}+1 \bmod p</span> 发数据。所有 GPU 同时动作，每一步都做同一件事：</p>
+  <p class="takeaway">第 1 步发自己的第 i 块；之后每一步，把<b>上一步刚收到的那一块</b>发给右邻。前 p−1 步接收方把收到的块<b>加</b>到自己的同号块上，后 p−1 步接收方用它<b>覆盖</b>自己的同号块。</p>
+  <p>由这条规则可以直接解出第 s 步 GPU i 发出哪一块。第 1 步发 <span class="tex">\color{#000002}{c_1}(\color{#000001}{i})=\color{#000001}{i}</span>；第 s+1 步发的是第 s 步从左邻收到的，即左邻第 s 步发的那块：</p>
+  <div class="tex display">\color{#000002}{c_{s+1}}(\color{#000001}{i}) = \color{#000002}{c_s}(\color{#000001}{i}-1) \quad\Longrightarrow\quad \color{#000002}{c_s}(\color{#000001}{i}) = (\color{#000001}{i} - s + 1) \bmod p,\qquad s = 1,\dots,2(p-1)</div>
+  <p>两个半程用的是<b>同一个</b>公式，区别只在接收方做加法还是覆盖。</p>
+  <p>换一个角度，盯住一块 <span class="tex">\color{#000002}{c}</span>。它从 GPU c 出发，第 1 步到 c+1，第 2 步到 c+2……每到一站就把那一站的贡献加进来，像一只沿环传递的水桶。第 d 步到达 GPU c+d 时，桶里已经有 d+1 张 GPU 的贡献。反过来说，GPU <span class="tex">\color{#000001}{i}</span> 在块 <span class="tex">\color{#000002}{c}</span> 的路线上排第 <span class="tex">d = (\color{#000001}{i}-\color{#000002}{c}) \bmod p</span> 站：第 d 步桶到它这里，之后在 reduce-scatter 里再也不回来。</p>
+  <details class="more"><summary>这其实是 p 条流水线叠在一起</summary><div class="body">
+    <p>p 只桶同时出发，起点错开一格，所以任何一步里每条链路上恰好有一只桶在走：p 条链路全忙，没有哪条闲着，也没有哪条挤两份。这正是朴素做法缺的东西。</p>
+  </div></details>
+
+  <h3 style="margin-top:22px">发送量</h3>
+  <p>每一步每张 GPU 发一块，大小 <span class="tex">S/p</span>，一共 <span class="tex">2(p-1)</span> 步：</p>
+  <div class="tex display">\color{#000004}{V_{\text{ring}}} \;=\; 2(p-1)\cdot\frac{S}{p} \;=\; 2\Big(1-\frac1p\Big)S \;\xrightarrow{\ p\to\infty\ }\; 2S</div>
+  <p>p = 4 时是 1.5 S，再多 GPU 也不超过 2S。朴素做法里 GPU 0 的发送量 <span class="tex">(p-1)S</span> 随 p 线性增长，ring 却几乎是常数。同一个全双工模型下，ring 的传输时间是 <span class="tex">2(p-1)S/(p\beta) &lt; 2S/\beta</span>，比朴素做法的 <span class="tex">(p-1)S/\beta</span> 快约 p/2 倍。</p>
+  <details class="more"><summary>下界：没有算法能让最忙的 GPU 发得更少</summary><div class="body">
+    <p>先说清楚模型（与 Patarasuk–Yuan 的假设一致）：通信是点对点消息，可以排成先后顺序（没有竞争）；每条消息对每个元素只携带一个部分和，不压缩；元素之间相互独立，所以只需看单个元素。</p>
+    <p>单个元素需要多少条消息？设 F 是<b>最早</b>拿到完整和的 GPU。</p>
+    <ul class="plain">
+      <li>其余每张 GPU j 的贡献都必须经某条消息流向 F，而 j 至少要当一次发送者。不同发送者对应不同消息，所以 F 拿到完整和之前，至少已经有 <span class="tex">p-1</span> 条消息。</li>
+      <li>其余 p−1 张 GPU 各自也需要一条“让它变完整”的消息。这条消息不可能早于 F 完成的时刻，否则 F 就不是最早的。所以它不在上面那 p−1 条之中，而且每条消息只有一个接收方，这 p−1 条两两不同。</li>
+    </ul>
+    <div class="tex display">\#\text{消息} \;\ge\; (p-1) + (p-1) \;=\; 2(p-1)\quad\text{(每个元素)}\qquad\Longrightarrow\qquad \max_{\color{#000001}{i}} \color{#000004}{V_{\color{#000001}{i}}} \;\ge\; \frac{2(p-1)\,S}{p}</div>
+    <p>全网至少要传 <span class="tex">2(p-1)S</span>，平摊到 p 张 GPU 上，最忙的那张至少发 <span class="tex">2(p-1)S/p</span>。ring 让<b>每一张</b> GPU 恰好发这么多，所以等号成立。Patarasuk 与 Yuan 用对 N 的归纳法证明了同一个 2(N−1) 下界（论文 Lemma 2），Lemma 3、4 由此得到至少有一个进程要通信 ⌈2(N−1)/N · X⌉ 个元素，论文还给出了在树形拓扑上也无竞争的 ring 实现。</p>
+    <details class="more"><summary>哪些做法跳出了这个模型</summary><div class="body">
+      <p>论文 Lemma 4 的前提是三条：数据不压缩，元素彼此独立，通信的最小单位是一个元素。上面的计数只数“谁发、谁收”，所以下界是关于这个模型的，不是物理定律。三条前提之一不成立，或者有 p 张 GPU 之外的参与者分担发送，这个每 GPU 下界就不再约束：</p>
+      <ul class="plain">
+        <li><b>压缩</b>：梯度量化、稀疏化让一条消息里每个元素不到一个完整值，发送字节数可以低于 <span class="tex">2(p-1)S/p</span>，代价是精度。</li>
+        <li><b>第 p+1 个参与者</b>：消息总数下界 2(p−1) 对中继进程同样成立（论文 Lemma 2），但每 GPU 的下界是把总量平摊到 p 个进程上得到的。交换机若能自己做加法，就分担了一半消息：每张 GPU 只需发 S、收 S，约是 ring 的一半，而且不再付出 2(p−1) 份延迟。</li>
+      </ul>
+    </div></details>
+  </div></details>
+
+  <h2>实验台</h2>
+  <p>默认是 4 张 GPU，每张一个长度为 4 的整数向量，每块 1 个元素。四块的完整和分别是 22、20、21、17。</p>
+</div>
+
+<section class="stage" id="lab" aria-label="Ring AllReduce 实验台">
+  <div class="stage-head">
+    <div role="group" aria-label="预设" id="presets"></div>
+    <form id="custom"><input id="customInput" aria-label="自定义输入：每张 GPU 一行，用分号隔开" spellcheck="false"><button class="chip" type="submit">载入</button></form>
+  </div>
+  <p class="err" id="err" hidden></p>
+  <div class="lab">
+    <div class="pane">
+      <h3>行 = GPU i，列 = 块 c · 格中数字 = 当前部分和</h3>
+      <div class="scroll"><div class="grid" id="grid"></div></div>
+      <div class="legend" aria-label="图例">
+        <span><i class="sw dot"></i>已加进来的 GPU（第 j 格 = GPU j）</span>
+        <span><i class="sw full"></i>完整和</span>
+        <span><i class="sw sent"></i>刚发出的块</span>
+        <span><i class="sw recv"></i>刚写入的块</span>
+      </div>
+      <div class="calc" id="calc"></div>
+    </div>
+    <div class="pane">
+      <h3>预测</h3>
+      <p class="qtext" id="qtext"></p>
+      <div class="choices" id="choices"></div>
+      <h3 style="margin-top:14px">环 · 箭头上是刚传的块号，+ 为累加，= 为覆盖</h3>
+      <svg class="ring" id="ring" viewBox="0 0 220 220" aria-hidden="true"></svg>
+    </div>
+  </div>
+  <div class="controls">
+    <button class="btn" id="bReset" title="重置">⟲</button>
+    <button class="btn" id="bBack" title="上一步 (←)">← 上一步</button>
+    <button class="btn primary" id="bNext" title="下一步 (→)">下一步 →</button>
+    <button class="btn" id="bPlay">播放到下一问</button>
+    <button class="btn" id="bEnd">跳到结尾</button>
+    <label class="toggle"><input type="checkbox" id="predict" checked> 先预测</label>
+    <span class="status" id="status" aria-live="polite"></span>
+    <span class="score" id="score"></span>
+  </div>
+</section>
+
+<div class="col">
+  <h2>实验一：reduce-scatter 的终点</h2>
+  <p>reduce-scatter 共 p−1 = 3 步。第 3 步之后，GPU 2 的哪一块是完整和？其余三张 GPU 呢？</p>
+  <div class="loadrow"><button class="chip" data-load="0" data-k="0">在实验台载入实验一（从头开始）</button></div>
+  <p>结果是四行各有一个青色格子，且不在同一列：GPU 0 持有块 1（= 20），GPU 1 持有块 2（= 21），GPU 2 持有块 3（= 17），GPU 3 持有块 0（= 22）。四个完整和恰好分在四张 GPU 上，这就是 ReduceScatter 的结果。</p>
+  <p>现在把实验台上看到的阶梯写成公式。记 <span class="tex">\color{#000001}{G_s}(\color{#000001}{i},\color{#000002}{c})</span> 为第 s 步结束后 GPU i 的第 c 块里已经累加进来的 GPU 集合，令 <span class="tex">d = (\color{#000001}{i}-\color{#000002}{c}) \bmod p</span> 为 GPU i 在块 c 的路线上排第几站。按水桶的路线，第 d 步桶到达 GPU i，此后 GPU i 不再收到块 c（reduce-scatter 阶段）：</p>
+  <div class="tex display">\big|\color{#000001}{G_s}(\color{#000001}{i},\color{#000002}{c})\big| = \begin{cases} d+1 &amp; d \le s\\ 1 &amp; d &gt; s\end{cases}\qquad (0 \le s \le p-1)</div>
+  <p>s = p−1 时每格都有 <span class="tex">d+1</span> 个贡献，只有 <span class="tex">d = p-1</span>，即 <span class="tex">\color{#000002}{c} = \color{#000001}{i}+1 \bmod p</span> 那一格是完整和。所以 reduce-scatter 结束时，GPU i 恰好持有第 <span class="tex">(\color{#000001}{i}+1)\bmod p</span> 块的完整和。</p>
+  <details class="more"><summary>谁持有哪一块，只是编号约定</summary><div class="body">
+    <p>库里的 ReduceScatter 是按 rank 编号分块的（NCCL 文档的说法是每个 rank 拿到与自己 rank 编号对应的一块），而环形算法自然结束时 GPU <span class="tex">\color{#000001}{i}</span> 持有的是第 <span class="tex">(\color{#000001}{i}+1)\bmod p</span> 块。两者只差一个平移：如果要求 GPU i 拿第 i 块，让第 1 步从“发第 i−1 块”开始即可。AllReduce 作为整体不受影响，因为 all-gather 之后每张 GPU 都有全部 p 块。</p>
+  </div></details>
+  <details class="more"><summary>只做一半也有用：ZeRO 与 FSDP</summary><div class="body">
+    <p>DDP 每步做一次完整的 allreduce，然后每张 GPU 都用全部梯度更新全部参数，优化器状态也各存一份。ZeRO（stage 2 起）和 PyTorch FSDP 换了一种用法：梯度只做 reduce-scatter，每张 GPU 只拿到 1/p 的梯度，只更新自己那 1/p 参数和优化器状态；需要完整参数时再做 all-gather。</p>
+    <p>通信量可以直接用上面的发送量公式算。一次 reduce-scatter 或 all-gather 每张 GPU 发 <span class="tex">(p-1)S/p</span>：</p>
+    <div class="tex display">\text{DDP: } \underbrace{2\cdot\tfrac{p-1}{p}S}_{\text{allreduce}}\qquad \text{参数全分片: } \underbrace{\tfrac{p-1}{p}S}_{\text{前向 AG}} + \underbrace{\tfrac{p-1}{p}S}_{\text{反向 AG}} + \underbrace{\tfrac{p-1}{p}S}_{\text{梯度 RS}} = 1.5\times \text{DDP}</div>
+    <p>只分片梯度和优化器状态时，RS 加一次 AG 与 DDP 一样多；参数也分片后，前向和反向各要把参数收集一次，多出一半通信，换来每张 GPU 只存 1/p 的模型状态。</p>
+  </div></details>
+  <p>其余格子呈阶梯状。例如 GPU 3 的块 2 只含 {2, 3}：块 2 的水桶第 1 步从 GPU 2 来到 GPU 3，第 2 步就被送走了，留在 GPU 3 的只是那时的部分和。按公式，<span class="tex">d = (3-2)\bmod 4 = 1</span>，贡献数 <span class="tex">d+1 = 2</span>。这些“过期”的部分和不会再被用到，all-gather 会把它们全部覆盖。</p>
+  <p>十进制位的例子让贡献直接写在数字里：3 张 GPU，GPU j 的数据是 1…6 乘以 <span class="tex">10^{\color{#000001}{j}}</span>，所以一个和的个位来自 GPU 0、十位来自 GPU 1、百位来自 GPU 2。p = 3 时 reduce-scatter 只有 2 步。第 2 步之后，GPU 2 的块 1 里缺哪张 GPU 的贡献？</p>
+  <div class="loadrow"><button class="chip" data-load="1" data-k="0">在实验台载入十进制位的例子（从头开始）</button></div>
+  <p>块 1 的水桶从 GPU 1 出发，第 1 步到 GPU 2，第 2 步就离开、到了 GPU 0。所以第 2 步之后 GPU 0 的块 1 是完整的 333、444；GPU 2 的块 1 停在 330、440，个位为 0，缺的正是 GPU 0。</p>
+
+  <h2>实验二：all-gather 只覆盖</h2>
+  <p>换成 5 张 GPU，从 reduce-scatter 结束（第 4 步之后）开始，all-gather 是第 5–8 步。第 7 步之后，GPU 4 上有几块是完整和？第 6 步里 GPU 4 的哪一块被覆盖？</p>
+  <div class="loadrow"><button class="chip" data-load="3" data-k="4">在实验台载入实验二（p = 5，从第 4 步之后开始）</button></div>
+  <p>all-gather 每一步只是覆盖：每张 GPU 把上一步刚收到的完整块传给右邻，所以 all-gather 第 u 步之后每张 GPU 有 u+1 块完整，第 7 步（u = 3）之后是 4 块。第 6 步里 GPU 4 收到的是 GPU 3 发的块 <span class="tex">\color{#000002}{c_6}(3) = (3-6+1) \bmod 5 = 3</span>，它覆盖了 GPU 4 上那个过期的部分和。整个后半程<b>没有任何加法</b>。</p>
+  <p>这有一个容易忽略的后果：每一块的和只被算了一次。回到默认的 4 张 GPU，以块 1 为例，它在 reduce-scatter 中的路线是 GPU 1 → 2 → 3 → 0，部分和依次是</p>
+  <div class="tex display">9 \;\xrightarrow{+3}\; 12 \;\xrightarrow{+7}\; 19 \;\xrightarrow{+1}\; \color{#000003}{20}</div>
+  <p>之后四张 GPU 拿到的都是这个 20 的拷贝。换成浮点数，加法顺序不同结果可能差最后几位，但这里所有 GPU 拿到的是同一次求和的拷贝，结果逐位相同。数据并行要求各 GPU 的参数永远一致，靠的就是这一点。</p>
+  <details class="more"><summary>代价：结果依赖 p 和环的顺序</summary><div class="body">
+    <p>块 c 的求和顺序是从 GPU c 开始沿环一路加下去。不同的块顺序不同，换一个 p、换一种环的排列、或换成 tree 算法，同一个梯度的浮点和就可能在最后几位不同。所以“同一次运行内各 GPU 一致”是有保证的，“跨 GPU 数、跨算法逐位可复现”则没有。需要严格可复现的训练，通常要固定通信算法和拓扑。</p>
+  </div></details>
+
+  <h2>实验三：α-β 模型——ring 和 tree 谁快</h2>
+  <p>发送量只说了一半。每一步通信还有固定开销：启动、同步、走一遍链路的延迟。最常用的模型把发送 n 字节的时间写成 <span class="tex">\color{#000004}{\alpha} + n/\beta</span>：α 是每条消息的延迟，β 是带宽。这和 Roofline 模型的思路一样，都是用两个参数的代价模型抓住主要矛盾。</p>
+  <p>ring 有 <span class="tex">2(p-1)</span> 步，每步传 <span class="tex">S/p</span>。作为对照，取一个朴素的二项树（binomial tree，模型）：每一轮一半仍在参与的 GPU 把整个向量发给搭档并相加，<span class="tex">\lceil\log_2 p\rceil</span> 轮归约到根，再原路广播回去又是 <span class="tex">\lceil\log_2 p\rceil</span> 轮，每轮传整个 S：</p>
+  <div class="tex display">\begin{aligned} T_{\text{ring}} &amp;= 2(p-1)\Big(\color{#000004}{\alpha} + \frac{S}{p\beta}\Big)\\ T_{\text{tree}} &amp;= 2\lceil\log_2 p\rceil\Big(\color{#000004}{\alpha} + \frac{S}{\beta}\Big)\end{aligned}</div>
+  <p>两项各有胜负：ring 的延迟项随 p 线性增长，tree 只是 log p；ring 的带宽项 <span class="tex">2\tfrac{p-1}{p}\tfrac{S}{\beta}</span> 几乎与 p 无关，tree 的随 log p 增长。令 <span class="tex">L=\lceil\log_2 p\rceil</span>，两者相等的消息大小是</p>
+  <div class="tex display">S^{*} \;=\; \frac{p-1-L}{\,L - \frac{p-1}{p}\,}\;\alpha\beta\qquad\Longrightarrow\qquad S &gt; S^{*}\ \text{用 ring},\quad S &lt; S^{*}\ \text{用 tree}</div>
+  <p>p = 8 时 <span class="tex">S^* = \tfrac{32}{17}\alpha\beta \approx 1.88\,\alpha\beta</span>。拿一组示意参数 α = 5 μs、β = 50 GB/s（αβ = 250 KB），p = 8 的分界大约在 470 KB。几百 MB 的梯度远在分界右边，ring 稳赢；几 KB 的小张量在左边，2(p−1) 次延迟就成了主要开销。</p>
+  <div class="plotbox">
+    <div class="head"><h3 style="margin:0">T / α 随 S / αβ 变化（双对数，模型）</h3><span id="plotChips" role="group" aria-label="GPU 数"></span></div>
+    <div id="plotQ" hidden><p class="qtext" id="plotQText"></p><div class="choices" id="plotChoices" style="grid-template-columns:repeat(auto-fill,minmax(88px,1fr))"></div></div>
+    <p class="status" id="plotStatus" aria-live="polite" style="margin:4px 0"></p>
+    <svg class="plot" id="plot" viewBox="0 0 360 230" role="img" aria-label="ring 与二项树的 α-β 代价曲线"></svg>
+  </div>
+  <details class="more"><summary>分界随 p 怎样移动</summary><div class="body">
+    <p>看 <span class="tex">S^*</span> 的分子 <span class="tex">p-1-L</span>：它是 ring 比 tree 多付的延迟份数。ring 的延迟项随 p 线性增长，tree 的只随 <span class="tex">\lceil\log_2 p\rceil</span> 增长，所以 p 沿 2 的幂增大时，ring 需要更大的消息才能把多付的延迟赚回来。<span class="tex">L</span> 是向上取整的：p 刚越过一个 2 的幂时，tree 一下子多出一轮：p 和 L 同时加 1，分子 <span class="tex">p-1-L</span> 持平，分母 <span class="tex">L-\frac{p-1}{p}</span> 却大了约 1，分界就回落一截。</p>
+  </div></details>
+  <details class="more"><summary>真实的 tree 没这么差</summary><div class="body">
+    <p>上面的 tree 每步都传整个 S，是最朴素的写法。实际实现会把消息切成很多小段做流水线，带宽项能接近 <span class="tex">2S/\beta</span> 级别，而延迟仍保持 log p 量级。NCCL 自 2019 年前后加入了 double binary tree：两棵互补的二叉树各负责一半数据，让每个节点在两棵树里的角色互补、链路都被用上。所以“大消息用 ring、小消息用 tree”只是这个模型给出的倾向，不是库的确切规则。</p>
+    <details class="more"><summary>NCCL 怎样选算法（概述）</summary><div class="body">
+      <p>NCCL 实现了 ring、tree 等多种算法和若干传输协议，运行时依据消息大小、GPU 数和检测到的拓扑，用内部的性能模型估计各算法耗时后选择；环境变量 <code>NCCL_ALGO</code> 可以强制指定。具体阈值随版本和硬件变化，这里不作数值上的断言。</p>
+    </div></details>
+  </div></details>
+  <p>换成 8 张 GPU：跑完整个 allreduce，每张 GPU 一共发出多少个 S？累计耗时里有几份 α？</p>
+  <div class="loadrow"><button class="chip" data-load="2">在实验台载入 p = 8</button></div>
+  <p>一共 14 步，每步每张 GPU 的发送量 <span class="tex">\color{#000004}{V}</span> 增加 S/8，结束时是 1.75 S，与带宽项一致；累计耗时是 <span class="tex">14\big(\color{#000004}{\alpha} + \tfrac{S}{8\beta}\big)</span>，其中 14 份 α 就是延迟项。</p>
+
+  <h2>小结</h2>
+  <p class="takeaway">Ring AllReduce = 沿环“发刚收到的那块”，前 p−1 步相加（reduce-scatter），后 p−1 步覆盖（all-gather）。每张 GPU 发 2(p−1)/p · S，恰好是下界。</p>
+  <div class="tex display">\color{#000002}{c_s}(\color{#000001}{i}) = (\color{#000001}{i}-s+1)\bmod p,\qquad \color{#000004}{V} = 2(p-1)\tfrac{S}{p},\qquad T_{\text{ring}} = 2(p-1)\Big(\color{#000004}{\alpha}+\tfrac{S}{p\beta}\Big)</div>
+  <p>三个实验分别对应三条性质：前半程把 p 个完整和均匀分到 p 张 GPU 上；后半程只抄不加，所以结果逐位一致；带宽项几乎与 p 无关，代价是 2(p−1) 份延迟。</p>
+
+  <h2>接下来</h2>
+  <p>延迟项 <span class="tex">2(p-1)\color{#000004}{\alpha}</span> 随 GPU 数线性增长：上千张 GPU 时每次 allreduce 光延迟就有几千个 α。大规模训练因此改用 tree 或分层算法，并把许多小张量合并成大桶再通信。</p>
+  <p>α-β 模型假设环上每条链路一样快，真实集群却是分层的：节点内是 NVLink，节点间是 InfiniBand 或以太网，带宽差一个数量级。分层 allreduce 先在节点内 reduce-scatter，再只在对应分片之间跨节点 allreduce，最后在节点内 all-gather，慢链路只承载 1/(每节点 GPU 数) 的数据。</p>
+  <p>求和本身也可以交给网络：交换机内归约（如 InfiniBand SHARP）让每张 GPU 只上行、下行各一次，绕开 GPU 之间的接力。</p>
+
+  <!-- generated by courses/build_nav.py from the course manifest; do not hand-edit -->
+  <nav class="dag" aria-label="课程图"><!--DAGNAV--><div class="row"><span class="lbl">前置</span><span class="none">无，可以直接开始</span></div><div class="row"><span class="lbl">后续</span><span class="none">暂无</span></div><div class="row"><span class="lbl">课程图</span><a href="https://claude.ai/artifact/FxDeziXqgbNXEhuMeZNNKV">GPU 课程</a></div><!--/DAGNAV--></nav>
+</div>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
+<script id="logic">
+// ---- pure logic: no DOM. Extract this block and run it in node; selfTest() checks it against the oracle. ----
+const P8 = Array.from({length:8},(_,g)=>Array.from({length:8},(_,c)=>((3*g+5*c)%9)+1).join(' ')).join('; ');
+const PRESETS=[
+  {name:'p = 4（默认）', src:'3 1 4 1; 5 9 2 6; 5 3 6 8; 9 7 9 2'},
+  {name:'p = 3 · 十进制位', src:'1 2 3 4 5 6; 10 20 30 40 50 60; 100 200 300 400 500 600'},
+  {name:'p = 8', src:P8},
+  {name:'p = 5', src:'2 7 1 8 2; 8 1 8 2 8; 4 5 9 0 4; 5 2 3 5 3; 6 0 2 8 7'},
+];
+const mod=(a,p)=>((a%p)+p)%p;
+const popcount=x=>{let n=0;for(;x;x&=x-1)n++;return n};
+function parseInput(src){
+  const rows=String(src).split(/[;\n|]/).map(s=>s.trim()).filter(Boolean);
+  if(rows.length<2) throw new Error('至少要 2 张 GPU：每张 GPU 的向量之间用分号隔开，例如 1 2; 3 4');
+  if(rows.length>8) throw new Error('最多 8 张 GPU，现在是 '+rows.length+' 张');
+  const data=rows.map((r,i)=>r.split(/[\s,]+/).filter(Boolean).map(x=>{
+    if(!/^-?\d+$/.test(x)) throw new Error('GPU '+i+' 里的 “'+x+'” 不是整数');
+    const v=parseInt(x,10); if(Math.abs(v)>9999) throw new Error('GPU '+i+' 里的 '+x+' 太大，请用绝对值 ≤ 9999 的整数');
+    return v; }));
+  const p=rows.length, n=data[0].length;
+  data.forEach((v,i)=>{ if(v.length!==n) throw new Error('GPU '+i+' 有 '+v.length+' 个元素，GPU 0 有 '+n+' 个；每张 GPU 的向量必须一样长'); });
+  if(n===0||n%p) throw new Error('向量长度 '+n+' 不能被 GPU 数 '+p+' 整除，没法切成 '+p+' 块');
+  const m=n/p; if(m>3) throw new Error('每块最多 3 个元素（现在是 '+m+' 个），请缩短向量');
+  return {p,m,n,data};
+}
+const cloneCells=cells=>cells.map(row=>row.map(c=>({v:[...c.v],mask:c.mask})));
+// trace: operational rule only ("step 1: send own chunk i; afterwards send the chunk received last step";
+// add during the first p-1 steps, overwrite during the last p-1). states[k].move = what moves k -> k+1.
+function trace(inp){
+  const {p,m,data}=inp, L=2*(p-1);
+  let cells=data.map((vec,i)=>Array.from({length:p},(_,c)=>({v:vec.slice(c*m,c*m+m),mask:1<<i})));
+  const sent=Array(p).fill(0), states=[]; let lastRecv=null;
+  for(let k=0;k<L;k++){
+    const phase=k<p-1?'rs':'ag';
+    const move=Array.from({length:p},(_,i)=>({from:i,to:(i+1)%p,c:k===0?i:lastRecv[i],op:phase==='rs'?'add':'copy'}));
+    states.push({k,phase,cells:cloneCells(cells),sent:[...sent],move});
+    const next=cloneCells(cells);
+    for(const mv of move){
+      const src=cells[mv.from][mv.c], dst=next[mv.to][mv.c];
+      if(mv.op==='add'){ if(dst.mask&src.mask) throw new Error('重复累加'); dst.v=dst.v.map((x,j)=>x+src.v[j]); dst.mask|=src.mask; }
+      else { dst.v=[...src.v]; dst.mask=src.mask; }
+      sent[mv.from]+=m;
+    }
+    lastRecv=Array(p); move.forEach(mv=>{lastRecv[mv.to]=mv.c});
+    cells=next;
+  }
+  states.push({k:L,phase:'done',cells,sent:[...sent],move:null});
+  return {p,m,n:p*m,L,states};
+}
+const fullMask=p=>(1<<p)-1;
+const fullCount=(st,i,p)=>st.cells[i].filter(c=>c.mask===fullMask(p)).length;
+// prediction schedule: aggregate questions first (do not advance), then a few informative steps; the rest auto-play.
+// kinds: 'cell' = click a chunk in row gpu; 'count' = how many contributors in cell; 'full' = how many complete chunks on gpu;
+// 'gpu' = which GPU (q.choices); 'vol' = how many S each GPU sends (q.choices).
+// The asked GPU / step depend on p, so every preset asks for different answers.
+const fmtV=x=>+x.toFixed(3)+' S';
+function questions(T){
+  const {p,states,L,n}=T, Q={}, F=fullMask(p);
+  const add=(k,q)=>{ if(k<0||k>=L) return; Q[k]=Q[k]||[]; if(q.advance&&Q[k].some(x=>x.advance)) return; Q[k].push(q); };
+  const rsEnd=states[p-1];
+  { const g=mod(p-2,p), a=rsEnd.cells[g].findIndex(c=>c.mask===F);
+    add(0,{id:'agg',kind:'cell',gpu:g,advance:false,ans:a,
+      text:'先看全局：reduce-scatter 共 '+(p-1)+' 步。结束时 GPU '+g+' 的哪一块是完整和？',
+      msg:'GPU '+g+' 最终持有块 ('+g+' + 1) mod '+p+' = '+a+'：块 '+a+' 的水桶从 GPU '+a+' 出发，走 '+(p-1)+' 站，最后一站是 GPU '+g}); }
+  // total send volume: only for larger rings (the prose quotes the p = 4 value before the stepper)
+  if(p>=5){ const v=states[L].sent[0]/n, opts=[(p-1)/p,1,2*(p-1)/p,2,p-1].sort((a,b)=>a-b);
+    add(0,{id:'vol',kind:'vol',advance:false,ans:v,choices:opts.map(x=>[x,fmtV(x)]),
+      text:'跑完整个 allreduce，每张 GPU 一共发出多少数据？（S = 每张 GPU 的向量字节数）',
+      msg:'2(p−1) = '+L+' 步，每步发一块 S/'+p+'：V = '+L+'·S/'+p+' = '+fmtV(v)}); }
+  // stale cell: GPU p-1, chunk 1 sits d = p-2 stations down chunk 1's route, so it ends reduce-scatter with p-1 contributions (not 1, not p)
+  if(p>=4){ const g=p-1,c=1,d=mod(g-c,p); add(1,{id:'stale',kind:'count',gpu:g,chunk:c,advance:false,ans:popcount(states[p-1].cells[g][c].mask),
+    text:'reduce-scatter 结束后（第 '+(p-1)+' 步之后），GPU '+g+' 的块 '+c+' 里有几张 GPU 的贡献？',
+    msg:'GPU '+g+' 在块 '+c+' 的路线上排第 d = ('+g+' − '+c+') mod '+p+' = '+d+' 站，第 '+d+' 步之后不再收到块 '+c+'，贡献数 d+1 = '+(d+1)}); }
+  else if(p===3){ // the same partial cell, asked as "whose contribution is missing" so the decimal digits can confirm it
+    const g=p-1,c=1, miss=[...Array(p).keys()].filter(j=>!(rsEnd.cells[g][c].mask>>j&1));
+    add(0,{id:'miss',kind:'gpu',gpu:g,chunk:c,advance:false,ans:miss[0],choices:[...Array(p).keys()].map(j=>[j,'GPU '+j]),
+      text:'第 '+(p-1)+' 步（reduce-scatter 结束）之后，GPU '+g+' 的块 '+c+' 里缺哪张 GPU 的贡献？',
+      msg:'块 '+c+' 的水桶从 GPU '+c+' 出发，第 1 步到 GPU '+g+'，第 2 步就去了 GPU '+mod(g+1,p)+'，GPU '+g+' 手里的部分和缺 GPU '+miss[0]}); }
+  // two steps ahead: which chunk does GPU p-1 send in step 3? It is what its left neighbour sends in step 2, not what stands out in its own row.
+  if(p>=4){ const g=p-1, a=states[2].move[g].c;
+    add(1,{id:'s3',kind:'cell',gpu:g,advance:false,ans:a,text:'第 3 步：GPU '+g+' 会发出哪一块？',
+      msg:'第 2 步 GPU '+(g-1)+' 把块 '+a+' 发给 GPU '+g+'，第 3 步 GPU '+g+' 就把它发出去：c₃('+g+') = ('+g+' − 2) mod '+p+' = '+a}); }
+  // all-gather: after u steps every GPU has u+1 complete chunks; ask about u = p-2 so the answer is p-1 (never p, never the visible 1)
+  if(p>=3){ const g=p-1, u=p-2, a=fullCount(states[p-1+u],g,p);
+    add(p-1,{id:'ag2',kind:'full',gpu:g,advance:false,ans:a,text:'all-gather 第 '+u+' 步（第 '+(p-1+u)+' 步）结束后，GPU '+g+' 上有几块是完整和？',
+      msg:'all-gather 每一步给每张 GPU 多覆盖进一块完整和：1 + '+u+' = '+a+' 块'}); }
+  if(p>=4){ const g=p-1, k=p, c=states[k].move.find(mv=>mv.to===g).c;
+    add(k,{id:'ag1',kind:'cell',gpu:g,advance:true,ans:c,text:'第 '+(p+1)+' 步（all-gather 第 2 步）：GPU '+g+' 的哪一块会被覆盖？',
+      msg:'GPU '+(g-1)+' 发块 c('+(g-1)+') = ('+(g-1)+' − '+p+') mod '+p+' = '+c+'，覆盖 GPU '+g+' 上过期的部分和'}); }
+  return Q;
+}
+// α-β model, in units: x = S/(αβ), T/α
+const ceilLog2=p=>Math.ceil(Math.log2(p)-1e-12);
+const costRing=(p,x)=>2*(p-1)*(1+x/p);
+const costTree=(p,x)=>2*ceilLog2(p)*(1+x);
+const crossover=p=>{ const L=ceilLog2(p); return Math.max(0,(p-1-L)/(L-(p-1)/p)); };
+// plot prediction: going from p0 to p1 GPUs, does S* move left or right?
+const plotAnswer=(p0,p1)=>crossover(p1)>crossover(p0)?'右':'左';
+
+function mulberry32(a){ return function(){ a|=0; a=a+0x6D2B79F5|0; let t=Math.imul(a^a>>>15,1|a); t=t+Math.imul(t^t>>>7,61|t)^t; return ((t^t>>>14)>>>0)/4294967296; }; }
+function checkTrace(inp,tag){
+  const fail=msg=>{ throw new Error('['+tag+'] '+msg); };
+  const {p,m,n,data}=inp, T=trace(inp), F=fullMask(p);
+  if(T.states.length!==2*(p-1)+1) fail('步数');
+  // oracle: column sums straight from the input
+  const colsum=Array.from({length:n},(_,x)=>data.reduce((a,v)=>a+v[x],0));
+  const fin=T.states[T.L];
+  for(let i=0;i<p;i++) for(let c=0;c<p;c++){
+    const cell=fin.cells[i][c]; if(cell.mask!==F) fail('终态 mask '+i+','+c);
+    for(let j=0;j<m;j++) if(cell.v[j]!==colsum[c*m+j]) fail('终态值 GPU '+i+' 块 '+c);
+  }
+  // closed form for the chunk index, both halves
+  T.states.slice(0,T.L).forEach(st=>st.move.forEach(mv=>{ if(mv.c!==mod(mv.from-st.k,p)) fail('c_s(i) 公式 k='+st.k); }));
+  // contribution-count formula during reduce-scatter
+  for(let s=0;s<=p-1;s++) for(let i=0;i<p;i++) for(let c=0;c<p;c++){
+    const d=mod(i-c,p), want=d<=s?d+1:1; if(popcount(T.states[s].cells[i][c].mask)!==want) fail('|G_s| 公式 s='+s);
+  }
+  // after reduce-scatter: exactly one complete chunk per GPU, chunk (i+1) mod p
+  for(let i=0;i<p;i++){ const st=T.states[p-1]; const fc=st.cells[i].map((c,j)=>c.mask===F?j:-1).filter(j=>j>=0);
+    if(fc.length!==1||fc[0]!==(i+1)%p) fail('RS 结束时 GPU '+i); }
+  // all-gather: u steps in, every GPU has u+1 complete chunks
+  for(let u=0;u<=p-1;u++) for(let i=0;i<p;i++) if(fullCount(T.states[p-1+u],i,p)!==u+1) fail('AG 完整块数');
+  // send volume = 2(p-1)/p * S for every GPU; total = Patarasuk-Yuan bound 2(p-1) * n
+  if(fin.sent.some(x=>x!==2*(p-1)*m)) fail('发送量'); if(fin.sent.reduce((a,b)=>a+b,0)!==2*(p-1)*n) fail('总量');
+  if(Math.abs(fin.sent[0]/n-2*(p-1)/p)>1e-12) fail('V/S');
+  // question schedule: answers valid, at most 6, and the answer is not readable from state k
+  const Q=questions(T); let nq=0;
+  const rowPop=(st,g)=>st.cells[g].map(c=>popcount(c.mask));
+  for(const ks in Q){ const k=+ks; for(const q of Q[ks]){ nq++;
+    if(q.kind==='cell'&&!(q.ans>=0&&q.ans<p)) fail('问题答案越界 '+q.id);
+    if((q.kind==='count'||q.kind==='full')&&!(q.ans>=1&&q.ans<=p)) fail('问题答案越界 '+q.id);
+    if(q.choices){ const vs=q.choices.map(c=>c[0]); if(vs.filter(v=>v===q.ans).length!==1||new Set(vs).size!==vs.length) fail('选项 '+q.id); }
+    if(q.id==='agg'&&T.states[0].cells.some(r=>r.some(c=>c.mask===F))) fail('agg 泄露');
+    if(q.id==='agg'&&q.ans!==mod(q.gpu+1,p)) fail('agg 与 (i+1) mod p 不符');
+    if(q.id==='vol'&&Math.abs(q.ans-2*(p-1)/p)>1e-12) fail('vol 与 2(p-1)/p 不符');
+    if(q.id==='stale'){ if(q.ans===1||q.ans===p) fail('stale 平凡：答案是 1 或 p'); if(popcount(T.states[k].cells[q.gpu][q.chunk].mask)===q.ans) fail('stale 泄露'); if(q.ans!==mod(q.gpu-q.chunk,p)+1) fail('stale 与 |G_s| 公式不符'); }
+    if(q.id==='miss'){ const end=T.states[p-1].cells[q.gpu][q.chunk].mask; if(popcount(end)!==p-1||(end>>q.ans&1)) fail('miss 答案');
+      if(T.states[k].cells[q.gpu][q.chunk].mask!==(1<<q.gpu)) fail('miss 泄露'); }
+    if(q.id==='s3'){ if(q.ans!==mod(q.gpu-2,p)) fail('s3 与 c_s(i) 不符'); const pc=rowPop(T.states[k],q.gpu), mx=Math.max(...pc);
+      if(pc[q.ans]===mx&&pc.filter(x=>x===mx).length===1) fail('s3 泄露：答案是行内唯一贡献最多的格子'); }
+    if(q.id==='ag1'){ const a=T.states[k].cells[q.gpu][q.ans], b=T.states[k+1].cells[q.gpu][q.ans]; if(a.mask===F||b.mask!==F) fail('ag1 泄露');
+      if(T.states[k].cells[q.gpu].filter(c=>c.mask!==F).length<2) fail('ag1 泄露：行内只剩一个不完整的格子'); }
+    if(q.id==='ag2'){ if(fullCount(T.states[k],q.gpu,p)===q.ans) fail('ag2 泄露'); if(q.ans>=p) fail('ag2 平凡：答案是 p（已到终态）'); }
+    if(q.kind==='cell'&&q.ans===q.gpu) fail(q.id+' 平凡：答案就是自己的编号');
+  } }
+  if(nq>6) fail('问题太多 '+nq);
+  if(!Q[0]||Q[0][0].advance) fail('第一个问题必须是不前进的全局问题');
+  return T;
+}
+function selfTest(){
+  let cases=0;
+  const Ts=PRESETS.map((pr,j)=>{ cases++; return checkTrace(parseInput(pr.src),'preset '+j); });
+  const rnd=mulberry32(20261110);
+  for(let t=0;t<300;t++){
+    const p=2+Math.floor(rnd()*7), m=1+Math.floor(rnd()*3);
+    const data=Array.from({length:p},()=>Array.from({length:p*m},()=>Math.floor(rnd()*101)-50));
+    checkTrace(parseInput(data.map(v=>v.join(' ')).join('; ')),'random '+t); cases++;
+  }
+  // parser errors are actionable
+  for(const bad of ['1 2 3','1 2; 3','1 2 3; 4 5 6','1 x; 2 3']){ let ok=false; try{parseInput(bad)}catch(e){ok=/GPU|整除|至少/.test(e.message)} if(!ok) throw new Error('解析错误信息: '+bad); }
+  // ---- every number the prose quotes ----
+  const eq=(a,b,what)=>{ if(JSON.stringify(a)!==JSON.stringify(b)) throw new Error('正文数字不符: '+what+' 得到 '+JSON.stringify(a)+' 应为 '+JSON.stringify(b)); };
+  const D=Ts[0], F4=fullMask(4);
+  eq([D.p,D.m,D.L],[4,1,6],'默认 p=4, 每块 1 个元素, 6 步');
+  eq(D.states[D.L].cells[0].map(c=>c.v[0]),[22,20,21,17],'四块完整和');
+  eq([0,1,2,3].map(i=>{const r=D.states[3].cells[i];const j=r.findIndex(c=>c.mask===F4);return [j,r[j].v[0]]}),[[1,20],[2,21],[3,17],[0,22]],'实验一 第 3 步后各 GPU 持有的完整块');
+  eq(D.states[3].cells[3][2].mask,(1<<2)|(1<<3),'GPU 3 块 2 = {2,3}');
+  eq([mod(3-2,4)+1],[2],'d+1 = 2');
+  eq([popcount(D.states[1].cells[3][1].mask),popcount(D.states[3].cells[3][1].mask)],[1,3],'stale 问题: GPU 3 块 1 在第 1 步后 1 个贡献, RS 结束时 3 个');
+  // chunk 1 route GPU 1 -> 2 -> 3 -> 0 with partial sums 9, 12, 19, 20
+  eq([0,1,2,3].map(s=>{const g=(1+s)%4; return [g,D.states[s].cells[g][1].v[0]]}),[[1,9],[2,12],[3,19],[0,20]],'块 1 的累加路线');
+  eq([4,5,6].map(k=>fullCount(D.states[k],0,4)),[2,3,4],'实验二 第 4/5/6 步后完整块数');
+  eq(Object.values(questions(D)).flat().length,5,'默认例子 5 个问题');
+  eq(Object.values(questions(D)).flat().map(q=>[q.id,q.ans]),[['agg',3],['stale',3],['s3',1],['ag2',3],['ag1',2]],'默认例子的问题与答案');
+  eq([D.states[3].cells[2].findIndex(c=>c.mask===F4)],[3],'实验一 正文问题: GPU 2 持有块 3');
+  eq(D.states[D.L].sent[0]/D.n,1.5,'p=4: 1.5 S');
+  const E=Ts[1]; eq([E.p,E.m],[3,2],'十进制位 p=3, 每块 2 个');
+  eq(E.states[2].cells[0][1].v,[333,444],'GPU 0 块 1 = 333,444'); eq(E.states[2].cells[0][1].mask,7,'完整');
+  eq(E.states[2].cells[2][1].v,[330,440],'GPU 2 块 1 = 330,440'); eq(E.states[2].cells[2][1].mask,6,'缺 GPU 0');
+  eq([1,2].map(s=>[(1+s)%3,popcount(E.states[s].cells[(1+s)%3][1].mask)]),[[2,2],[0,3]],'块 1 的水桶: 第 1 步到 GPU 2, 第 2 步到 GPU 0');
+  eq(Object.values(questions(E)).flat().map(q=>[q.id,q.ans]),[['agg',2],['miss',0],['ag2',2]],'十进制位例子的问题与答案');
+  const P=Ts[2]; eq([P.p,P.L,P.states[P.L].sent[0]/P.n],[8,14,1.75],'p=8: 14 步, 1.75 S');
+  eq(Object.values(questions(P)).flat().map(q=>[q.id,q.ans]),[['agg',7],['vol',1.75],['stale',7],['s3',5],['ag2',7],['ag1',6]],'p=8 的问题与答案');
+  const G=Ts[3]; eq([G.p,G.L],[5,8],'实验二 p=5: all-gather 是第 5–8 步');
+  const QG=questions(G); eq([QG[4].map(q=>[q.id,q.gpu,q.ans]),QG[5].map(q=>[q.id,q.gpu,q.ans])],[[['ag2',4,4]],[['ag1',4,3]]],'实验二的两问: 第 7 步后 GPU 4 有 4 块完整, 第 6 步 GPU 4 的块 3 被覆盖');
+  eq([fullCount(G.states[7],4,5),G.states[5].move[3].c,mod(3-6+1,5)],[4,3,3],'实验二 正文: u=3 时 4 块, c_6(3)=3');
+  // every preset asks for different answers: no shared question id has the same answer in two presets
+  const QA=Ts.map(t=>Object.fromEntries(Object.values(questions(t)).flat().map(q=>[q.id,q.ans])));
+  for(let a=0;a<QA.length;a++) for(let b=a+1;b<QA.length;b++){
+    if(JSON.stringify(QA[a])===JSON.stringify(QA[b])) throw new Error('预设 '+a+' 与 '+b+' 的问题完全相同');
+    for(const id in QA[a]) if(id in QA[b]&&QA[a][id]===QA[b][id]) throw new Error('预设 '+a+' 与 '+b+' 的问题 '+id+' 答案相同: '+QA[a][id]); }
+  eq([4,64].map(p=>p-1),[3,63],'朴素做法 GPU 0 收 (p-1)S: 3S / 63S');
+  eq(crossover(8).toFixed(2),'1.88','S*(8)'); eq(Math.abs(crossover(8)-32/17)<1e-12,true,'S*(8)=32/17');
+  eq([2,3,4,5,6,7,8,9,10].map(e=>crossover(2**e)).every((x,j,arr)=>j===0||x>arr[j-1]),true,'S* 在 p=2^k 上递增');
+  eq([crossover(5)<crossover(4),crossover(9)<crossover(8)],[true,true],'非 2 的幂时 S* 回落');
+  eq(Math.round(crossover(8)*250),471,'p=8, αβ=250KB 时约 470 KB'); eq(Math.round(5e-6*50e9),250000,'αβ = 250 KB');
+  eq(Math.abs(costRing(8,crossover(8))-costTree(8,crossover(8)))<1e-9,true,'S* 处两式相等');
+  eq([3,6,64].map(p=>(3*(p-1)/p)/(2*(p-1)/p)),[1.5,1.5,1.5],'参数全分片 = 1.5×DDP');
+  eq([plotAnswer(8,64),plotAnswer(64,512),plotAnswer(512,8),plotAnswer(8,512),plotAnswer(8,9)],['右','右','左','右','左'],'α-β 图预测: S* 移动方向');
+  eq([8,64,512].map(p=>p-1-ceilLog2(p)),[4,57,502],'S* 分子 p-1-L'); eq([4,8,16].map(p=>(p-1-ceilLog2(p))===(p-ceilLog2(p+1))),[true,true,true],'越过 2 的幂时分子持平');
+  eq([8,64,512].map(p=>ceilLog2(p)),[3,6,9],'L = log2 p');
+  eq([P.L,P.p],[14,8],'p=8 累计耗时 14(α + S/8β)');
+  eq(((4-1)/1)/((2*(4-1)/4)),2,'ring 比朴素快 p/2 (p=4)');
+  return 'selfTest OK: '+cases+' traces ('+PRESETS.length+' presets + 300 random p∈[2,8], m∈[1,3]); prose numbers verified';
+}
+</script>
+<script>
+const $=s=>document.querySelector(s);
+const TEXCOL={'#000001':'var(--blue)','#000002':'var(--yellow)','#000003':'var(--teal)','#000004':'var(--red)'};
+function renderTex(){
+  document.querySelectorAll('.tex').forEach(el=>{
+    const tex=el.dataset.src||el.textContent; el.dataset.src=tex;
+    if(window.katex){ try{ katex.render(tex,el,{output:'mathml',colorIsTextColor:true,displayMode:el.classList.contains('display'),throwOnError:false});
+      el.querySelectorAll('[mathcolor]').forEach(n=>{const c=TEXCOL[n.getAttribute('mathcolor').toLowerCase()]; if(c){n.removeAttribute('mathcolor'); n.style.color=c;}}); return; }catch(e){} }
+    el.textContent=tex;
+  });
+}
+$('#openAll').addEventListener('click',()=>document.querySelectorAll('details.more').forEach(d=>d.open=true));
+$('#closeAll').addEventListener('click',()=>document.querySelectorAll('details.more').forEach(d=>d.open=false));
+
+let T,Q,k=0,qpos=0,first={},plotFirst={},flash=null,playTimer=null,srcNow='';
+const presetBox=$('#presets');
+PRESETS.forEach((p,j)=>{const b=document.createElement('button');b.className='chip';b.textContent=p.name;b.dataset.p=j;b.addEventListener('click',()=>load(p.src));presetBox.append(b,' ')});
+document.querySelectorAll('[data-load]').forEach(b=>b.addEventListener('click',()=>{load(PRESETS[+b.dataset.load].src,+(b.dataset.k||0));$('#lab').scrollIntoView({behavior:'smooth',block:'start'})}));
+$('#custom').addEventListener('submit',e=>{e.preventDefault();load($('#customInput').value)});
+
+function load(src,k0=0){
+  stopPlay();
+  let inp; try{ inp=parseInput(src); }catch(err){ const e=$('#err'); e.textContent=err.message; e.hidden=false; return; }
+  $('#err').hidden=true; $('#customInput').value=src; srcNow=src; T=trace(inp); Q=questions(T); k=Math.min(k0,T.L); qpos=0; clearStepperScore(); flash=null;
+  presetBox.querySelectorAll('.chip').forEach(b=>b.setAttribute('aria-pressed',String(PRESETS[+b.dataset.p].src===src)));
+  render();
+}
+// the α-β plot keeps its own score (plotFirst); reloading or resetting the stepper clears only the stepper's
+function clearStepperScore(){ first={}; }
+const curQ=()=>{ const qs=Q[k]||[]; return qs[qpos]||null; };
+// after an advancing answer the reveal (arrows, highlights) is shown first; the next question appears only on the next → press,
+// so the highlights of the move just revealed can never hint at the pending answer.
+const revealing=()=>!!(flash&&flash.advanced);
+const predicting=()=>$('#predict').checked&&k<T.L&&!!curQ()&&!revealing();
+const pendingAfterReveal=()=>revealing()&&$('#predict').checked&&k<T.L&&!!curQ();
+const phaseName=k=>k<T.p-1?'reduce-scatter':'all-gather';
+const vals=c=>c.v.join('\n');
+// answer options of a non-cell question: [value, label]
+const choiceList=q=>q.choices||Array.from({length:T.p},(_,j)=>[j+1,String(j+1)]);
+const choiceCols=q=>q.choices?'repeat(auto-fill,minmax(76px,1fr))':'';
+// the calc pane's whole-run total would give away a pending 'vol' question
+const volPending=()=>$('#predict').checked&&k===0&&(Q[0]||[]).findIndex(q=>q.kind==='vol')>=qpos;
+
+function render(){
+  const s=T.states[k], p=T.p, F=fullMask(p), pred=predicting(), q=pred?curQ():null;
+  // show the move that led into state k, unless a question is pending (no hints before the click)
+  const showMove=k>0&&!pred?T.states[k-1].move:null;
+  const flashMove=flash&&flash.advanced&&k>0?T.states[k-1].move:null;
+  const mv=showMove||flashMove;
+  $('#lab').classList.toggle('predicting',pred);
+  // grid
+  const grid=$('#grid'); grid.innerHTML=''; grid.style.gridTemplateColumns=`auto repeat(${p},minmax(50px,auto))`;
+  grid.append(document.createElement('span'));
+  for(let c=0;c<p;c++){const a=document.createElement('span');a.className='axis';a.textContent='块 '+c;grid.append(a)}
+  for(let i=0;i<p;i++){
+    const lab=document.createElement('span'); lab.className='rowlab'+(q&&q.gpu===i?' ask':''); lab.textContent='GPU '+i; grid.append(lab);
+    for(let c=0;c<p;c++){
+      const cell=s.cells[i][c], b=document.createElement('button'); b.type='button'; b.className='cell';
+      if(cell.mask===F) b.classList.add('full');
+      if(mv){ if(mv[i].c===c) b.classList.add('sent'); const inc=mv[(i-1+p)%p]; if(inc.c===c) b.classList.add('recv'); }
+      const askable=q&&q.kind==='cell'&&q.gpu===i; if(askable) b.classList.add('askable');
+      b.tabIndex=askable?0:-1;
+      if(flash&&flash.kind==='cell'&&flash.gpu===i){ if(c===flash.guess) b.classList.add(flash.ok?'good':'bad'); if(!flash.ok&&c===flash.ans) b.classList.add('good'); }
+      if(flash&&(flash.kind==='count'||flash.kind==='gpu')&&flash.gpu===i&&flash.chunk===c) b.classList.add(flash.ok||flash.skipped?'good':'bad');
+      const contrib=[...Array(p).keys()].filter(j=>cell.mask>>j&1);
+      b.setAttribute('aria-label',`GPU ${i} 块 ${c}：${cell.v.join('、')}，含 GPU ${contrib.join('、')}`);
+      const v=document.createElement('span'); v.className='v'; v.textContent=vals(cell);
+      const d=document.createElement('span'); d.className='dots'; for(let j=0;j<p;j++){const x=document.createElement('i'); if(cell.mask>>j&1) x.className='on'; d.append(x)}
+      b.append(v,d); b.addEventListener('click',()=>guessCell(i,c)); grid.append(b);
+    }
+  }
+  drawRing(mv);
+  // question / choices
+  const ch=$('#choices'); ch.innerHTML=''; ch.style.gridTemplateColumns='';
+  if(q){ $('#qtext').textContent=q.text+(q.kind==='cell'?' 在 GPU '+q.gpu+' 那一行点一格。':'');
+    if(q.kind!=='cell'){ ch.style.gridTemplateColumns=choiceCols(q); for(const [v,lab] of choiceList(q)){ const b=document.createElement('button'); b.type='button'; b.className='choice'; b.textContent=lab; b.addEventListener('click',()=>guessNum(v,lab)); ch.append(b); } } }
+  else if(flash&&flash.auto) $('#qtext').textContent=`第 ${k} 步的移动如上；下一问在这一步之后。`;
+  else if(flash&&flash.kind==='cell') $('#qtext').textContent=flash.text+'（已揭晓）';
+  else if(flash&&flash.kind!=='cell'){ $('#qtext').textContent=flash.text; ch.style.gridTemplateColumns=choiceCols(flash.q);
+    for(const [v,lab] of choiceList(flash.q)){ const b=document.createElement('button'); b.type='button'; b.className='choice'; b.textContent=lab; b.tabIndex=-1;
+      if(v===flash.guess) b.classList.add(flash.ok?'good':'bad'); if(!flash.ok&&v===flash.ans) b.classList.add('good'); ch.append(b); } }
+  else $('#qtext').textContent=k>=T.L?'完成：每张 GPU 的每一块都是完整和。':(!$('#predict').checked?'':'这一步没有问题，直接往下走。');
+  // calc pane
+  const calc=$('#calc'), V=s.sent[0]/T.n;
+  let html='';
+  if(mv){ const ph=phaseName(k-1), recv=mv[p-1], before=T.states[k-1].cells[0][recv.c], src=T.states[k-1].cells[p-1][recv.c], after=s.cells[0][recv.c];
+    html+=`<div class="row"><span class="lbl">第 ${k} 步</span><span>${ph}：GPU i 发块 <span class="k-yellow">(i − ${k-1}) mod ${p}</span>，接收方${recv.op==='add'?'相加':'覆盖'}</span></div>`;
+    html+=`<div class="row"><span class="lbl">例：GPU ${p-1}→0</span><span class="mono">块 <span class="k-yellow">${recv.c}</span>：${recv.op==='add'?`${before.v.join(',')} + ${src.v.join(',')} = ${after.v.join(',')}`:`${before.v.join(',')} ← ${after.v.join(',')}`}</span></div>`;
+  } else if(k<T.L) html+=`<div class="row"><span class="lbl">即将</span><span>第 ${k+1} 步 · ${phaseName(k)}</span></div>`;
+  html+=`<div class="row"><span class="lbl">累计耗时</span><span class="k-red mono">T = ${k}·(α + S/${p}β)</span></div>`;
+  html+=`<div class="row"><span class="lbl">每张已发送</span><span class="k-red mono">V = ${k}·S/${p} = ${+V.toFixed(3)} S</span>${volPending()?'':`<span style="color:var(--muted)">（全程 ${T.L}·S/${p} = ${+(T.L/p).toFixed(3)} S）</span>`}</div>`;
+  calc.innerHTML=html;
+  // controls
+  $('#bBack').disabled=k===0&&!flash; $('#bNext').disabled=k>=T.L; $('#bEnd').disabled=k>=T.L; $('#bPlay').disabled=k>=T.L||pred;
+  $('#bNext').textContent=pred?'跳过，直接看答案 →':pendingAfterReveal()?'下一问 →':'下一步 →';
+  const st=$('#status'), where=`第 ${k}/${T.L} 步`+(k<T.L?` · 下一步属于 ${phaseName(k)}`:'');
+  if(flash&&flash.auto) st.textContent=where;
+  else if(flash&&flash.skipped) st.textContent=`已跳过：${flash.msg} · ${where}`;
+  else if(flash) st.innerHTML=(flash.ok?`<span class="good">✓ ${flash.msg}</span>`:`<span class="bad">✗ 你选了 ${flash.guessLabel}</span>，${flash.msg}`)+` · ${where}`;
+  else st.textContent=where;
+  const vs=Object.values(first); $('#score').textContent=vs.length?`预测 ${vs.filter(Boolean).length}/${vs.length}`:'';
+}
+function drawRing(mv){
+  const p=T.p, R=72, cx=110, cy=110, svg=$('#ring'); let h='';
+  h+=`<defs><marker id="ahOn" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path class="ah on" d="M0,0L10,5L0,10z"/></marker><marker id="ahOff" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path class="ah" d="M0,0L10,5L0,10z"/></marker></defs>`;
+  const ang=i=>-Math.PI/2+2*Math.PI*i/p, pt=(a,r)=>[cx+r*Math.cos(a),cy+r*Math.sin(a)];
+  const gap=Math.min(0.32,Math.PI/p*0.75);
+  for(let i=0;i<p;i++){
+    const a0=ang(i)+gap, a1=ang(i+1)-gap, [x0,y0]=pt(a0,R), [x1,y1]=pt(a1,R), on=!!mv;
+    h+=`<path class="edge${on?' on':''}" d="M${x0.toFixed(1)},${y0.toFixed(1)} A${R},${R} 0 0 1 ${x1.toFixed(1)},${y1.toFixed(1)}" marker-end="url(#${on?'ahOn':'ahOff'})"/>`;
+    if(mv){ const [lx,ly]=pt((ang(i)+ang(i+1))/2,R+20); h+=`<text class="elab" x="${lx.toFixed(1)}" y="${ly.toFixed(1)}">${mv[i].c}${mv[i].op==='add'?'+':'='}</text>`; }
+  }
+  for(let i=0;i<p;i++){ const [x,y]=pt(ang(i),R); h+=`<circle class="node" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="14"/><text class="nlab" x="${x.toFixed(1)}" y="${y.toFixed(1)}">${i}</text>`; }
+  svg.innerHTML=h;
+}
+function record(q,ok){ const key=q.id; if(!(key in first)) first[key]=ok; }
+function finish(q,f){ record(q,f.ok); flash=f; if(q.advance){ k++; qpos=0; f.advanced=true; } else qpos++; render(); }
+function guessCell(i,c){
+  const q=predicting()?curQ():null; if(!q||q.kind!=='cell'||q.gpu!==i) return; stopPlay();
+  const ok=c===q.ans; finish(q,{kind:'cell',gpu:i,guess:c,ans:q.ans,ok,text:q.text,guessLabel:'块 '+c,
+    msg:q.msg||`答案是块 ${q.ans}`});
+}
+function guessNum(n,lab){
+  const q=predicting()?curQ():null; if(!q||q.kind==='cell') return; stopPlay();
+  const ok=n===q.ans; finish(q,{kind:q.kind,q,gpu:q.gpu,chunk:q.chunk,guess:n,ans:q.ans,ok,text:q.text,guessLabel:lab,
+    msg:q.msg?q.msg:q.kind==='count'?`GPU ${q.gpu} 的块 ${q.chunk} 有 ${q.ans} 张 GPU 的贡献`:`GPU ${q.gpu} 有 ${q.ans} 块完整和`});
+}
+function step(d){
+  stopPlay();
+  if(d>0&&pendingAfterReveal()){ flash=null; render(); return; }
+  if(d>0&&predicting()){ // skip: reveal the answer without scoring; an advancing question shows the reveal before the next question
+    const q=curQ(); flash={kind:q.kind,q,gpu:q.gpu,chunk:q.chunk,guess:-1,ans:q.ans,ok:false,skipped:true,text:q.text,
+      msg:q.msg||(q.kind==='cell'?`答案是块 ${q.ans}`:`答案是 ${choiceList(q).find(c=>c[0]===q.ans)[1]}`)};
+    if(q.advance){ k++; qpos=0; flash.advanced=true; } else qpos++; render(); return; }
+  flash=null; qpos=0; k=Math.max(0,Math.min(T.L,k+d));
+  // a plain forward step that lands on a question still shows the move that led here before asking
+  if(d>0&&predicting()) flash={advanced:true,auto:true};
+  render();
+}
+function stopPlay(){ if(playTimer){clearInterval(playTimer);playTimer=null;$('#bPlay').textContent='播放到下一问';} }
+function play(){
+  if(playTimer){stopPlay();return}
+  if(pendingAfterReveal()){ flash=null; render(); return; }
+  if(predicting()) return;
+  $('#bPlay').textContent='暂停';
+  playTimer=setInterval(()=>{ if(k>=T.L||(flash&&flash.auto)||predicting()){stopPlay();render();return} flash=null; qpos=0; k++; if(predicting()) flash={advanced:true,auto:true}; render(); },700);
+}
+$('#bNext').addEventListener('click',()=>step(1));
+$('#bBack').addEventListener('click',()=>{
+  if(flash&&!flash.advanced&&qpos>0){ stopPlay(); flash=null; qpos=0; render(); }
+  // back from the reveal of an advancing question returns to that question, not to the first one of the step
+  else if(flash&&flash.advanced&&!flash.auto&&k>0){ stopPlay(); flash=null; k--; qpos=Math.max(0,(Q[k]||[]).findIndex(q=>q.advance)); render(); }
+  else step(-1); });
+$('#bReset').addEventListener('click',()=>{stopPlay();k=0;qpos=0;flash=null;clearStepperScore();render()});
+$('#bEnd').addEventListener('click',()=>{stopPlay();flash=null;qpos=0;k=T.L;render()});
+$('#bPlay').addEventListener('click',play);
+$('#predict').addEventListener('change',()=>{flash=null;if(plotPending&&!$('#predict').checked){plotP=plotPending;plotPending=null;drawPlot();}render()});
+document.addEventListener('keydown',e=>{ if(e.target.closest('input,textarea'))return; if(e.key==='ArrowRight')step(1); if(e.key==='ArrowLeft')$('#bBack').click(); });
+
+// ---- α-β plot (model) ----
+// with 先预测 on, switching p first asks which way S* moves; the new curves appear only after the answer.
+let plotP=8, plotPending=null, plotFlash=null;
+const plotChips=$('#plotChips');
+[8,9,64,512].forEach(p=>{const b=document.createElement('button');b.className='chip';b.textContent='p = '+p;b.dataset.p=p;b.addEventListener('click',()=>choosePlot(p));plotChips.append(b,' ')});
+const fmtS=x=>x<10?x.toFixed(2):x.toFixed(1);
+function choosePlot(p){
+  if(p===plotP&&!plotPending) return;
+  if(p===plotP){ plotPending=null; renderPlotQ(); return; }
+  if($('#predict').checked&&!(p in plotFirst)){ plotPending=p; plotFlash=null; renderPlotQ(); return; }
+  plotPending=null; plotFlash=null; plotP=p; drawPlot();
+}
+function answerPlot(g){
+  const p0=plotP, p1=plotPending, ans=plotAnswer(p0,p1);
+  if(g!==null&&!(p1 in plotFirst)) plotFirst[p1]=g===ans;
+  plotFlash={p0,p1,ans,g,ok:g===ans}; plotP=p1; plotPending=null; drawPlot();
+}
+function renderPlotQ(){
+  const box=$('#plotQ'), ch=$('#plotChoices'); ch.innerHTML='';
+  if(plotPending){ box.hidden=false; $('#plotQText').textContent=`p 从 ${plotP} 变成 ${plotPending}，分界 S* 往左移还是往右移？`;
+    for(const [g,lab] of [['左','往左移'],['右','往右移']]){ const b=document.createElement('button'); b.type='button'; b.className='choice'; b.textContent=lab; b.addEventListener('click',()=>answerPlot(g)); ch.append(b); }
+    const sk=document.createElement('button'); sk.type='button'; sk.className='choice'; sk.textContent='直接看答案'; sk.addEventListener('click',()=>answerPlot(null)); ch.append(sk);
+  } else box.hidden=true;
+  const st=$('#plotStatus'), f=plotFlash;
+  if(!f) st.textContent='';
+  else { const fact=`S* 从 ${fmtS(crossover(f.p0))} αβ 移到 ${fmtS(crossover(f.p1))} αβ，往${f.ans}移`;
+    const ps=Object.values(plotFirst), sc=ps.length?` · 预测 ${ps.filter(Boolean).length}/${ps.length}`:'';
+    st.innerHTML=(f.g===null?`已跳过：${fact}`:f.ok?`<span class="good">✓ ${fact}</span>`:`<span class="bad">✗ 你选了往${f.g}移</span>，${fact}`)+sc; }
+}
+function drawPlot(){
+  plotChips.querySelectorAll('.chip').forEach(b=>b.setAttribute('aria-pressed',String(+b.dataset.p===plotP)));
+  renderPlotQ();
+  const p=plotP, W=360, H=230, l=40, r=12, t=12, b=34, x0=-2, x1=3;
+  const xs=[]; for(let j=0;j<=80;j++) xs.push(Math.pow(10,x0+(x1-x0)*j/80));
+  const ys=xs.flatMap(x=>[costRing(p,x),costTree(p,x)]);
+  const y0=Math.floor(Math.log10(Math.min(...ys))), y1=Math.ceil(Math.log10(Math.max(...ys)));
+  const X=x=>l+(Math.log10(x)-x0)/(x1-x0)*(W-l-r), Y=y=>H-b-(Math.log10(y)-y0)/(y1-y0)*(H-t-b);
+  let h='';
+  for(let e=x0;e<=x1;e++){ const x=X(Math.pow(10,e)); h+=`<line class="gl" x1="${x}" y1="${t}" x2="${x}" y2="${H-b}"/><text class="tk" x="${x}" y="${H-b+13}" text-anchor="middle">10${e<0?'⁻':''}${['⁰','¹','²','³'][Math.abs(e)]}</text>`; }
+  for(let e=y0;e<=y1;e++){ const y=Y(Math.pow(10,e)); h+=`<line class="gl" x1="${l}" y1="${y}" x2="${W-r}" y2="${y}"/><text class="tk" x="${l-4}" y="${y+3}" text-anchor="end">10${e<0?'⁻':''}${['⁰','¹','²','³','⁴','⁵','⁶'][Math.abs(e)]}</text>`; }
+  h+=`<line class="ax" x1="${l}" y1="${H-b}" x2="${W-r}" y2="${H-b}"/><line class="ax" x1="${l}" y1="${t}" x2="${l}" y2="${H-b}"/>`;
+  h+=`<text class="tk" x="${(l+W-r)/2}" y="${H-4}" text-anchor="middle">S / αβ</text>`;
+  const path=f=>'M'+xs.map(x=>X(x).toFixed(1)+','+Y(f(p,x)).toFixed(1)).join('L');
+  h+=`<path class="tree" d="${path(costTree)}"/><path class="ring" d="${path(costRing)}"/>`;
+  const sx=crossover(p);
+  if(sx>Math.pow(10,x0)&&sx<Math.pow(10,x1)){ const x=X(sx); h+=`<line class="cross" x1="${x}" y1="${t}" x2="${x}" y2="${H-b}"/><text class="lc" x="${x+4}" y="${t+10}">S* ≈ ${sx<10?sx.toFixed(2):sx.toFixed(1)} αβ</text>`; }
+  const xe=Math.pow(10,x1);
+  h+=`<text class="lr" x="${W-r-4}" y="${Y(costRing(p,xe))+14}" text-anchor="end">ring</text>`;
+  h+=`<text class="lt" x="${W-r-4}" y="${Y(costTree(p,xe))-6}" text-anchor="end">二项树（模型）</text>`;
+  $('#plot').innerHTML=h;
+}
+renderTex();
+drawPlot();
+load(PRESETS[0].src);
+</script>

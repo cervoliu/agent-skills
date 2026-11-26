@@ -1,0 +1,706 @@
+<meta charset="utf-8">
+<title>Tile IR 抽象机</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Noto+Sans+SC:wght@400;500;700&family=Noto+Serif+SC:wght@600;900&display=swap">
+<style>
+/* Layout: one reading column (≤720px) interleaved with a wide "stage" (≤1080px); sticky top bar */
+/* Semantic colors: blue = global memory M / addresses, yellow = the running tile block / current focus,
+   teal = tokens, red = conflict / UB, green = correct */
+:root{
+  --bg:#f3f5f6; --panel:#ffffff; --stage:#e9eef1; --ink:#1a1e23; --muted:#5a6570; --line:#d3dae0;
+  --blue:#1b7aa0; --yellow:#a07400; --teal:#0d7c66; --red:#c0392b; --green:#3b8226; --brown:#985a1c;
+  --f-body:"Noto Sans SC", -apple-system, "PingFang SC", system-ui, sans-serif;
+  --f-head:"Noto Serif SC", "Songti SC", serif;
+  --f-mono:"JetBrains Mono", ui-monospace, Menlo, monospace;
+}
+@media (prefers-color-scheme: dark){ :root:not([data-theme="light"]){
+  --bg:#101317; --panel:#171b21; --stage:#0b0e11; --ink:#e7e5e0; --muted:#97a1ab; --line:#29303a;
+  --blue:#58c4dd; --yellow:#f0d25a; --teal:#5cd0b3; --red:#fc6255; --green:#83c167; --brown:#d1955b; color-scheme:dark } }
+:root[data-theme="dark"]{
+  --bg:#101317; --panel:#171b21; --stage:#0b0e11; --ink:#e7e5e0; --muted:#97a1ab; --line:#29303a;
+  --blue:#58c4dd; --yellow:#f0d25a; --teal:#5cd0b3; --red:#fc6255; --green:#83c167; --brown:#d1955b; color-scheme:dark }
+
+body{background:var(--bg);color:var(--ink);font-family:var(--f-body);font-size:16px;line-height:1.75;
+  padding-left:max(16px, env(safe-area-inset-left, 0px));padding-right:max(16px, env(safe-area-inset-right, 0px))}
+body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top, 0px);z-index:10;background:var(--bg)}
+.top{position:sticky;top:env(safe-area-inset-top, 0px);z-index:5;background:var(--bg);border-bottom:1px solid var(--line);
+  display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;justify-content:space-between;padding-block:10px;max-width:1080px;margin:0 auto}
+.crumb{font-size:13px;color:var(--muted);letter-spacing:.04em}
+.crumb b{color:var(--ink);font-weight:500}
+main{max-width:1080px;margin:0 auto;padding-block:8px 80px}
+.col{max-width:720px;margin:0 auto}
+.kicker{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--blue);margin:40px 0 4px}
+h1{font-family:var(--f-head);font-weight:900;font-size:clamp(30px,5vw,44px);line-height:1.2;margin:0 0 12px;text-wrap:balance}
+h2{font-family:var(--f-head);font-weight:600;font-size:22px;margin:48px 0 8px;text-wrap:balance}
+h3{font-size:12px;font-weight:500;letter-spacing:.1em;color:var(--muted);margin:0 0 8px}
+p{margin:10px 0}
+.lede{font-size:18px;color:var(--muted)}
+code,.mono{font-family:var(--f-mono);font-size:.9em}
+.tex.display{display:block;overflow-x:auto;padding:6px 0;margin:6px 0;font-size:1.12em}
+math{font-family:"STIX Two Math","Cambria Math","Latin Modern Math",math}
+.k-blue{color:var(--blue)} .k-yellow{color:var(--yellow)} .k-teal{color:var(--teal)} .k-red{color:var(--red)}
+.takeaway{border-top:2px solid var(--ink);border-bottom:1px solid var(--line);padding:10px 0;margin:24px 0;font-weight:500}
+pre.code{font-family:var(--f-mono);font-size:13px;line-height:1.6;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 12px;overflow-x:auto}
+ul.plain{padding-left:1.2em;margin:8px 0} ul.plain li{margin:4px 0}
+.loadrow{margin:12px 0 4px}
+.tbl{overflow-x:auto;margin:8px 0}
+.tbl table{border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums}
+.tbl th,.tbl td{border-bottom:1px solid var(--line);padding:3px 10px 3px 0;text-align:left;white-space:nowrap}
+.tbl th{color:var(--muted);font-weight:500}
+
+details.more{margin:10px 0;border-left:1px solid var(--line);padding-left:14px}
+details.more>summary{cursor:pointer;list-style:none;color:var(--blue);font-weight:500;font-size:15px;padding:2px 0;display:flex;gap:8px;align-items:baseline}
+details.more>summary::-webkit-details-marker{display:none}
+details.more>summary::before{content:"+";font-family:var(--f-mono);color:var(--muted);width:1ch;flex:none}
+details.more[open]>summary::before{content:"−"}
+details.more>summary:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+details.more>.body{padding:2px 0 6px}
+details.more>.body>p:first-child{margin-top:4px}
+details.more details.more>summary{font-size:14.5px}
+.treebtns{display:flex;gap:6px}
+
+.stage{background:var(--stage);border:1px solid var(--line);border-radius:14px;padding:18px;margin:24px 0;position:relative}
+.stage-head{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:14px}
+.chip{font:inherit;font-size:13px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:4px 10px;cursor:pointer}
+.chip[aria-pressed="true"]{border-color:var(--blue);color:var(--blue)}
+.chip:focus-visible,.btn:focus-visible,.choice:focus-visible,input:focus-visible,.mc:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+#presets{display:flex;flex-wrap:wrap;gap:6px}
+#custom{display:flex;gap:6px;flex:1 1 260px;min-width:0}
+#custom input{flex:1;min-width:0;font-family:var(--f-mono);font-size:13px;padding:4px 8px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--ink)}
+.err{color:var(--red);font-size:13px;margin:0 0 10px}
+.pane{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px;min-width:0}
+.lab{display:grid;grid-template-columns:minmax(0,1fr) 290px;gap:14px;align-items:start}
+@media (max-width:760px){.lab{grid-template-columns:minmax(0,1fr)}}
+.stack{display:grid;gap:14px;margin-top:14px}
+.scroll{overflow-x:auto}
+.choices{display:grid;gap:6px}
+.choice{font:inherit;font-size:13.5px;text-align:left;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:5px 10px;cursor:pointer}
+.choice[aria-pressed="true"]{border-color:var(--yellow);box-shadow:0 0 0 1px var(--yellow)}
+.choice.good{border-color:var(--green);box-shadow:0 0 0 2px var(--green)}
+.choice.bad{border-color:var(--red);box-shadow:0 0 0 2px var(--red)}
+.controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:16px}
+.btn{font:inherit;font-size:14px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:5px 12px;cursor:pointer}
+.btn.primary{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.btn:disabled{opacity:.4;cursor:default}
+.toggle{display:flex;gap:6px;align-items:center;font-size:14px;margin-left:4px}
+.status{flex:1 1 220px;font-size:14px;color:var(--muted);min-width:0}
+.status .good,.side .good{color:var(--green)} .status .bad,.side .bad{color:var(--red)}
+.score{font-family:var(--f-mono);font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
+
+/* kernel listing */
+.listing{font-family:var(--f-mono);font-size:12.5px;line-height:1.55;width:max-content;min-width:100%}
+.ln{display:flex;gap:10px;align-items:baseline;padding:1px 6px;border-radius:5px;white-space:pre}
+.ln .no{color:var(--muted);width:1.6em;text-align:right;flex:none}
+.ln .pcs{display:inline-flex;gap:3px;min-width:7.5em;flex:none}
+.ln.next{background:color-mix(in oklab, var(--yellow) 16%, var(--panel))}
+@media (max-width:760px){.ln .pcs{min-width:3.6em;flex-wrap:wrap}}
+.pcb{font-size:10px;line-height:1.4;border:1px solid var(--line);border-radius:4px;padding:0 3px;color:var(--muted)}
+.pcb.run{border-color:var(--yellow);color:var(--yellow);font-weight:600}
+.tk{color:var(--teal)}
+.skc{color:var(--muted)}
+/* side pane */
+.side{font-size:14px;display:grid;gap:10px}
+.side .sec{border-top:1px solid var(--line);padding-top:8px}
+.side .sec:first-child{border-top:0;padding-top:0}
+.side code{font-size:12px;overflow-wrap:anywhere}
+.clog{font-size:12.5px;color:var(--red);display:grid;gap:4px;max-height:150px;overflow:auto}
+/* blocks */
+.blocks{display:grid;gap:8px;width:max-content;min-width:100%}
+.bcard{border:1px solid var(--line);border-radius:8px;padding:6px 8px;font-size:12px;background:var(--panel);min-width:150px}
+.bcard.run{border-color:var(--yellow);box-shadow:0 0 0 1px var(--yellow)}
+.bcard.fin{opacity:.55}
+.bcard .hd{display:flex;justify-content:space-between;gap:6px;font-weight:600;margin-bottom:3px}
+.bcard .hd span:last-child{font-weight:400;color:var(--muted)}
+.reg{display:grid;grid-template-columns:2.6em 1fr;gap:4px;align-items:center;font-family:var(--f-mono);font-size:11px;min-height:20px}
+.reg .n{color:var(--muted)}
+.reg .emp{color:var(--line)}
+.mini{display:inline-grid;gap:1px}
+.mini span{min-width:20px;text-align:center;background:var(--stage);border-radius:2px;font-size:10.5px;line-height:1.5}
+.mini.ub span{color:var(--red)}
+/* memory strip */
+.mstrip{display:flex;gap:3px;width:max-content;padding:3px}
+.mc{width:34px;border:1px solid var(--line);border-radius:6px;background:var(--panel);color:var(--ink);padding:0;font:inherit;cursor:default;display:flex;flex-direction:column;align-items:center}
+.mc .v{height:26px;width:100%;display:grid;place-items:center;font-family:var(--f-mono);font-size:11.5px;border-radius:5px 5px 0 0}
+.mc .a{font-family:var(--f-mono);font-size:10px;color:var(--blue);border-top:1px solid var(--line);width:100%;text-align:center}
+.mc.wrote .v{background:color-mix(in oklab, var(--yellow) 16%, var(--panel))}
+.mc.ub .v{background:repeating-linear-gradient(45deg,transparent 0 4px,color-mix(in oklab, var(--red) 40%, transparent) 4px 6px);color:var(--red)}
+.mc.rd{border-color:var(--blue);box-shadow:0 0 0 2px var(--blue)}
+.mc.wr{border-color:var(--yellow);box-shadow:0 0 0 2px var(--yellow)}
+.predicting .mc{cursor:pointer}
+.predicting .mc:hover{border-color:var(--yellow)}
+.mc.sel{outline:2px dashed var(--yellow);outline-offset:1px}
+.mc.good{border-color:var(--green);box-shadow:0 0 0 2px var(--green)}
+.mc.bad{border-color:var(--red);box-shadow:0 0 0 2px var(--red)}
+
+.prereq{font-size:13px;color:var(--muted);margin:-2px 0 0}
+.prereq:empty{display:none}
+.prereq a,.dag a{color:var(--blue)}
+.dag{margin-top:56px;border-top:1px solid var(--line);padding-top:14px;display:grid;gap:6px;font-size:13px;color:var(--muted)}
+.dag .row{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline}
+.dag .lbl{min-width:3.5em}
+.dag .none{opacity:.7}
+@media (prefers-reduced-motion: reduce){*{animation:none!important;transition:none!important}}
+p code,li code,.body code{overflow-wrap:anywhere}
+</style>
+
+<div class="top">
+  <div class="crumb">Tile IR 课程 · <b>Tile IR 抽象机</b></div>
+  <div class="treebtns"><button class="chip" id="openAll">全部展开</button><button class="chip" id="closeAll">全部收起</button></div>
+</div>
+
+<main>
+<div class="col">
+  <p class="kicker">CUDA Tile IR · Semantics</p>
+  <h1>Tile IR 的抽象机</h1>
+  <p class="lede">Tile IR 规范的 Semantics 一章用一台抽象机回答“一个 tile 程序是什么意思”。这一课把这台机器搭出来：一组 tile block 被任意交错地调度，各自改写私有寄存器，只通过一片按标量寻址的全局内存交互，块内访存的先后只由 token 决定。</p>
+  <p class="prereq"><!--PREREQ-->前置：<a href="https://claude.ai/artifact/7ZCp6ktCCd11G48Z9WtEaG">Tensor View 与 Partition View</a><!--/PREREQ--></p>
+
+  <h2>问题：同一段 tile 代码，凭什么说它是对的</h2>
+  <p>cuTile Python 里一个按块处理向量的 kernel 大致是这样（据 cuTile Python 文档的 vector add 示例改写，略去注释）：</p>
+<pre class="code">@ct.kernel
+def vector_add(a, b, c, tile_size: ct.Constant[int]):
+    pid = ct.bid(0)
+    a_tile = ct.load(a, index=(pid,), shape=(tile_size,))
+    b_tile = ct.load(b, index=(pid,), shape=(tile_size,))
+    ct.store(c, index=(pid,), tile=a_tile + b_tile)</pre>
+  <p>它被编译成 <b>CUDA Tile IR</b>：基于 MLIR 的 <code>cuda_tile</code> 方言，cuTile Python 和 CUDA Tile C++ 共用这个后端，因而共享同一套执行语义。它在 tile 编程里的地位类似 SIMT 世界里的 PTX，是一层虚拟指令集。编程者和编译器之间需要一份契约，回答几个具体问题：</p>
+  <ul class="plain">
+    <li>网格里哪个块先跑？两个块能不能看到对方刚写的数据？</li>
+    <li><code>ct.load</code> 读一个 tile，究竟碰了内存里的哪些地址？</li>
+    <li>编译器能不能把一个块里的 load 和 store 换个顺序？</li>
+  </ul>
+  <p>规范的回答方式是<b>操作语义</b>：定义一台抽象机，规定程序在它上面每一步怎样改变状态。真实 GPU 怎样执行无所谓，只要可观察的结果是这台机器允许的结果之一。</p>
+  <details class="more"><summary>这一章的定位与边界</summary><div class="body">
+    <p>规范说明这一章是用英文写成的操作语义，面向两类读者：把 Tile IR 当作代码生成目标的人，和阅读别人写的 Tile IR 的人。它并不把公理化语义或小步语义会允许的所有行为都形式化。</p>
+    <p>更非正式的入门在 Programming Model 一章，每条操作的细节在 Operations 一章，内存序的完整定义在 Memory Model 一章。本课里凡是来自 Memory Model 的结论都会注明。</p>
+  </div></details>
+
+  <h2>机器状态：一个五元组</h2>
+  <p>抽象机的状态是</p>
+  <div class="tex display">S = (\,\mathit{Mod},\ \color{#000002}{\mathit{TB}},\ R,\ \color{#000001}{M},\ P\,)</div>
+  <ul class="plain">
+    <li><b>Mod</b>：一个良构（满足规范的命名、SSA 与类型检查要求）的模块，也就是整个程序。</li>
+    <li><b class="k-yellow">TB</b>：tile block 的网格，每个块是 kernel 的一个实例，也叫逻辑 tile 线程。</li>
+    <li><b>R</b>：每个块一份无限大的寄存器堆，把寄存器名映射到值。</li>
+    <li><b class="k-blue">M</b>：全局内存，把地址映射到<b>标量</b>值。</li>
+    <li><b>P</b>：一组尚未完成的内存访问，相对 Tile IR 操作异步推进。Semantics 一章只给出了它的名字，没有展开，本课也不画它。</li>
+  </ul>
+  <details class="more"><summary>Mod：模块里能放什么，什么叫良构</summary><div class="body">
+    <p>一个模块是一个翻译单元，含零或多个 item，每个 item 是三者之一：全局变量（<code>cuda_tile.global</code> 声明，必须初始化且只初始化一次，值是一个 tile）、tile kernel、tile function。</p>
+    <p>控制流和访存也一律写成 SSA 语句：每条语句把一个操作的结果赋给一组互不相同的新变量。</p>
+    <p>良构（well-formed）的模块满足四条：至少一个 item；item 名字在模块内唯一；每个 kernel 和函数的函数体是合法的 SSA；程序能按类型系统通过类型检查，且操作签名与 Operations 一章一致。良构既是优化的前置条件和后置条件，也是每条操作语义规则的前置条件和后置条件。</p>
+    <details class="more"><summary>tile kernel 比 tile function 多四条限制</summary><div class="body">
+<pre class="code">entry @tile_func(%A0: T0, ..., %AN: TN) {
+     %0 = op %P0, %P1, ... %PN -> R0
+     ...
+     return
+}</pre>
+      <p>kernel 是程序入口，相当于 CUDA C++ 或 PTX 里的 kernel。它是带额外限制的 tile function：</p>
+      <ul class="plain">
+        <li>参数只能是标量（rank-0）tile；</li>
+        <li>可以接收标量指针 tile（指向缓冲区）和标量数值 tile；</li>
+        <li>没有返回值；</li>
+        <li>执行它只为了它对全局内存的作用。</li>
+      </ul>
+      <p>每个实例通过 <code>get_tile_block_id</code> 取自己的网格坐标，通过 <code>get_num_tile_blocks</code> 取每一维的块数。规范注明，定义非 kernel 的 tile function 目前被禁用，计划在以后的版本支持。</p>
+    </div></details>
+    <details class="more"><summary>全局变量是共享的可变状态</summary><div class="body">
+      <p>要修改全局变量，先用 <code>get_global</code> 取得指向它的指针，再通过指针读写。所有块都能访问它，所以对它的访存需要同步，否则就有竞争。可用的同步手段在 Memory Model 一章和原子操作组里。</p>
+    </div></details>
+  </div></details>
+
+  <h2>值：tile、view、token</h2>
+  <p>函数体是一串 <b>SSA</b>（静态单赋值）语句：每条语句把一个操作的结果赋给一组新变量，每个变量只赋值一次。SSA 值只有三类。<b>Tile</b> 是不可变的 N 维标量数组，它的 rank、shape 和元素类型都写在类型里。rank 0 是标量，1 是向量，2 是矩阵。类型 <code>tile&lt;NxKxE&gt;</code> 的值有 N·K 个元素：</p>
+  <div class="tex display">\operatorname{size}(\texttt{tile}\langle N{\times}K{\times}E\rangle) = N\cdot K\cdot \operatorname{size}(E)</div>
+  <p>抽象地说，tile 值是“N·K 个元素 + 一个不透明的 layout”，layout 把元素下标映射到线性下标。程序看不到这个 layout，编译器按目标架构和 tile 大小自己选。</p>
+  <p><b>指针</b>不是单独的一类值，而是 tile 的元素类型：最常见的是 rank-0 的 <code>tile&lt;ptr&lt;f32&gt;&gt;</code>。指针是指向全局内存的 64 位地址，访存时必须按所指类型的字节大小对齐（亚字节类型向上取整到 1 字节），其余规则与 CUDA 设备指针相同。</p>
+  <details class="more"><summary>数据布局：分配必须紧密排列</summary><div class="body">
+    <p>指针（以及基于指针的 view）背后的分配，必须是元素类型 <code>E</code> 的定长、连续、无 padding 的数组：N 个可按字节寻址的元素恰好占 <span class="tex">N\cdot\operatorname{sizeof}(E)</span> 字节。分配是 Tile IR 唯一规定了内存布局的值。编码与 DLPack 兼容。</p>
+    <ul class="plain">
+      <li><code>f4E2M1FN</code> 两个元素共享一个字节，N 个元素占 <span class="tex">\lceil N/2\rceil</span> 字节；它的指针运算、view 布局和访存另有限制。</li>
+      <li><code>tf32</code> 占 4 字节、4 字节对齐，但只有高 19 位（符号、8 位指数、10 位尾数）有意义；低 13 位必须为 0，不是“随便”。</li>
+      <li><code>i4</code> 只能做 tile 和寄存器的元素类型，不能做指针或 view 的元素类型；与字节 tile 互转用 <code>pack</code> / <code>unpack</code>。</li>
+    </ul>
+    <details class="more"><summary>完整的元素编码表</summary><div class="body">
+      <div class="tbl"><table>
+        <thead><tr><th>Tile IR</th><th>DLPack 类型码</th><th>DLPack 位数</th><th>NumPy</th><th>PyTorch</th></tr></thead>
+        <tbody>
+          <tr><td>i1</td><td>kDLBool</td><td>8</td><td>uint8（未打包）</td><td>bool</td></tr>
+          <tr><td>i4</td><td>kDLInt, kDLUInt</td><td>4</td><td>—</td><td>—</td></tr>
+          <tr><td>i8</td><td>kDLInt, kDLUInt</td><td>8</td><td>uint8, int8</td><td>int8, uint8</td></tr>
+          <tr><td>i16</td><td>kDLInt, kDLUInt</td><td>16</td><td>int16, uint16</td><td>int16, uint16</td></tr>
+          <tr><td>i32</td><td>kDLInt, kDLUInt</td><td>32</td><td>int32, uint32</td><td>int32, uint32</td></tr>
+          <tr><td>i64</td><td>kDLInt, kDLUInt</td><td>64</td><td>int64, uint64</td><td>int64, uint64</td></tr>
+          <tr><td>f16</td><td>kDLFloat</td><td>16</td><td>float16</td><td>float16</td></tr>
+          <tr><td>f32</td><td>kDLFloat</td><td>32</td><td>float32</td><td>float32</td></tr>
+          <tr><td>f64</td><td>kDLFloat</td><td>64</td><td>float64</td><td>float64</td></tr>
+          <tr><td>bf16</td><td>kDLBfloat</td><td>16</td><td>ml_dtypes.bfloat16</td><td>bfloat16</td></tr>
+          <tr><td>f8E4M3FN</td><td>kDLFloat8_e4m3fn</td><td>8</td><td>ml_dtypes.float8_e4m3fn</td><td>float8_e4m3fn</td></tr>
+          <tr><td>f8E5M2</td><td>kDLFloat8_e5m2</td><td>8</td><td>ml_dtypes.float8_e5m2</td><td>float8_e5m2</td></tr>
+          <tr><td>f8E8M0FNU</td><td>kDLFloat8_e8m0fnu</td><td>8</td><td>—</td><td>float8_e8m0fnu</td></tr>
+          <tr><td>fnv8E5M3FNU</td><td>—</td><td>8</td><td>—</td><td>—</td></tr>
+          <tr><td>f4E2M1FN</td><td>kDLFloat4_e2m1fn</td><td>4</td><td>ml_dtypes.float4_e2m1fn（打包）</td><td>—</td></tr>
+        </tbody>
+      </table></div>
+      <p>每一行的 DLPack lanes 都是 1。fnv8E5M3FNU 没有标准的 DLPack、NumPy 或 PyTorch 编码，存储占 8 位。</p>
+    </div></details>
+  </div></details>
+
+  <p><b>View</b> 给指针加上元数据，并有自己的访存操作 <code>load_view_tko</code> / <code>store_view_tko</code>。一阶的 <b>tensor view</b> 逻辑上是一个元组，地址由 shape 与 strides 决定（“Tensor View 与 Partition View”里有完整的实验）：</p>
+  <div class="tex display">\text{tensor\_view} = (\text{ptr},\ \text{shape},\ \text{strides},\ \text{dimgroups}),\qquad \color{#000001}{\text{addr}}(i_0,i_1) = \text{ptr} + i_0 s_0 + i_1 s_1</div>
+  <p>dimgroups 是 Semantics 一章列出的第四个分量，那里没有展开，本课也用不到。二阶的 <b>partition view</b> 把 tensor view 切成定长的 tile，load/store 一次处理一个 tile。它的下标空间每一维是（dimMap 指出 partition 的第 i 维对应 tensor 的哪一维，本课取恒等）</p>
+  <div class="tex display">\text{indexSpace}[i] = \left\lceil \frac{\text{tensorViewShape}[\text{dimMap}[i]]}{\text{tileSize}[i]} \right\rceil</div>
+  <p>规范的例子：形状 (1024, 1024) 的 tensor view 按 64×32 切分，得到形状 (16, 32) 的 partition view。</p>
+  <details class="more"><summary>除不尽时为什么是上取整</summary><div class="body">
+    <p>形状 (5, 6) 按 2×2 切，下标空间是 <span class="tex">(\lceil 5/2\rceil, \lceil 6/2\rceil) = (3,3)</span>：最后一行 tile 只有一半落在张量里。Type System 的 <code>partition_view</code> 条目（6.7.3）规定：partition 下标本身必须落在下标空间内，否则是未定义行为；tile 可以部分越出张量，越出的元素在 load 时取 <code>padding_value</code>（未设置则为未指定值），在 store 时被屏蔽。</p>
+    <p>Semantics 一章的一般规则是：读写任何分配的越界位置都是<b class="k-red">未定义行为</b>，除非某个操作或类型明确允许某种形式的越界访问。需要边界检查，由程序自己负责。</p>
+    <details class="more"><summary>dimMap 和 dimgroups 是什么</summary><div class="body">
+      <p>Semantics 一章用到了它们但没有定义。dimMap 在 Type System 6.7.3 里叫 <code>dim_map</code>：对 tile 的每一维指出它对应 tensor view 的哪一维。dimgroups 在 Type System 的 <code>tensor_view</code> 参数表（elementType、shape、strides、ptr_attr）里找不到对应项。本课只用最简单的情形：dim_map 是恒等映射，partition view 的第 i 维对应 tensor view 的第 i 维。</p>
+    </div></details>
+  </div></details>
+  <p><b class="k-teal">Token</b> 是第三类值，不携带数据，只表达访存操作之间的先后依赖。它是本课最后一部分的主角。</p>
+
+  <h2>网格、寄存器与全局内存</h2>
+  <p>启动 kernel 时，抽象机实例化一个 1、2 或 3 维的 <b class="k-yellow">tile 网格</b>，每个位置是一个独立的 kernel 实例。坐标 <span class="tex">\color{#000002}{i}=(i_0,i_1,i_2)</span> 与扁平 id 一一对应，<span class="tex">i_0</span>（x）变化最快：</p>
+  <div class="tex display">\operatorname{tile\_grid}(\color{#000002}{i}) = \begin{cases} i_0 &amp; \text{grid}=(x)\\ i_0 + x\, i_1 &amp; \text{grid}=(x,y)\\ i_0 + x\,(i_1 + y\, i_2) &amp; \text{grid}=(x,y,z)\end{cases}\qquad 0\le i_k &lt; \text{grid}_k</div>
+  <p>例如网格 (4, 3, 2) 里坐标 (1, 2, 1) 的块：<span class="tex">1 + 4\cdot(2 + 3\cdot 1) = 21</span>。</p>
+  <details class="more"><summary>为什么这是双射</summary><div class="body">
+    <p>这就是以 (x, y, z) 为进制的混合进制数：最低位 x 变化最快，各位的权重是紧凑的前缀积 <span class="tex">(1,\ x,\ xy)</span>。</p>
+    <div class="tex display">\operatorname{tile\_grid}(i) = i_0\cdot 1 + i_1\cdot x + i_2\cdot xy</div>
+    <p>每一位都小于自己的进制，所以 <span class="tex">[0,x)\times[0,y)\times[0,z)</span> 恰好一一映到 <span class="tex">[0, xyz)</span>。</p>
+  </div></details>
+  <p>每条 SSA 赋值占一个独立的寄存器，最终存放该操作的结果。寄存器属于本块，别的块看不见，它在内存中的表示也不对程序可见。查询写作</p>
+  <div class="tex display">S.R(\color{#000002}{g},\ r) = v</div>
+  <p>即用块坐标 <span class="tex">\color{#000002}{g}</span> 和寄存器名 r 查到值 v。值只能经由访存操作进出全局内存。</p>
+  <p><b class="k-blue">M</b> 就是 CUDA 程序用的同一块全局设备内存。关键在于，它把地址映射到<b>标量</b>，而不是映射到 tile：</p>
+  <div class="tex display">\color{#000001}{M} : \text{addr} \to \text{scalar}</div>
+  <details class="more"><summary>为什么 M 存标量而不存 tile</summary><div class="body">
+    <p>这样一个 tile 操作对内存的作用，就能写成一串独立的标量访存。对聚合操作的推理于是落到逐个地址上，也能直接对上 PTX 内存模型。</p>
+    <p>Memory Model 一章补充了两点：一个 load 对每个元素产生一个读事件，元素之间的顺序不指定；Tile IR 操作也不是整 tile 原子的。所以两个 tile 只要有一个地址重叠，就会在那个地址上相互作用。</p>
+  </div></details>
+  <p>一个 <b class="k-yellow">tile block</b> 是单个执行线程，它的抽象状态只有三样：正在执行的 kernel、自己的寄存器堆 R、当前语句的下标（下文记作 pc）。</p>
+
+  <h2>执行：启动、调度、终止</h2>
+  <p>执行从 kernel 启动开始，启动 API 与普通 CUDA kernel 相同。启动把机器置为</p>
+  <div class="tex display">\forall \color{#000002}{g}:\ \ \mathrm{pc}(\color{#000002}{g}) = 0,\quad R(\color{#000002}{g},\cdot) = \varnothing;\qquad \color{#000001}{M} = M_{\text{启动前}};\qquad P = \varnothing</div>
+  <p>所有块都由同一个 kernel 实例化，坐标各不相同。之后的规则只有四条：</p>
+  <ul class="plain">
+    <li><b>调度</b>：块以不指定的、非确定的顺序被调度，可以全并行、全串行或介于两者之间。<b>前进保证</b>（forward progress）是每个块最终都会被调度执行。</li>
+    <li><b>隔离</b>：块与块之间只能通过全局内存观察彼此的作用。</li>
+    <li><b>块内</b>：语句按顺序逐条执行。编译器可以重排语句，前提是保持所有程序可见的作用和语义。</li>
+    <li><b>终止</b>：kernel 必须以 <code>return</code> 结束，块执行到它就终止。</li>
+  </ul>
+  <details class="more"><summary>“任意交错”对程序意味着什么</summary><div class="body">
+    <p>既然调度顺序不指定，一个正确的程序，它的终态就不能依赖调度。最简单的保证方式是让各块读写的地址集合互不重叠。</p>
+    <p>如果两个块访问同一地址、至少一个是写，又没有同步，Memory Model 一章把这叫作<b class="k-red">数据竞争</b>，整个程序是未定义行为（§8.10）。跨块同步要用带 scope 的 release / acquire 操作，那是 Memory Model 的内容。</p>
+  </div></details>
+
+  <h2>Token：块内访存的先后从哪里来</h2>
+  <p>规范称这是 Tile IR 唯一独特的语义特性：访存操作分成两类。所有访存都立即产生结果值，区别在于它们对内存生效的先后。</p>
+  <ul class="plain">
+    <li><b>程序序</b>（program-ordered）：对同一地址的两个操作，先后由它们在程序中的位置决定。</li>
+    <li><b class="k-teal">Token 序</b>（token-ordered）：任意两个操作之间的先后都是<b>未定义</b>的，与程序中的位置无关。只有当 A 输出的 token 直接或传递地流到 B 的输入 token 时，A 才排在 B 之前。</li>
+  </ul>
+  <p>Memory Model 一章（§8.5）说，目前所有公开的 Tile IR 访存操作都是 token 序的；§8.1 表里列出的这些操作，名字都以 <code>_tko</code> 结尾。每个访存还带一个<b>内存序</b>，除 <code>weak</code> 外都必须再带一个 <b>scope</b>，声明这次访问可能与谁并发：<code>tl_blk</code> 是同一 tile block 内，<code>device</code> 是同一 GPU，<code>sys</code> 是整个系统（§8.2）。内存序有这几种（§8.3）：</p>
+  <ul class="plain">
+    <li><code>weak</code>：不带 scope，假定没有别的线程并发访问这些位置。它不能用来经内存通信，块与块之间不行，同一块内不被 token 排序的两段访问之间也不行。</li>
+    <li><code>relaxed</code>：允许并发访问，但不建立先后。</li>
+    <li><code>release</code> / <code>acquire</code>：成对使用。一个 acquire 读到某个 release 写下的值，就在两者之间建立 <b>happens-before</b>（先行发生）关系。happens-before 是 Memory Model 里的“先于”：块内来自 token 链，跨块要靠这种 release/acquire 配对来传递（§8.7）。</li>
+  </ul>
+  <p>块内的先后可以用一个记账规则算出来：给每个 token 记下流进它的访存集合，</p>
+  <div class="tex display">\begin{aligned} \color{#000003}{\texttt{make\_token}} &amp;\mapsto \varnothing\\ \mathrm{op}(\ldots,\ \color{#000003}{t}) \text{ 的输出 token} &amp;\mapsto \color{#000003}{\mathrm{set}(t)} \cup \{\mathrm{op}\}\\ \color{#000003}{\texttt{join\_tokens}}(t_1,\ldots,t_n) &amp;\mapsto \textstyle\bigcup_j \color{#000003}{\mathrm{set}(t_j)} \end{aligned}\qquad A \prec B \iff A \in \color{#000003}{\mathrm{set}(t_{\text{in}}(B))}</div>
+  <p>Memory Model 把 <span class="tex">A \prec B</span> 叫作 B waits for A（§8.6）。这个集合只是推理用的记账：token 是抽象的，没有运行时表示（§8.5）。</p>
+  <p>Memory Model 还给出两条关键结论。第一（§8.5），对 token 序操作，<b>数据依赖、地址依赖、控制依赖都不提供顺序</b>，哪怕 token 看起来是多余的也必须写。原因是程序依赖可能被工具链优化掉，token 依赖不会。第二（§8.10、§8.12.2），数据竞争不只发生在块与块之间。同一块内两个 <code>weak</code> 访问，访问同一地址、至少一个是写、又不被 token 排序，就构成数据竞争：</p>
+  <div class="tex display">\text{重叠} \;\wedge\; (\text{至少一个写}) \;\wedge\; A\not\prec B \;\wedge\; B\not\prec A \;\Longrightarrow\; \color{#000004}{\text{数据竞争（UB）}}</div>
+  <p>§8.10 的完整定义还多一个条件：这两个访问不是 <b>morally strong</b> 的。morally strong 指两者受限程序序相关（块内就是有 token 路径），或者两者都带 scope、且各自的 scope 都包含执行对方的块（§8.4）。<code>weak</code> 访问不带 scope，所以对 weak 访问，上式就是完整的判定。</p>
+  <details class="more"><summary>带 scope 的块内访问：tl_blk</summary><div class="body">
+    <p>同一块内两个都用 <code>relaxed</code> 加 <code>tl_blk</code> 的冲突访问，scope 都包含本块，因而是 morally strong，不构成数据竞争（§8.4、§8.10）。读到哪个值仍不固定，由 §8.6–§8.8 的一致性序与公理约束。</p>
+    <p>§8.2 的注释正是为此引入 <code>tl_blk</code>：块内不被 token 排序的两段访问要经内存通信，或者一次 store 的目标 tile 内部有重叠时，就需要它。§8.12.2 把这两种情形列为块内的竞争隐患。</p>
+    <p>本课实验台里的访存全是 <code>weak</code>，用不上这个出口。</p>
+  </div></details>
+  <details class="more"><summary>为什么要把顺序交给 token</summary><div class="body">
+    <p>程序序把所有同地址访问钉死在一条链上；token 序默认什么都不排，只排程序显式要求的那些。编译器和硬件因此可以自由地把互不相关的 tile 搬运重叠、流水化。Memory Model 给的直觉是：互不重叠的 tile 之间不需要 token；一个 release 之前的事件要 token 序在它之前，一个 acquire 之后的事件要 token 序在它之后（§8.12.3）。</p>
+    <p>规范的例子说明了另一个方向：从一个新 token 出发，把每个操作的结果 token 依次传给下一个操作，就得到与程序序版本一致的顺序。</p>
+  </div></details>
+
+  <h2>实验台</h2>
+  <p>默认 kernel 把一个 4×6 的行主序张量 A（strides (6, 1)，初值 1…24）原地乘 2。张量按 2×2 切成 partition view，下标空间是 (2, 3)，启动时取网格 (3, 2)：块 (x, y) 处理下标 [y, x] 的 tile。调度器按随机种子交错推进 6 个块。一次访存触及的地址集合叫它的<b>足迹</b>。两个问题：每次访存的足迹是哪几个地址？这个程序有没有冲突？</p>
+  <p>清单照 Operations 一章各条目的例子来写，操作名、操作数次序和类型标注都依例子（kernel 头按 Semantics 7.2.2 的形式）。<code>mulf</code>、<code>addi</code>、<code>remi</code> 三条的条目没有例子，形式是按同类操作（<code>addf</code>、<code>muli</code>、<code>maxi … unsigned</code>）类推的，清单里标了 <code>// 示意</code>。M 的“地址”以元素为单位、从 <code>%A</code> 起算，实际字节地址是它的 4 倍。实验台也是一个简化模型：每个访存在它的语句处立即作用于 M，不画 P。对没有数据竞争的程序，这样得到的终态与规范允许的终态一致（本课的推断）；对有竞争的程序，规范不给任何保证，实验台标出冲突，并把来自冲突地址的值显示为 ?。</p>
+</div>
+
+<section class="stage" id="lab" aria-label="Tile IR 抽象机实验台">
+  <div class="stage-head">
+    <div role="group" aria-label="预设" id="presets"></div>
+    <form id="custom"><input id="customInput" aria-label="自定义：张量形状 / tile 形状 选项" spellcheck="false"><button class="chip" type="submit">载入</button></form>
+  </div>
+  <p class="err" id="err" hidden></p>
+  <div class="lab">
+    <div class="pane"><h3>Mod · tile kernel · // 示意 = 按同类操作类推的写法 · 行首小标签 = 停在该行的块</h3><div class="scroll"><div class="listing" id="listing"></div></div></div>
+    <div class="pane side" id="side"></div>
+  </div>
+  <div class="stack">
+    <div class="pane"><h3>M · 地址 → 标量 · 蓝框 刚读 · 黄框 刚写 · 红斜线 冲突（UB）</h3><div class="scroll"><div class="mstrip" id="mem"></div></div></div>
+    <div class="pane"><h3>TB · 按网格坐标排列 · 每块的 pc 与寄存器 R(g, ·)</h3><div class="scroll"><div class="blocks" id="blocks"></div></div></div>
+  </div>
+  <div class="controls">
+    <button class="btn" id="bReset" title="重置">⟲</button>
+    <button class="btn" id="bBack" title="上一步 (←)">← 上一步</button>
+    <button class="btn primary" id="bNext" title="下一步 (→)">下一步 →</button>
+    <button class="btn" id="bMem" title="快进到下一次访存">⇥ 下一次访存</button>
+    <button class="btn" id="bEnd">跳到结尾</button>
+    <label class="toggle"><input type="checkbox" id="predict" checked> 先预测</label>
+    <span class="status" id="status" aria-live="polite"></span>
+    <span class="score" id="score"></span>
+  </div>
+</section>
+
+<div class="col">
+  <h2>实验一：换一个调度种子</h2>
+  <p>默认程序：每个块读自己的 tile、乘 2、写回原处，store 的输入 token 是 load 输出的 <code>%t1</code>。问题是换一个调度，终态会不会变。</p>
+  <div class="loadrow"><button class="chip" data-load="0">在实验台载入实验一</button> <button class="chip" id="reseed">换一个调度种子</button></div>
+  <p>块 (2, 1) 负责 tile 的第 2–3 行、第 4–5 列，地址是</p>
+  <div class="tex display">\color{#000001}{\{\,2\cdot 6+4,\ 2\cdot 6+5,\ 3\cdot 6+4,\ 3\cdot 6+5\,\}} = \{16,17,22,23\}</div>
+  <p>一个 2×2 tile 在 M 里是两段各 2 个的连续地址，中间隔一个 stride 6。6 个块的足迹恰好铺满 0…23、互不重叠；每个块内部，store 的输入 token 是 load 的输出 <code>%t1</code>，所以 <span class="tex">\mathrm{ld}\in\color{#000003}{\mathrm{set}(\%t1)}</span>，load 先于 store。</p>
+  <p>换几个调度种子再跑到结尾：中间的交错完全不同，终态总是每格等于初值的 2 倍。前进保证让每个块最终都跑到 <code>return</code>；足迹互不相交、块内又有 token 路径，就没有数据竞争，于是怎么交错都得到同一个结果。</p>
+
+  <h2>实验二：换 tile 形状，串行调度</h2>
+  <p>同一个张量改用 4×2 的 tile（tile 的每一维都必须是 2 的幂，Type System 6.7.7），下标空间变成 (1, 3)，启动时网格取 (3, 1)。调度器这次串行执行：块 0 跑完才轮到块 1。tile 形状变了，足迹会是什么形状？</p>
+  <div class="loadrow"><button class="chip" data-load="1">在实验台载入实验二</button></div>
+  <p>每个 tile 是四段各 2 个的连续地址，段与段之间隔一个 stride 6，例如块 (1, 0) 触及 {2, 3, 8, 9, 14, 15, 20, 21}。串行只是全部合法调度中的一种极端，终态和实验一一样是逐格乘 2。网格大小是启动时选的，这里让它等于下标空间，kernel 再用 <code>[%y, %x]</code> 把块坐标当作 partition 下标，每个 tile 恰好被一个块处理。</p>
+
+  <h2>实验三：读邻居的 tile</h2>
+  <p>把 load 的下标换成 <code>(%x + 1) mod 3</code>：每个块读右邻居的 tile，乘 2 后写进自己的 tile，store 仍接 <code>%t1</code>。这个程序有没有冲突，在哪里？</p>
+  <div class="loadrow"><button class="chip" data-load="2">在实验台载入实验三</button></div>
+  <p>单看一个块，读写的地址不重叠，token 链也完整。问题在块与块之间。块 (x, y) 读的 tile 正是块 ((x+1) mod 3, y) 要写的 tile，而两者之间没有任何同步。6 个块形成 6 对跨块冲突。直觉上，块 (0, 0) 读到的是 A 原来的值还是已经乘过 2 的值，取决于它和块 (1, 0) 谁先跑。规范的结论更强：这是数据竞争，整个程序都是未定义行为，所以实验台把这些值都显示为 ?。修正的办法是写到另一个输出缓冲区，或者用 Memory Model 里的 release / acquire 建立跨块的先后。</p>
+
+  <h2>实验四：store 改接 %t0</h2>
+  <p>store 的输入 token 从 <code>%t1</code> 改成 <code>%t0</code>。<code>%b</code> 是由 load 的结果 <code>%a</code> 算出来的，直觉上 store 一定在 load 之后。这个程序有没有冲突？</p>
+  <div class="loadrow"><button class="chip" data-load="3">在实验台载入实验四</button></div>
+  <p>但 <span class="tex">\color{#000003}{\mathrm{set}(\%t0)} = \varnothing</span>，load 不在其中，两者在 token 序下互不先于。它们访问同一个 tile，store 是写，于是每个块内部都有一对冲突，一共 6 对。数据依赖不算数：按 Memory Model 的说法，程序依赖可能被工具链优化掉，token 依赖不会。修正就是实验一里的写法，把 <code>%t1</code> 接上。</p>
+
+  <h2>小结</h2>
+  <p class="takeaway">Tile IR 的语义是一台抽象机：块被任意交错地调度，寄存器私有，M 按标量寻址，块内访存的先后只看 token 链。</p>
+  <div class="tex display">\text{无数据竞争（weak 访存，§8.10）} \iff \forall\ \text{冲突的访问对 } (A,B):\ \begin{cases} \text{同一块} &amp; A \prec B \text{ 或 } B \prec A \text{（token 路径）}\\ \text{不同块} &amp; \text{经 Memory Model 的同步建立先后} \end{cases}</div>
+  <p>四个实验分别对应：足迹不相交时调度无关（实验一、二）、跨块冲突（实验三）、块内 token 缺失（实验四）。</p>
+
+  <h2>接下来</h2>
+  <p>本课只用了 <code>weak</code> 访存，把跨块的情况一律判为竞争。真正的跨块通信由 Memory Model 一章定义：scope（<code>tl_blk</code> / <code>device</code> / <code>sys</code>）、release / acquire、morally strong 与 happens-before，“Happens-Before 与跨块同步”把它们搭成一个可以逐步推演的实验。partition view 边界 tile 的处理见“Tensor View 与 Partition View”，循环里反复访存的 kernel 见“循环携带值与分块 GEMM”。机器状态里的 P 在本课用到的几章里都没有展开。</p>
+
+  <!-- generated by courses/build_nav.py from the course manifest; do not hand-edit -->
+  <nav class="dag" aria-label="课程图"><!--DAGNAV--><div class="row"><span class="lbl">前置</span><a href="https://claude.ai/artifact/7ZCp6ktCCd11G48Z9WtEaG">Tensor View 与 Partition View</a></div><div class="row"><span class="lbl">后续</span><a href="https://claude.ai/artifact/7yqxDcDR95QvY1oKMcoZyF">Happens-Before 与跨块同步</a></div><div class="row"><span class="lbl">课程图</span><a href="https://claude.ai/artifact/P6bRuZv252BbRi3M7QFpPj">Tile IR 课程</a></div><!--/DAGNAV--></nav>
+</div>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
+<script id="logic">
+// ---- pure logic: no DOM. Tile IR abstract machine (one tile kernel, weak token-ordered view load/store). ----
+function parseInput(src){
+  const m=/^\s*(\d+)\s*[x×*]\s*(\d+)\s*\/\s*(\d+)\s*[x×*]\s*(\d+)\s*(.*)$/.exec(src);
+  if(!m) throw new Error('格式是“张量形状 / tile 形状 选项”，例如 4x6 / 2x2 邻居 种子=5；选项可选 邻居、接t0、串行、种子=N');
+  const R=+m[1],C=+m[2],tr=+m[3],tc=+m[4];
+  if(!(R&&C&&tr&&tc)) throw new Error('形状的每一维至少为 1');
+  const p2=n=>(n&(n-1))===0;
+  if(!p2(tr)||!p2(tc)) throw new Error(`tile 的每一维都必须是 2 的幂（Type System 6.7.7），${tr}×${tc} 不行`);
+  if(R%tr||C%tc) throw new Error(`实验台只演示整除的情形：${R}/${tr} 和 ${C}/${tc} 都要是整数`);
+  if(R*C>48) throw new Error(`张量有 ${R*C} 个元素，实验台最多画 48 个`);
+  const gx=C/tc, gy=R/tr;
+  if(gx*gy>8) throw new Error(`网格是 (${gx}, ${gy})，共 ${gx*gy} 个块；实验台最多画 8 个，把 tile 调大一些`);
+  if(gx*gy<2) throw new Error('网格只有 1 个块，看不到调度；把 tile 调小一些');
+  let rest=m[5]; const cfg={R,C,tr,tc,gx,gy,neighbor:false,broken:false,serial:false,seed:1};
+  rest=rest.replace(/(?:种子|seed)\s*=\s*(\d+)/i,(_,s)=>{cfg.seed=+s;return ' '});
+  rest=rest.replace(/邻居|neighbor/i,()=>{cfg.neighbor=true;return ' '});
+  rest=rest.replace(/接\s*%?t0|断链|broken/i,()=>{cfg.broken=true;return ' '});
+  rest=rest.replace(/串行|serial/i,()=>{cfg.serial=true;return ' '});
+  if(rest.trim()) throw new Error(`看不懂的选项：“${rest.trim()}”；可选 邻居、接t0、串行、种子=N`);
+  if(cfg.neighbor&&gx<2) throw new Error('“邻居”需要 x 方向至少 2 个块');
+  return cfg;
+}
+function cfgText(c){ return `${c.R}x${c.C} / ${c.tr}x${c.tc}`+(c.neighbor?' 邻居':'')+(c.broken?' 接t0':'')+(c.serial?' 串行':` 种子=${c.seed}`); }
+// the kernel as a list of SSA statements; each block runs all of them
+function program(c){
+  // text = statement, ty = its type annotation (shown after " : "), sketch = form inferred by analogy (no doc example of this op)
+  const P=[], TV=`tensor_view<${c.R}x${c.C}xf32, strides=[${c.C},1]>`, PV=`partition_view<tile=(${c.tr}x${c.tc}), ${TV}>`, TT=`tile<${c.tr}x${c.tc}xf32>`;
+  P.push({op:'id',text:'%x, %y, %z = get_tile_block_id',ty:'tile<i32>',defs:['%x','%y']});
+  if(c.neighbor){
+    P.push({op:'c1',text:'%c1 = constant <i32: 1>',ty:'tile<i32>',defs:['%c1']});
+    P.push({op:'cg',text:`%gx = constant <i32: ${c.gx}>`,ty:'tile<i32>',defs:['%gx']});
+    P.push({op:'x1',text:'%x1 = addi %x, %c1',ty:'tile<i32>',defs:['%x1'],sketch:true});
+    P.push({op:'xn',text:'%xn = remi %x1, %gx unsigned',ty:'tile<i32>',defs:['%xn'],sketch:true});
+  }
+  P.push({op:'tview',text:`%tv = make_tensor_view %A, shape = [${c.R}, ${c.C}], strides = [${c.C}, 1]`,ty:TV,defs:['%tv']});
+  P.push({op:'view',text:'%pv = make_partition_view %tv',ty:PV,defs:['%pv']});
+  P.push({op:'tok',text:'%t0 = make_token',ty:'token',defs:['%t0']});
+  P.push({op:'load',text:`%a, %t1 = load_view_tko weak %pv[%y, ${c.neighbor?'%xn':'%x'}] token = %t0`,ty:`${PV}, tile<i32> -> ${TT}, token`,defs:['%a','%t1'],tokIn:'%t0',tokOut:'%t1',kind:'ld'});
+  P.push({op:'two',text:'%two = constant <f32: 2.0>',ty:TT,defs:['%two']});
+  P.push({op:'mul',text:'%b = mulf %a, %two',ty:TT,defs:['%b'],sketch:true});
+  const ti=c.broken?'%t0':'%t1';
+  P.push({op:'store',text:`%t2 = store_view_tko weak %b, %pv[%y, %x] token = ${ti}`,ty:`${TT}, ${PV}, tile<i32> -> token`,defs:['%t2'],tokIn:ti,tokOut:'%t2',kind:'st'});
+  P.push({op:'ret',text:'return',defs:[]});
+  return P;
+}
+// footprint of partition tile (i,j) through strides (C,1): addr = (i*tr+r)*C + (j*tc+c)
+function fp(c,i,j){ const out=[]; for(let r=0;r<c.tr;r++) for(let q=0;q<c.tc;q++) out.push((i*c.tr+r)*c.C+(j*c.tc+q)); return out; }
+function lcg(seed){ let s=(seed*2654435761>>>0)||1; return ()=>{ s=(Math.imul(s,1664525)+1013904223)>>>0; return s/4294967296; }; }
+const flat=(c,x,y)=>x+c.gx*y;   // tile_grid for a 2-D grid: x varies fastest
+function readCol(c,b){ return c.neighbor?(b.x+1)%c.gx:b.x; }
+
+function trace(c){
+  const P=program(c), N=c.R*c.C;
+  const blocks=[]; for(let y=0;y<c.gy;y++) for(let x=0;x<c.gx;x++) blocks.push({x,y,id:flat(c,x,y),pc:0,R:{},done:false});
+  const M=Array.from({length:N},(_,a)=>({v:a+1,ub:false,w:-1}));
+  const acc=[], conflicts=[], states=[], rnd=lcg(c.seed);
+  const snap=()=>JSON.parse(JSON.stringify({blocks,M,conflicts}));
+  function access(b,kind,cells,tokSet){
+    const write=kind==='st', newC=[];
+    for(const e of acc){
+      const ov=e.cells.filter(a=>cells.includes(a)); if(!ov.length) continue;
+      if(!write&&!e.write) continue;
+      let k; if(e.b===b.id){ if(tokSet.includes(e.kind)) continue; k='intra'; } else k='cross';
+      newC.push({k,a:{b:b.id,kind},e:{b:e.b,kind:e.kind},cells:ov});
+    }
+    acc.push({b:b.id,kind,write,cells,tokSet});
+    for(const x of newC){ conflicts.push(x); x.cells.forEach(a=>M[a].ub=true);
+      // values read from a racing location are UB too: poison every tile register derived from those cells
+      for(const o of blocks) for(const r in o.R){ const v=o.R[r]; if(v.k==='tile'&&v.src&&v.src.some(a=>x.cells.includes(a))){ v.ub=true;
+        if(r==='%b') M.forEach(m=>{ if(m.w===o.id) m.ub=true; }); } } }
+    return newC;
+  }
+  for(let guard=0;guard<1000;guard++){
+    const live=blocks.filter(b=>!b.done), s=snap();
+    if(!live.length){ s.done=true; states.push(s); break; }
+    const b=c.serial?live[0]:live[Math.floor(rnd()*live.length)];
+    const st=P[b.pc], ev={b:b.id,pc:b.pc,op:st.op,cells:null,newC:[],ask:st.op==='load'||(st.op==='store'&&readCol(c,b)!==b.x)};
+    if(st.op==='id'){ b.R['%x']={k:'int',v:b.x}; b.R['%y']={k:'int',v:b.y}; }
+    else if(st.op==='c1'){ b.R['%c1']={k:'int',v:1}; }
+    else if(st.op==='cg'){ b.R['%gx']={k:'int',v:c.gx}; }
+    else if(st.op==='x1'){ b.R['%x1']={k:'int',v:b.x+1}; }
+    else if(st.op==='xn'){ b.R['%xn']={k:'int',v:(b.x+1)%c.gx}; }
+    else if(st.op==='tview'){ b.R['%tv']={k:'view',name:'tensor view'}; }
+    else if(st.op==='view'){ b.R['%pv']={k:'view',name:'partition view'}; }
+    else if(st.op==='tok'){ b.R['%t0']={k:'tok',set:[]}; }
+    else if(st.op==='load'){
+      const cells=fp(c,b.y,readCol(c,b)), ts=b.R[st.tokIn].set;
+      ev.cells=cells; ev.newC=access(b,'ld',cells,ts);
+      b.R['%a']={k:'tile',vals:cells.map(a=>M[a].v),ub:cells.some(a=>M[a].ub),src:cells};
+      b.R[st.tokOut]={k:'tok',set:[...ts,'ld']};
+    } else if(st.op==='two'){ b.R['%two']={k:'tile',vals:Array(c.tr*c.tc).fill(2),ub:false};
+    } else if(st.op==='mul'){ const a=b.R['%a']; b.R['%b']={k:'tile',vals:a.vals.map(v=>v*2),ub:a.ub,src:a.src}; }
+    else if(st.op==='store'){
+      const cells=fp(c,b.y,b.x), ts=b.R[st.tokIn].set, t=b.R['%b'];
+      ev.cells=cells; ev.newC=access(b,'st',cells,ts);
+      cells.forEach((a,i)=>{ M[a].v=t.vals[i]; M[a].ub=M[a].ub||t.ub; M[a].w=b.id; });
+      b.R[st.tokOut]={k:'tok',set:[...ts,'st']};
+    }
+    s.next=ev; states.push(s);
+    if(st.op==='ret') b.done=true; else b.pc++;
+  }
+  const kinds=new Set(conflicts.map(x=>x.k));
+  return {cfg:c,P,states,answer:kinds.has('cross')?'cross':kinds.has('intra')?'intra':'none',nConf:conflicts.length};
+}
+
+// ---- oracle: independent static analysis ----
+function naiveFootprint(c,i,j){ // slice a 2-D array of addresses filled in row-major order
+  const A=[]; let n=0; for(let r=0;r<c.R;r++){ A.push([]); for(let q=0;q<c.C;q++) A[r].push(n++); }
+  return A.slice(i*c.tr,(i+1)*c.tr).flatMap(row=>row.slice(j*c.tc,(j+1)*c.tc));
+}
+function tokenReach(P){ // transitive closure of the token-flow graph: tokIn -> op -> tokOut
+  const nodes=new Set(), E=[];
+  P.forEach(s=>{ if(s.op==='tok') nodes.add('%t0'); if(s.kind){ nodes.add(s.kind); nodes.add(s.tokIn); nodes.add(s.tokOut); E.push([s.tokIn,s.kind],[s.kind,s.tokOut]); } });
+  const V=[...nodes], R={}; V.forEach(a=>{R[a]={}; V.forEach(b=>R[a][b]=false)}); E.forEach(([a,b])=>R[a][b]=true);
+  V.forEach(k=>V.forEach(i=>V.forEach(j=>{ if(R[i][k]&&R[k][j]) R[i][j]=true; })));
+  return R;
+}
+function staticConflicts(c){
+  const P=program(c), reach=tokenReach(P), acc=[];
+  for(let y=0;y<c.gy;y++) for(let x=0;x<c.gx;x++){
+    const id=flat(c,x,y);
+    acc.push({b:id,kind:'ld',write:false,cells:naiveFootprint(c,y,c.neighbor?(x+1)%c.gx:x)});
+    acc.push({b:id,kind:'st',write:true,cells:naiveFootprint(c,y,x)});
+  }
+  const out=new Set();
+  for(let i=0;i<acc.length;i++) for(let j=i+1;j<acc.length;j++){
+    const A=acc[i],B=acc[j]; if(!(A.write||B.write)) continue;
+    if(!A.cells.some(a=>B.cells.includes(a))) continue;
+    if(A.b===B.b){ if(reach[A.kind][B.kind]||reach[B.kind][A.kind]) continue; out.add('intra:'+[A.b+A.kind,B.b+B.kind].sort().join('|')); }
+    else out.add('cross:'+[A.b+A.kind,B.b+B.kind].sort().join('|'));
+  }
+  return out;
+}
+const PRESET_SRC=['4x6 / 2x2 种子=3','4x6 / 4x2 串行','4x6 / 2x2 邻居 种子=5','4x6 / 2x2 接t0 种子=3'];
+function selfTest(){
+  const fails=[], ok=(c,m)=>{ if(!c) fails.push(m); };
+  const cfgs=[...PRESET_SRC,'4x8 / 1x4','2x8 / 1x2 邻居','2x8 / 2x4 断链','4x4 / 2x1 邻居 断链'].map(parseInput);
+  for(const bad of ['4x6 / 2x3','6x6 / 3x2']){ let threw=false; try{parseInput(bad)}catch(e){threw=/2 的幂/.test(e.message)} ok(threw,'reject non-pow2 tile '+bad); }
+  for(const c of cfgs){
+    for(let i=0;i<c.gy;i++) for(let j=0;j<c.gx;j++) ok(fp(c,i,j).join()===naiveFootprint(c,i,j).join(),'footprint '+cfgText(c));
+    const st=staticConflicts(c);
+    for(const seed of [1,2,3,5,8,13,21]){
+      const T=trace({...c,seed});
+      const dyn=new Set(T.states[T.states.length-1].conflicts.map(x=>x.k+':'+[x.a.b+x.a.kind,x.e.b+x.e.kind].sort().join('|')));
+      ok(dyn.size===st.size&&[...dyn].every(x=>st.has(x)),'conflict set '+cfgText(c)+' seed '+seed);
+      ok(T.states.length===c.gx*c.gy*T.P.length+1,'step count '+cfgText(c));
+    }
+  }
+  // schedule independence for race-free presets; dependence for the neighbor preset
+  for(const src of [PRESET_SRC[0],PRESET_SRC[1],'4x8 / 1x4']){
+    const c=parseInput(src); ok(staticConflicts(c).size===0,'race-free '+src);
+    const finals=new Set(); for(let s=1;s<=30;s++){ const T=trace({...c,seed:s,serial:false}); finals.add(T.states.at(-1).M.map(m=>m.v).join()); }
+    finals.add(trace({...c,serial:true}).states.at(-1).M.map(m=>m.v).join());
+    ok(finals.size===1&&[...finals][0]===Array.from({length:c.R*c.C},(_,a)=>2*(a+1)).join(),'schedule independence '+src);
+  }
+  { const c=parseInput(PRESET_SRC[2]); const finals=new Set(); for(let s=1;s<=30;s++) finals.add(trace({...c,seed:s}).states.at(-1).M.map(m=>m.v).join()); ok(finals.size>1,'neighbor depends on schedule'); }
+  // answers and counts quoted in the prose
+  const ans=PRESET_SRC.map(s=>trace(parseInput(s)));
+  ok(ans.map(t=>t.answer).join()==='none,none,cross,intra','preset answers '+ans.map(t=>t.answer));
+  ok(ans[2].nConf===6&&ans[3].nConf===6,'six conflicts each: '+ans[2].nConf+','+ans[3].nConf);
+  ok(fp(parseInput(PRESET_SRC[0]),1,2).join()==='16,17,22,23','block (2,1) footprint');
+  ok(fp(parseInput(PRESET_SRC[1]),0,1).join()==='2,3,8,9,14,15,20,21','exp2 block (1,0) footprint');
+  for(const t of [ans[2],ans[3]]){ const f=t.states.at(-1); ok(f.M.every(m=>m.ub),'racy preset: every M cell shown as ? '+cfgText(t.cfg));
+    ok(f.blocks.every(b=>['%a','%b'].every(r=>b.R[r]&&b.R[r].ub)),'racy preset: loaded/derived registers shown as ? '+cfgText(t.cfg)); }
+  for(const c of cfgs) for(const seed of [1,2,3,5,8]) for(const st of trace({...c,seed}).states) for(const b of st.blocks)
+    if(b.R['%b']&&b.R['%b'].ub) ok(st.M.every(m=>m.w!==b.id||m.ub),'cells stored from a ? register are ? '+cfgText(c)+' seed '+seed);
+  for(const t of [ans[0],ans[1]]) ok(t.states.every(s=>s.M.every(m=>!m.ub)&&s.blocks.every(b=>Object.values(b.R).every(v=>!v.ub))),'race-free preset has no ? '+cfgText(t.cfg));
+  ok(ans[1].cfg.gx===3&&ans[1].cfg.gy===1&&Math.ceil(4/4)===1&&Math.ceil(6/2)===3,'exp2 grid (3,1), index space (1,3)');
+  ok(program(ans[0].cfg).every(p=>p.op==='ret'||p.ty),'every non-return statement carries a type annotation');
+  ok(1+4*(2+3*1)===21,'tile_grid example');
+  ok(Math.ceil(1024/64)===16&&Math.ceil(1024/32)===32&&Math.ceil(5/2)===3,'index space examples');
+  { const seen=new Set(); for(let z=0;z<2;z++) for(let y=0;y<3;y++) for(let x=0;x<4;x++) seen.add(x+4*(y+3*z)); ok(seen.size===24&&Math.max(...seen)===23,'tile_grid bijection'); }
+  return fails;
+}
+if(typeof module!=='undefined'&&!globalThis.document){ const f=selfTest(); console.log(f.length?'FAIL\n'+f.join('\n'):'self-test ok');
+  for(const s of PRESET_SRC){ const T=trace(parseInput(s)); console.log(s,'answer',T.answer,'conf',T.nConf,'order',T.states.slice(0,14).map(x=>x.next&&x.next.b).join(' ')); } }
+</script>
+<script>
+const $=s=>document.querySelector(s);
+const TEXCOL={'#000001':'var(--blue)','#000002':'var(--yellow)','#000003':'var(--teal)','#000004':'var(--red)'};
+function renderTex(){
+  document.querySelectorAll('.tex').forEach(el=>{
+    const tex=el.dataset.src||el.textContent; el.dataset.src=tex;
+    if(window.katex){ try{ katex.render(tex,el,{output:'mathml',colorIsTextColor:true,displayMode:el.classList.contains('display'),throwOnError:false});
+      el.querySelectorAll('[mathcolor]').forEach(n=>{const c=TEXCOL[n.getAttribute('mathcolor').toLowerCase()]; if(c){n.removeAttribute('mathcolor'); n.style.color=c;}}); return; }catch(e){} }
+    el.textContent=tex;
+  });
+}
+$('#openAll').addEventListener('click',()=>document.querySelectorAll('details.more').forEach(d=>d.open=true));
+$('#closeAll').addEventListener('click',()=>document.querySelectorAll('details.more').forEach(d=>d.open=false));
+
+const PRESETS=[{name:'默认 2×2 交错',src:PRESET_SRC[0]},{name:'4×2 串行',src:PRESET_SRC[1]},{name:'读邻居',src:PRESET_SRC[2]},{name:'store 接 %t0',src:PRESET_SRC[3]}];
+const AGG=[{id:'none',label:'无冲突：终态与调度无关'},{id:'cross',label:'有跨块冲突 → UB'},{id:'intra',label:'有块内冲突（缺 token 序）→ UB'}];
+const KIND={ld:'load',st:'store'};
+let T,k=0,score={ok:0,n:0},flash=null,sel=new Set(),streak=0,agg=null;
+const presetBox=$('#presets');
+PRESETS.forEach((p,j)=>{const b=document.createElement('button');b.className='chip';b.textContent=p.name;b.dataset.p=j;b.addEventListener('click',()=>load(p.src));presetBox.append(b)});
+document.querySelectorAll('[data-load]').forEach(b=>b.addEventListener('click',()=>{load(PRESETS[+b.dataset.load].src);$('#lab').scrollIntoView({behavior:'smooth',block:'start'})}));
+$('#reseed').addEventListener('click',()=>{const c=parseInput(PRESET_SRC[0]); const cur=T&&!T.cfg.serial&&cfgText({...T.cfg,seed:0})===cfgText({...c,seed:0})?T.cfg.seed:c.seed; load(cfgText({...c,seed:cur+1}));$('#lab').scrollIntoView({behavior:'smooth',block:'start'})});
+$('#custom').addEventListener('submit',e=>{e.preventDefault();load($('#customInput').value)});
+
+function load(src){
+  let c; try{ c=parseInput(src); }catch(err){ const e=$('#err'); e.textContent=err.message; e.hidden=false; return; }
+  $('#err').hidden=true; T=trace(c); $('#customInput').value=cfgText(c);
+  k=0; score={ok:0,n:0}; flash=null; sel=new Set(); streak=0; agg=null;
+  presetBox.querySelectorAll('.chip').forEach(b=>b.setAttribute('aria-pressed',String(cfgText(parseInput(PRESETS[+b.dataset.p].src))===cfgText(c))));
+  render();
+}
+const last=()=>T.states.length-1;
+const blk=(s,id)=>s.blocks.find(b=>b.id===id);
+const isMem=s=>s&&s.next&&(s.next.op==='load'||s.next.op==='store');
+const predicting=()=>$('#predict').checked&&k<last()&&isMem(T.states[k])&&T.states[k].next.ask&&streak<4;
+const nCells=()=>T.cfg.tr*T.cfg.tc;
+const esc=s=>s.replace(/&/g,'&amp;').replace(/</g,'&lt;');
+function codeHtml(t){ return esc(t).replace(/(%t\d)/g,'<span class="tk">$1</span>').replace(/(make_token|_tko)/g,'<span class="tk">$1</span>'); }
+function bname(s,id){ const b=blk(s,id); return `(${b.x}, ${b.y})`; }
+function tileHtml(v,c){ return `<span class="mini${v.ub?' ub':''}" style="grid-template-columns:repeat(${c.tc},auto)">`+v.vals.map(x=>`<span>${v.ub?'?':x}</span>`).join('')+'</span>'; }
+function valHtml(v,c){
+  if(!v) return '<span class="emp">—</span>';
+  if(v.k==='int') return String(v.v);
+  if(v.k==='view') return `<span style="color:var(--muted)">${v.name}</span>`;
+  if(v.k==='tok') return `<span class="tk">tok{${v.set.join(',')}}</span>`;
+  return tileHtml(v,c);
+}
+function render(){
+  const s=T.states[k], c=T.cfg, prev=k>0?T.states[k-1]:null, pred=predicting(), nx=s.next;
+  $('#lab').classList.toggle('predicting',pred);
+  // listing with pc badges
+  // one row per statement; a long type annotation goes on a continuation row, as in the spec's examples
+  const rows=[{h:'entry @scale2(%A: tile&lt;ptr&lt;f32&gt;&gt;) {',pc:-1}];
+  T.P.forEach((p,pc)=>{
+    const sk=p.sketch?'  <span class="skc">// 示意</span>':'';
+    if(!p.ty) rows.push({h:'  '+codeHtml(p.text)+sk,pc});
+    else if(p.text.length+p.ty.length<64) rows.push({h:'  '+codeHtml(p.text)+' : '+codeHtml(p.ty)+sk,pc});
+    else { rows.push({h:'  '+codeHtml(p.text)+sk,pc}); rows.push({h:'      : '+codeHtml(p.ty),pc,cont:true}); }
+  });
+  rows.push({h:'}',pc:-1});
+  $('#listing').innerHTML=rows.map(({h,pc,cont})=>{
+    const here=(pc>=0&&!cont)?s.blocks.filter(b=>!b.done&&b.pc===pc):[];
+    const badges=here.map(b=>`<span class="pcb${nx&&nx.b===b.id?' run':''}">${b.x},${b.y}</span>`).join('');
+    const isNext=nx&&pc===nx.pc;
+    return `<div class="ln${isNext?' next':''}"><span class="no">${pc>=0&&!cont?pc:''}</span><span class="pcs">${badges}</span><span>${h}</span></div>`;
+  }).join('');
+  // blocks
+  const defs=T.P.flatMap(p=>p.defs);
+  const bl=$('#blocks'); bl.style.gridTemplateColumns=`repeat(${c.gx},minmax(150px,1fr))`;
+  const ordered=[...s.blocks].sort((a,b)=>a.y-b.y||a.x-b.x);
+  bl.innerHTML=ordered.map(b=>`<div class="bcard${nx&&nx.b===b.id?' run':''}${b.done?' fin':''}"><div class="hd"><span class="k-yellow">(${b.x}, ${b.y})</span><span>id ${b.id} · ${b.done?'已终止':'pc '+b.pc}</span></div>`+
+    defs.map(d=>`<div class="reg"><span class="n">${d}</span><span>${valHtml(b.R[d],c)}</span></div>`).join('')+'</div>').join('');
+  // memory
+  const ev=prev&&prev.next, ans=nx&&nx.cells?new Set(nx.cells):null;
+  $('#mem').innerHTML=s.M.map((m,a)=>{
+    let cl='mc'; if(m.w>=0) cl+=' wrote'; if(m.ub) cl+=' ub';
+    if(flash){ if(flash.ans.has(a)) cl+=' good'; else if(flash.sel.has(a)) cl+=' bad'; }
+    else if(ev&&ev.cells&&ev.cells.includes(a)) cl+=ev.op==='load'?' rd':' wr';
+    if(pred&&sel.has(a)) cl+=' sel';
+    return `<button type="button" class="${cl}" data-a="${a}" ${pred?'':'tabindex="-1"'} aria-label="地址 ${a}"><span class="v">${m.ub?'?':m.v}</span><span class="a">${a}</span></button>`;
+  }).join('');
+  // side pane
+  let h='';
+  h+=`<div class="sec"><h3>${s.done?'判断揭晓':'先判断：这个程序'}</h3><div class="choices">`+AGG.map(o=>{
+    let cl='choice'; if(s.done&&agg){ if(o.id===T.answer) cl+=' good'; else if(o.id===agg) cl+=' bad'; } else if(s.done&&o.id===T.answer) cl+=' good';
+    return `<button type="button" class="${cl}" data-agg="${o.id}" aria-pressed="${agg===o.id}">${o.label}</button>`; }).join('')+'</div></div>';
+  if(s.done){
+    h+=`<div class="sec">全部块执行了 <code>return</code>，机器停止。${T.nConf?`共 <span class="bad">${T.nConf}</span> 对冲突，程序是未定义行为；来自冲突地址的值都显示为 ?。`:'没有冲突：任何调度都给出同一个 M。'}</div>`;
+  } else {
+    const b=blk(s,nx.b);
+    h+=`<div class="sec"><h3>下一步</h3>调度器选中块 <b class="k-yellow">(${b.x}, ${b.y})</b>，执行第 ${nx.pc} 行<br><code>${codeHtml(T.P[nx.pc].text)}</code>`;
+    if(pred) h+=`<br>这次 ${nx.op} 触及 M 的哪 ${nCells()} 个地址？<span class="mono">已选 ${sel.size}/${nCells()}</span>`;
+    h+='</div>';
+  }
+  if(ev){
+    const pb=blk(prev,ev.b);
+    let t=`块 (${pb.x}, ${pb.y}) 执行了第 ${ev.pc} 行`;
+    if(ev.cells) t+=`：${ev.op==='load'?'读':'写'} M{${ev.cells.join(', ')}}`;
+    h+=`<div class="sec"><h3>刚才</h3>${t}`+ev.newC.map(x=>`<div class="bad">新冲突：与块 ${bname(prev,x.e.b)} 的 ${KIND[x.e.kind]} 重叠于 {${x.cells.join(', ')}}，${x.k==='cross'?'不同块、无同步':'同一块、无 token 路径'}</div>`).join('')+'</div>';
+  }
+  if(s.conflicts.length) h+=`<div class="sec"><h3>冲突日志 · ${s.conflicts.length} 对</h3><div class="clog">`+s.conflicts.map(x=>`<div>${x.k==='cross'?'跨块':'块内'}：块 ${bname(s,x.a.b)} ${KIND[x.a.kind]} × 块 ${bname(s,x.e.b)} ${KIND[x.e.kind]} @ {${x.cells.join(',')}}</div>`).join('')+'</div></div>';
+  $('#side').innerHTML=h;
+  // controls
+  $('#bBack').disabled=k===0; $('#bNext').disabled=k>=last(); $('#bEnd').disabled=k>=last(); $('#bMem').disabled=k>=last();
+  $('#bNext').textContent=pred?'跳过，直接看答案 →':'下一步 →';
+  const st=$('#status'), where=`第 ${k}/${last()} 步`;
+  if(flash) st.innerHTML=(flash.ok?`<span class="good">✓ 对了</span>`:`<span class="bad">✗ 绿框才是答案</span>`)+` · ${where}`;
+  else if($('#predict').checked&&streak>=4&&!s.done) st.textContent=`${where} · 已连续答对 4 次，其余访存自动揭晓`;
+  else st.textContent=where;
+  $('#score').textContent=score.n?`预测 ${score.ok}/${score.n}`:'';
+}
+$('#mem').addEventListener('click',e=>{
+  const btn=e.target.closest('.mc'); if(!btn||!predicting()) return;
+  const a=+btn.dataset.a; sel.has(a)?sel.delete(a):sel.add(a);
+  if(sel.size<nCells()){ render(); return; }
+  const ans=new Set(T.states[k].next.cells), ok=[...sel].every(x=>ans.has(x));
+  score.n++; if(ok){score.ok++;streak++;} else streak=0;
+  flash={ans,sel:new Set(sel),ok}; sel=new Set(); k++; render();
+});
+$('#side').addEventListener('click',e=>{ const b=e.target.closest('[data-agg]'); if(!b||T.states[k].done) return; agg=b.dataset.agg; render(); });
+function step(d){ flash=null; sel=new Set(); k=Math.max(0,Math.min(last(),k+d)); render(); }
+function toNextMem(){ flash=null; sel=new Set(); do{ k++; }while(k<last()&&!isMem(T.states[k])); render(); }
+$('#bNext').addEventListener('click',()=>step(1));
+$('#bBack').addEventListener('click',()=>step(-1));
+$('#bMem').addEventListener('click',toNextMem);
+$('#bReset').addEventListener('click',()=>{k=0;flash=null;sel=new Set();streak=0;score={ok:0,n:0};agg=null;render()});
+$('#bEnd').addEventListener('click',()=>{flash=null;sel=new Set();k=last();render()});
+$('#predict').addEventListener('change',()=>{flash=null;sel=new Set();render()});
+document.addEventListener('keydown',e=>{ if(e.target.closest('input,textarea'))return; if(e.key==='ArrowRight')step(1); if(e.key==='ArrowLeft')step(-1); });
+renderTex();
+load(PRESETS[0].src);
+</script>

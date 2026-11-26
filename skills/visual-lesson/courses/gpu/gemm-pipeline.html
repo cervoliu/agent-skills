@@ -1,0 +1,734 @@
+<meta charset="utf-8">
+<title>多级流水线与 Warp Specialization</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Noto+Sans+SC:wght@400;500;700&family=Noto+Serif+SC:wght@600;900&display=swap">
+<style>
+/* Layout: one reading column (≤720px) interleaved with wide "stage" widgets (≤1080px); sticky top bar */
+/* Semantic colors (keep consistent between formulas and widget): blue = L / load in flight, yellow = C / compute,
+   teal = S / stage buffer (full), red = bubble b / waiting; green = correct, red = wrong */
+:root{
+  --bg:#f3f5f6; --panel:#ffffff; --stage:#e9eef1; --ink:#1a1e23; --muted:#5a6570; --line:#d3dae0;
+  --blue:#1b7aa0; --yellow:#a07400; --teal:#0d7c66; --red:#c0392b; --green:#3b8226; --brown:#985a1c;
+  --f-body:"Noto Sans SC", -apple-system, "PingFang SC", system-ui, sans-serif;
+  --f-head:"Noto Serif SC", "Songti SC", serif;
+  --f-mono:"JetBrains Mono", ui-monospace, Menlo, monospace;
+}
+@media (prefers-color-scheme: dark){ :root:not([data-theme="light"]){
+  --bg:#101317; --panel:#171b21; --stage:#0b0e11; --ink:#e7e5e0; --muted:#97a1ab; --line:#29303a;
+  --blue:#58c4dd; --yellow:#f0d25a; --teal:#5cd0b3; --red:#fc6255; --green:#83c167; --brown:#d1955b; color-scheme:dark } }
+:root[data-theme="dark"]{
+  --bg:#101317; --panel:#171b21; --stage:#0b0e11; --ink:#e7e5e0; --muted:#97a1ab; --line:#29303a;
+  --blue:#58c4dd; --yellow:#f0d25a; --teal:#5cd0b3; --red:#fc6255; --green:#83c167; --brown:#d1955b; color-scheme:dark }
+
+body{background:var(--bg);color:var(--ink);font-family:var(--f-body);font-size:16px;line-height:1.75;
+  padding-left:max(16px, env(safe-area-inset-left, 0px));padding-right:max(16px, env(safe-area-inset-right, 0px))}
+body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top, 0px);z-index:10;background:var(--bg)}
+.top{position:sticky;top:env(safe-area-inset-top, 0px);z-index:5;background:var(--bg);border-bottom:1px solid var(--line);
+  display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;justify-content:space-between;padding-block:10px;max-width:1080px;margin:0 auto}
+.crumb{font-size:13px;color:var(--muted);letter-spacing:.04em}
+.crumb b{color:var(--ink);font-weight:500}
+main{max-width:1080px;margin:0 auto;padding-block:8px 80px}
+.col{max-width:720px;margin:0 auto}
+.kicker{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--blue);margin:40px 0 4px}
+h1{font-family:var(--f-head);font-weight:900;font-size:clamp(30px,5vw,44px);line-height:1.2;margin:0 0 12px;text-wrap:balance}
+h2{font-family:var(--f-head);font-weight:600;font-size:22px;margin:48px 0 8px;text-wrap:balance}
+h3{font-size:12px;font-weight:500;letter-spacing:.1em;color:var(--muted);margin:0 0 8px}
+p{margin:10px 0}
+.lede{font-size:18px;color:var(--muted)}
+code,.mono{font-family:var(--f-mono);font-size:.9em}
+.tex.display{display:block;overflow-x:auto;padding:6px 0;margin:6px 0;font-size:1.12em}
+math{font-family:"STIX Two Math","Cambria Math","Latin Modern Math",math}
+.k-blue{color:var(--blue)} .k-yellow{color:var(--yellow)} .k-teal{color:var(--teal)} .k-red{color:var(--red)}
+.takeaway{border-top:2px solid var(--ink);border-bottom:1px solid var(--line);padding:10px 0;margin:24px 0;font-weight:500}
+pre.code{font-family:var(--f-mono);font-size:13px;line-height:1.6;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 12px;overflow-x:auto}
+ul.plain{padding-left:1.2em;margin:8px 0} ul.plain li{margin:4px 0}
+.loadrow{margin:12px 0 4px}
+
+/* content tree: expandable nodes sit right under the paragraph they deepen; nesting draws the tree */
+details.more{margin:10px 0;border-left:1px solid var(--line);padding-left:14px}
+details.more>summary{cursor:pointer;list-style:none;color:var(--blue);font-weight:500;font-size:15px;padding:2px 0;display:flex;gap:8px;align-items:baseline}
+details.more>summary::-webkit-details-marker{display:none}
+details.more>summary::before{content:"+";font-family:var(--f-mono);color:var(--muted);width:1ch;flex:none}
+details.more[open]>summary::before{content:"−"}
+details.more>summary:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+details.more>.body{padding:2px 0 6px}
+details.more>.body>p:first-child{margin-top:4px}
+details.more details.more>summary{font-size:14.5px}
+.treebtns{display:flex;gap:6px}
+
+/* stage widget (stepper) */
+.stage{background:var(--stage);border:1px solid var(--line);border-radius:14px;padding:18px;margin:24px 0;position:relative}
+.stage-head{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:14px}
+.chip{font:inherit;font-size:13px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:4px 10px;cursor:pointer}
+.chip[aria-pressed="true"]{border-color:var(--blue);color:var(--blue)}
+.chip:focus-visible,.btn:focus-visible,.choice:focus-visible,input:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+#custom{display:flex;gap:6px;flex:1 1 260px;min-width:0}
+#custom input{flex:1;min-width:0;font-family:var(--f-mono);font-size:13px;padding:4px 8px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--ink)}
+.err{color:var(--red);font-size:13px;margin:0 0 10px}
+.pane{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px;min-width:0}
+.lab{display:grid;grid-template-columns:minmax(0,1fr) 260px;gap:14px;align-items:start}
+@media (max-width:760px){.lab{grid-template-columns:minmax(0,1fr)}}
+.choices{display:grid;gap:6px}
+.choice{font:inherit;text-align:left;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:6px 10px;cursor:default}
+.predicting .choice{cursor:pointer}
+.predicting .choice:hover{border-color:var(--ink)}
+.choice.fired{border-color:var(--ink);box-shadow:0 0 0 1px var(--ink)}
+.choice.good{border-color:var(--green);box-shadow:0 0 0 2px var(--green)}
+.choice.bad{border-color:var(--red);box-shadow:0 0 0 2px var(--red)}
+.controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:16px}
+.btn{font:inherit;font-size:14px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:5px 12px;cursor:pointer}
+.btn.primary{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.btn:disabled{opacity:.4;cursor:default}
+.toggle{display:flex;gap:6px;align-items:center;font-size:14px;margin-left:4px}
+.status{flex:1 1 220px;font-size:14px;color:var(--muted);min-width:0}
+.status .good{color:var(--green)} .status .bad{color:var(--red)}
+.score{font-family:var(--f-mono);font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
+.prereq{font-size:13px;color:var(--muted);margin:-2px 0 0}
+.prereq:empty{display:none}
+.prereq a,.dag a{color:var(--blue)}
+.dag{margin-top:56px;border-top:1px solid var(--line);padding-top:14px;display:grid;gap:6px;font-size:13px;color:var(--muted)}
+.dag .row{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline}
+.dag .lbl{min-width:3.5em}
+.dag .none{opacity:.7}
+@media (prefers-reduced-motion: reduce){*{animation:none!important;transition:none!important}}
+/* pipeline widget: Gantt grid (rows = producer / stages / consumer, columns = time slots) */
+.lab{grid-template-columns:minmax(0,1fr) 290px}
+@media (max-width:760px){.lab{grid-template-columns:minmax(0,1fr)}}
+.scroll{overflow-x:auto;padding-bottom:4px}
+.gantt{display:grid;gap:2px;width:max-content;font-family:var(--f-mono);font-size:11px}
+.gantt .rl{font-family:var(--f-body);font-size:12px;color:var(--muted);padding-right:8px;display:flex;align-items:center;white-space:nowrap;
+  position:sticky;left:0;background:var(--panel);z-index:1}
+.gantt .rl.sep{margin-top:4px}
+.gantt .ax{color:var(--muted);text-align:center;font-size:10px}
+.gantt .ax.now{color:var(--ink);font-weight:600}
+.gc{width:24px;height:24px;border-radius:4px;display:grid;place-items:center;border:1px solid transparent;color:var(--ink)}
+.gc.empty{border-color:var(--line)}
+.gc.load{background:color-mix(in oklab, var(--blue) 14%, var(--panel));border:1px dashed var(--blue);color:var(--blue)}
+.gc.full{background:color-mix(in oklab, var(--teal) 45%, var(--panel));border-color:var(--teal)}
+.gc.comp{background:color-mix(in oklab, var(--yellow) 38%, var(--panel));border-color:var(--yellow);font-weight:600}
+.gc.wait{background:repeating-linear-gradient(45deg, color-mix(in oklab, var(--red) 22%, var(--panel)) 0 3px, var(--panel) 3px 6px);border-color:color-mix(in oklab, var(--red) 55%, var(--panel))}
+.gc.issue{color:var(--blue);font-weight:600;border-color:color-mix(in oklab, var(--blue) 50%, var(--panel))}
+.gc.block{color:var(--red);background:repeating-linear-gradient(45deg, color-mix(in oklab, var(--red) 22%, var(--panel)) 0 3px, var(--panel) 3px 6px);border-color:color-mix(in oklab, var(--red) 50%, var(--panel))}
+.gc.idle{border-color:transparent}
+.gc.pend{border:1px dashed var(--ink);color:var(--ink);font-weight:600;animation:pulse 1.2s ease-in-out infinite}
+.gc.hid{border:1px dashed var(--line)}
+.gc.now{box-shadow:0 0 0 1px var(--ink)}
+@keyframes pulse{50%{border-color:transparent}}
+.lg{display:inline-flex;align-items:center;gap:4px;margin-right:6px;white-space:nowrap}
+.lg::before{content:"";width:10px;height:10px;border-radius:3px;display:inline-block}
+.lg-empty::before{border:1px solid var(--line)}
+.lg-load::before{background:color-mix(in oklab, var(--blue) 14%, var(--panel));border:1px dashed var(--blue)}
+.lg-full::before{background:color-mix(in oklab, var(--teal) 45%, var(--panel));border:1px solid var(--teal)}
+.lg-comp::before{background:color-mix(in oklab, var(--yellow) 38%, var(--panel));border:1px solid var(--yellow)}
+.lg-wait::before{background:repeating-linear-gradient(45deg, color-mix(in oklab, var(--red) 30%, var(--panel)) 0 2px, var(--panel) 2px 4px);border:1px solid var(--red)}
+.params{margin-top:10px;font-size:12.5px;color:var(--muted)}
+.params b{font-weight:600}
+.side h3.sub{margin-top:14px}
+.choice{display:grid;gap:1px}
+.choice .pp{font-size:13px} .choice .cc{font-size:13px}
+.choice .tag{font-size:10.5px;color:var(--muted);margin-right:4px}
+.calc{font-size:13px;line-height:1.7}
+.calc .row{display:flex;gap:6px;align-items:baseline}
+.calc .who{color:var(--muted);min-width:3.6em;flex:none;font-size:12px}
+.calc .none{color:var(--muted)}
+.bars{display:grid;grid-template-columns:auto 1fr 1fr;gap:2px 10px;font-family:var(--f-mono);font-size:12px}
+.bars .hd:not(.k-teal){color:var(--muted);}
+.bars .hd{font-family:var(--f-body);font-size:11.5px}
+.bars .par{color:var(--muted)}
+
+p code,li code,.body code{overflow-wrap:anywhere}
+</style>
+
+<div class="top">
+  <div class="crumb">GPU 课程 · <b>多级流水线与 Warp Specialization</b></div>
+  <div class="treebtns"><button class="chip" id="openAll">全部展开</button><button class="chip" id="closeAll">全部收起</button></div>
+</div>
+
+<main>
+<div class="col">
+  <p class="kicker">Pipelining</p>
+  <h1>多级流水线：把搬运藏到计算后面</h1>
+  <p class="lede">分块 GEMM 的 K 循环每一步都要先搬数据、再计算。这一课只讲一件事：shared memory 开成 S 格的环形缓冲，用 full / empty 两组 barrier 让“搬下一块”和“算这一块”同时进行，以及 S 要多大才能把搬运完全藏住。</p>
+  <p class="prereq"><!--PREREQ-->前置：<a href="https://claude.ai/artifact/995WzWyViCywTyXBA2LsTb">GEMM 分层分块</a><!--/PREREQ--></p>
+
+  <h2>问题：K 循环在等内存</h2>
+  <p>“GEMM 分层分块”里，一个 CTA 沿 K 维循环：每一步把 A 的 BM×BK 块和 B 的 BK×BN 块搬进 shared memory，再做一次 BM×BN×BK 的乘加。最直接的写法是这样：</p>
+<pre class="code">for (int k0 = 0; k0 &lt; K; k0 += BK) {
+  load_tile(sA, A, k0);     // global → shared
+  load_tile(sB, B, k0);
+  __syncthreads();          // 等搬完
+  mma_tile(acc, sA, sB);    // 算
+  __syncthreads();          // 等算完，sA / sB 才能被下一块覆盖
+}</pre>
+  <p>两个 <code>__syncthreads()</code> 把每一步切成严格的“搬 → 算”。设搬一块的延迟是 <span class="tex">\color{#000001}{L}</span> 个时间片，算一块要 <span class="tex">\color{#000002}{C}</span> 个时间片，K 步一共</p>
+  <div class="tex display">T_{\text{串行}} = K(\color{#000001}{L} + \color{#000002}{C})</div>
+  <p>global memory 的延迟有数百个周期，而 tensor core 算完一块很快，于是 <span class="tex">\color{#000001}{L}</span> 往往比 <span class="tex">\color{#000002}{C}</span> 大好几倍。取 <span class="tex">\color{#000001}{L} = 3,\ \color{#000002}{C} = 1</span>，tensor core 只有 1/4 的时间在干活。分块已经把搬运的<b>字节数</b>压下来了（“Roofline 模型”里的算术强度），剩下的是<b>延迟</b>：数据量不大，但每一步都得干等它到。</p>
+  <p>出路是不让下一块等这一块：算第 k 块时，第 k+1、k+2…… 块已经在路上。这就要求 shared memory 里同时放好几块，也就是多级（multi-stage）缓冲。</p>
+  <details class="more"><summary>GPU 不是靠切换 warp 来藏延迟吗</summary><div class="body">
+    <p>一般的 kernel 确实如此：一个 warp 等内存时，调度器换另一个 warp 来跑，只要 SM 上驻留的 warp 够多，延迟就被别人的计算填满了。</p>
+    <p>高性能 GEMM 走的是另一条路。为了提高复用，CTA tile 和每个线程的累加器都开得很大，shared memory 和寄存器被一个 CTA 占去一大半，一个 SM 上往往只驻留一两个 CTA。能切换的 warp 少了，延迟只能在一个 CTA 内部靠显式的流水线藏起来。这一课讲的就是这个 CTA 内部的流水线。</p>
+  </div></details>
+
+  <p>把搬运和计算重叠并不是新想法。DMA 编程里的双缓冲（double buffering）由来已久，编译器里的软件流水（software pipelining）把同样的想法用在指令调度上。GPU 上，Bauer、Cook、Khailany 2011 年的 CudaDMA 把一部分 warp 专门用来搬数据，叫作 warp specialization；Ampere（2020）有了异步拷贝 <code>cp.async</code>，CUTLASS 据此写出多级流水线；Hopper（2022）加入 TMA 和能按字节计数的 mbarrier，CUTLASS 3 的 Hopper kernel 把生产者和消费者拆成不同的 warpgroup。TMA（Tensor Memory Accelerator）是一个硬件单元，一条指令就能把整块 tile 异步搬进 shared memory；warpgroup 是 4 个连续的 warp、共 128 个线程，Hopper 的 wgmma 矩阵乘指令以它为单位发射。</p>
+
+  <h2>模型：S 格环形缓冲与两组 barrier</h2>
+  <p>shared memory 开 <span class="tex">\color{#000003}{S}</span> 个 stage，每个 stage 能放一块 A 和一块 B。第 k 块放在</p>
+  <div class="tex display">\text{stage}(k) = k \bmod \color{#000003}{S}</div>
+  <p>一个 stage 依次经历四种状态，转一圈回到起点：</p>
+  <div class="tex display">\text{empty} \xrightarrow{\ \text{发出 load}\ } \color{#000001}{\text{loading}} \xrightarrow{\ \color{#000001}{L}\ \text{片后}\ } \color{#000003}{\text{full}} \xrightarrow{\ \text{消费者开始}\ } \color{#000002}{\text{computing}} \xrightarrow{\ \color{#000002}{C}\ \text{片后}\ } \text{empty}</div>
+  <p>两个角色分别推进这个环。<b>生产者</b>只管搬：stage 空了就发下一个 load。<b>消费者</b>只管算：stage 满了就算，算完把它还回去。两件事靠每个 stage 的两个 barrier 交接。barrier 是一个计数器：约定的 arrive（和字节）凑齐时，它“完成一个相位”（phase），然后自动重置、开始下一轮。stage s 每转一圈，full[s] 和 empty[s] 各完成一个相位：</p>
+  <ul class="plain">
+    <li><span class="k-teal">full[s]</span>：数据到齐时完成一个相位。消费者等它。</li>
+    <li>empty[s]：消费者用完时 arrive，完成一个相位。生产者等它。</li>
+  </ul>
+<pre class="code">// 生产者 warpgroup，一个线程发 TMA（示意，命名接近 CUTLASS 的 pipeline 接口）
+for (int k = 0; k &lt; K; ++k) {
+  int s = k % S;
+  wait(empty[s], phase_e(k));            // stage s 被还回来了吗；phase_e(k) = phase_f(k) ^ 1
+  arrive_expect_tx(full[s], TILE_BYTES); // 告诉 full[s]：这一相位要等 TILE_BYTES 字节
+  tma_load(sA[s], sB[s], k, full[s]);    // 字节到齐由硬件记到 full[s] 上
+}
+// 消费者 warpgroup
+for (int k = 0; k &lt; K; ++k) {
+  int s = k % S;
+  wait(full[s], phase_f(k));             // 数据到齐了吗；phase_f(k) = (k / S) &amp; 1
+  mma_tile(acc, sA[s], sB[s]);
+  arrive(empty[s]);                      // 归还 stage s
+}</pre>
+  <p>和开头的循环相比，<code>__syncthreads()</code> 不见了：同步不再是“所有线程一起停下”，而是两组一对一的单向信号。生产者从不等 full，消费者从不等 empty。</p>
+  <details class="more"><summary>mbarrier 的 arrive / expect-tx / wait</summary><div class="body">
+    <p>Hopper 的 full barrier 是一个放在 shared memory 里的 64 位 mbarrier 对象。按 PTX ISA 的描述，它记着当前相位、本相位还差几次 arrive（pending arrival count），以及还差多少异步传输（tx-count）。</p>
+    <div class="tex display">\text{相位完成} \iff \text{pending arrivals} = 0 \ \wedge\ \text{tx-count} = 0</div>
+    <p><code>expect-tx(n)</code> 把 tx-count 加 n；TMA 每写完一部分数据，就对同一个 barrier 做 <code>complete-tx</code>，把 tx-count 减掉相应的字节数。生产者那一次 <code>arrive_expect_tx</code> 同时完成“我到了”和“还要等 n 字节”，所以只有字节真的全到了，full[s] 的相位才会翻过去。消费者用 <code>try_wait.parity</code> 等某个相位完成。</p>
+    <details class="more"><summary>为什么 wait 只需要相位的奇偶</summary><div class="body">
+      <p>stage s 每 S 块轮到一次，第 k 块用的是 full[s] 的第 <span class="tex">\lfloor k/\color{#000003}{S}\rfloor</span> 个相位。消费者等第 k 块时，full[s] 已完成的相位数 <span class="tex">n_f</span> 只可能是 <span class="tex">\lfloor k/S\rfloor</span>（还没到）或 <span class="tex">\lfloor k/S\rfloor + 1</span>（到了）：再往后一个相位需要生产者先把第 k+S 块装进 stage s，而这要等第 k 块被消费完、empty[s] 翻相位。消费者按顺序归还，等第 k 块时它已对 empty[s] arrive 了 <span class="tex">\lfloor k/S\rfloor</span> 次，即 <span class="tex">n_e(s) = \lfloor k/S\rfloor</span>，于是</p>
+      <div class="tex display">0 \le n_f(s) - n_e(s) \le 1 \quad\Longrightarrow\quad \text{只需比较 } n_f \bmod 2</div>
+      <p>所以 <code>phase_f(k) = ⌊k/S⌋ mod 2</code>；生产者的 empty 相位反过来起步，第一圈直接通过。</p>
+    </div></details>
+  </div></details>
+  <details class="more"><summary>cp.async（Ampere）与 TMA（Hopper）的区别</summary><div class="body">
+    <p>两者都是“发出去就不管、到齐再通知”的异步拷贝，区别在谁来发、怎么通知。</p>
+    <ul class="plain">
+      <li><b>cp.async</b>：每个线程为自己那一小片发拷贝指令，地址由线程自己算。完成情况用 commit group 计数：<code>commit_group</code> 把之前发出的拷贝打成一组，<code>wait_group N</code> 等到最多还剩 N 组没完成。</li>
+      <li><b>TMA</b>：一个线程发一条指令搬整块 tile（最多 5 维），形状和步长写在 host 端编码好的 tensor map 里，地址计算交给硬件。global → shared 的完成通过 shared memory barrier（即上面的 mbarrier）通知。</li>
+    </ul>
+    <details class="more"><summary>Ampere 的多级流水线怎么写</summary><div class="body">
+      <p>没有专门的生产者，同一组线程既搬又算。序言先发 S−1 组拷贝；之后每一步：<code>wait_group S−2</code>（最老的一组到齐），<code>__syncthreads()</code>，发第 k+S−1 块到刚空出来的 stage，再算第 k 块。“stage 空了没有”不用 barrier 判断，而由程序顺序保证：上一步刚算完它。</p>
+    </div></details>
+  </div></details>
+  <p>这一课的时间线用一个<b>模型</b>来算，约定如下：时间切成等长的时间片；一个 load 恰好占用它的 stage <span class="tex">\color{#000001}{L}</span> 片，不因同时在途的 load 变多而变慢；一块的计算占 <span class="tex">\color{#000002}{C}</span> 片；生产者每片最多发一个 load。每个时间片开头按顺序结算：到齐的 load 让 stage 变 full，算完的块让 stage 变 empty，然后生产者和消费者各自决定这一片做什么。真实硬件的延迟会随带宽争用而波动，模型只保留决定时间线形状的那部分。</p>
+
+  <h2>实验台</h2>
+  <p>例子取 <span class="tex">\color{#000001}{L}=3,\ \color{#000002}{C}=1,\ \color{#000003}{S}=2,\ K=8</span>：经典的双缓冲。一个 load 在路上 3 片，消费者 1 片就算完一块。两个 stage 够不够把搬运藏住？生产者和消费者各会在哪些时间片停下来？</p>
+</div>
+
+<section class="stage" id="lab" aria-label="多级流水线实验台">
+  <div class="stage-head">
+    <div role="group" aria-label="预设" id="presets"></div>
+    <form id="custom"><input id="customInput" aria-label="自定义参数 L C S K" spellcheck="false"><button class="chip" type="submit">载入</button></form>
+  </div>
+  <p class="err" id="err" hidden></p>
+  <div class="lab">
+    <div class="pane"><h3>时间线 · 列 = 时间片 · ↓j 发出 load j · ⏸ 发不出 load · <span class="lg lg-empty">empty</span> <span class="lg lg-load">load 在途</span> <span class="lg lg-full">full 待算</span> <span class="lg lg-comp">计算</span> <span class="lg lg-wait">等待 / 阻塞</span> · 格中数字是块号</h3>
+      <div class="scroll" id="gscroll"><div class="gantt" id="gantt"></div></div>
+      <div class="params mono" id="params"></div>
+    </div>
+    <div class="pane side">
+      <h3 id="qTitle">下一步</h3>
+      <div class="choices" id="choices"></div>
+      <h3 class="sub" id="calcTitle">这一片</h3>
+      <div class="calc" id="calc"></div>
+      <h3 class="sub">barrier 已完成的相位数</h3>
+      <div class="bars" id="bars"></div>
+    </div>
+  </div>
+  <div class="controls">
+    <button class="btn" id="bReset" title="重置">⟲</button>
+    <button class="btn" id="bBack" title="上一步 (←)">← 上一步</button>
+    <button class="btn primary" id="bNext" title="下一步 (→)">下一步 →</button>
+    <button class="btn" id="bEnd">跳到结尾</button>
+    <label class="toggle"><input type="checkbox" id="predict" checked> 先预测</label>
+    <span class="status" id="status" aria-live="polite"></span>
+    <span class="score" id="score"></span>
+  </div>
+</section>
+
+<div class="col">
+  <h2>推导：要几个 stage</h2>
+  <p>默认例子 S = 2 的时间线上，消费者每转一圈都要空等 2 片：生产者每发两个 load 就得等 stage 被还回来。空等多少、S 多大时它会消失，都能从 L、C、S 直接推出来。</p>
+  <p>盯住一个 stage。它从被生产者占用（发出 load）到被消费者归还，至少经过 <span class="tex">\color{#000001}{L} + \color{#000002}{C}</span> 片：搬 L 片，算 C 片。所以每个 stage 每 <span class="tex">L + C</span> 片最多服务一块，S 个 stage 加起来：</p>
+  <div class="tex display">\text{吞吐} \;\le\; \min\!\Big(\underbrace{\frac{1}{\color{#000002}{C}}}_{\text{消费者}},\ \underbrace{\frac{\color{#000003}{S}}{\color{#000001}{L}+\color{#000002}{C}}}_{\text{环形缓冲}}\Big)\ \text{块/片}</div>
+  <p>消费者不空转，要求环形缓冲这一项不成为瓶颈：</p>
+  <div class="tex display">\frac{\color{#000003}{S}}{\color{#000001}{L}+\color{#000002}{C}} \ge \frac{1}{\color{#000002}{C}} \iff (\color{#000003}{S}-1)\,\color{#000002}{C} \ge \color{#000001}{L} \iff \color{#000003}{S} \ge \left\lceil \frac{\color{#000001}{L}}{\color{#000002}{C}} \right\rceil + 1</div>
+  <p>直观地说：消费者算当前这一块时，另外 S−1 个 stage 要能装下“在路上”的块，而一个 load 在路上 L 片，期间消费者能消耗 L/C 块。“+1”就是消费者自己正在用的那一格。</p>
+  <p>S 不够时，每当环转一圈，消费者都会撞上一个还没到齐的 stage，空等</p>
+  <div class="tex display">\color{#000004}{b} = \big(\color{#000001}{L} - (\color{#000003}{S}-1)\color{#000002}{C}\big)^{+}</div>
+  <p>片。K 块里环一共转 <span class="tex">\lfloor (K-1)/S \rfloor</span> 圈（第一圈的等待算在开头的 L 里），于是总时间</p>
+  <div class="tex display">T = \underbrace{\color{#000001}{L}}_{\text{填充}} + K\color{#000002}{C} + \Big\lfloor \frac{K-1}{\color{#000003}{S}} \Big\rfloor \cdot \color{#000004}{b}</div>
+  <p>S = 1 时 <span class="tex">b = L</span>，公式退化为 <span class="tex">K(L+C)</span>；S 达到阈值时 <span class="tex">b = 0</span>，<span class="tex">T = L + KC</span>，只剩开头一次填充的延迟。</p>
+  <p>这几个数都来自三组事件时刻。记第 j 块的发出、开始、结束时刻为 <span class="tex">a_j,\ s_j,\ e_j = s_j + \color{#000002}{C}</span>。消费者开始第 j 块，既要等它的数据到齐，也要等上一块算完：</p>
+  <div class="tex display">s_j = \max\big(a_j + \color{#000001}{L},\ e_{j-1}\big)</div>
+  <details class="more"><summary>总时间公式的证明</summary><div class="body">
+    <p>生产者一侧，模型给出发出时刻的递推：第 j 块要等它的 stage 被第 j−S 块还回来，且每片最多发一个：</p>
+    <div class="tex display">a_0 = 0,\quad a_j = \max\big(a_{j-1}+1,\ e_{j-S}\big)\ (j \ge 1)</div>
+    <p>（<span class="tex">e</span> 的下标为负时取 0）。当 <span class="tex">(S-1)C \le L</span> 时，对 j 归纳可证</p>
+    <div class="tex display">s_j = \Big\lfloor \frac{j}{S} \Big\rfloor(\color{#000001}{L}+\color{#000002}{C}) + \color{#000001}{L} + (j \bmod S)\,\color{#000002}{C}</div>
+    <p>关键一步在环的接缝 <span class="tex">j \bmod S = 0</span>：此时“数据到齐” <span class="tex">e_{j-S}+L</span> 比“上一块算完” <span class="tex">e_{j-1}</span> 晚 <span class="tex">L-(S-1)C \ge 0</span>，正好是气泡 b；其余位置（<span class="tex">j \ge S</span>）两者相等，第一圈里到齐不晚于上一块算完（<span class="tex">j + L \le L + jC</span>）。代入 <span class="tex">T = e_{K-1}</span> 并令 <span class="tex">K-1 = qS + r</span>，即得上面的公式。当 <span class="tex">(S-1)C \ge L</span> 时，到齐总不晚于上一块算完，<span class="tex">s_j = L + jC</span>。</p>
+    <details class="more"><summary>“每片最多发一个 load”会不会改变结果</summary><div class="body">
+      <p>它会推迟发出时刻，但不改变开始时刻 <span class="tex">s_j</span>，只要 <span class="tex">C \ge 1</span>。S 超过阈值时限速确实起作用：L = 3、C = 1、S = 5 时，不限速的话 load 5 在 <span class="tex">e_0 = 4</span> 就能发，限速后 <span class="tex">a_5 = 5</span>。</p>
+      <p>对 j 归纳，设前 j 块的开始、结束时刻在两种模型里相同。限速不起作用时 <span class="tex">a_j</span> 相同，<span class="tex">s_j</span> 也相同。限速起作用时 <span class="tex">a_j = a_{j-1}+1</span>，而第 j−1 块开始时它的数据已到（<span class="tex">a_{j-1} + L \le s_{j-1}</span>），所以</p>
+      <div class="tex display">a_j + \color{#000001}{L} \le s_{j-1} + 1 \le s_{j-1} + \color{#000002}{C} = e_{j-1}</div>
+      <p>不限速时发出只会更早，到齐也不晚于 <span class="tex">e_{j-1}</span>。两边都是 <span class="tex">s_j = e_{j-1}</span>：数据先到，消费者等的是上一块算完。</p>
+    </div></details>
+  </div></details>
+
+  <h2>实验一：只有一个 stage</h2>
+  <p>S = 1，其余参数不变。生产者和消费者还能同时干活吗？</p>
+  <div class="loadrow"><button class="chip" data-load="1">在实验台载入 S = 1</button></div>
+  <p>不能。生产者必须等消费者把唯一的 stage 还回来才能发下一个 load，而消费者必须等这个 load 到齐才能开始，两者轮流等对方。时间线是一串“搬 3 片、算 1 片”：</p>
+  <div class="tex display">T = K(\color{#000001}{L}+\color{#000002}{C}) = 8 \times 4 = 32,\qquad \text{利用率} = \frac{K\color{#000002}{C}}{T} = 25\%</div>
+  <p>这就是开头那段带两个 <code>__syncthreads()</code> 的循环。换了同步方式而不加 stage，什么也得不到：重叠需要“空间”，至少要有一格在搬、一格在算。</p>
+
+  <h2>实验二：双缓冲，再加一格</h2>
+  <p>默认例子 S = 2 离阈值 4 还差两格。load 0、1 在第 0、1 片发出，第 3、4 片依次到齐并被算掉。第 2、3 片生产者被挡住：两个 stage 都有主，load 2 要等 tile 0 在第 4 片还回 stage 0 才能发出。它第 7 片才到齐，于是消费者在第 5、6 片空等。这是第一个气泡。</p>
+  <p>之后每 4 片重复一次：算 2 块，等 2 片。按公式，每圈的气泡</p>
+  <div class="tex display">\color{#000004}{b} = 3 - (2-1)\cdot 1 = 2,\qquad T = 3 + 8 + \Big\lfloor\frac{7}{2}\Big\rfloor\cdot 2 = 17</div>
+  <p>消费者一共空闲 9 片：开头填充 3 片，加上 3 圈接缝各 2 片。利用率从 25% 升到 8/17 ≈ 47%，吞吐被“环形缓冲”那一项卡在 <span class="tex">S/(L+C) = 1/2</span> 块/片。再加一个 stage，每圈的气泡变成几片？</p>
+  <div class="loadrow"><button class="chip" data-load="2">在实验台载入 S = 3</button></div>
+  <p>S = 3 时 <span class="tex">b = 1</span>，T 降到 13。</p>
+  <details class="more"><summary>那双缓冲什么时候就够了</summary><div class="body">
+    <p>代入阈值：<span class="tex">S = 2</span> 够用当且仅当 <span class="tex">C \ge L</span>，即算一块至少和搬一块一样久。计算单元越快，C 越小，阈值 <span class="tex">\lceil L/C\rceil + 1</span> 就越高。tensor core 把 C 压得很小，所以 GEMM 需要的 stage 往往不止两个。</p>
+  </div></details>
+
+  <h2>实验三：S 加到阈值和阈值之上</h2>
+  <p>S = 4 正好是阈值，S = 5 比阈值多一格。</p>
+  <div class="loadrow"><button class="chip" data-load="3">在实验台载入 S = 4</button><button class="chip" data-load="4">S = 5</button></div>
+  <p>S = 4 时，load j 恰好在第 j 片发出，生产者一次也没被挡住：tile 0 在第 4 片还回 stage 0，load 4 就在同一片发出，3 片后到齐，正赶上消费者算完 tile 3。消费者只在开头空等 3 片：</p>
+  <div class="tex display">T = \color{#000001}{L} + K\color{#000002}{C} = 3 + 8 = 11</div>
+  <p>再加到 S = 5，T 还是 11，连 load 的发出时刻都和 S = 4 一样：生产者每片只发一个，多出的那一格容量表现为每个 stage 被还回后都要空等一片才被重新装填。阈值之上的 stage 派不上用场，下限 <span class="tex">L + KC</span> 由消费者自己的工作量决定，任何 S 都越不过去。</p>
+  <p>阈值依赖 <span class="tex">L/C</span>，而不是 L 本身。把计算变慢到 <span class="tex">C = 2</span>，阈值降到 <span class="tex">\lceil \color{#000001}{3}/\color{#000002}{2} \rceil + 1 = 3</span>。分别试 S = 2、3、4：</p>
+  <div class="loadrow"><button class="chip" data-load="5">C = 2, S = 2</button><button class="chip" data-load="6">C = 2, S = 3</button><button class="chip" data-load="7">C = 2, S = 4</button></div>
+  <p>S = 2 时每圈气泡 1 片，T = 22；S = 3 时 T = 3 + 16 = 19，没有气泡。单个 load（3 片）仍比单块计算（2 片）慢，但 S 个 stage 让在途的搬运吞吐（每片可发一个）超过了消费速度（每 C = 2 片一块），数据会先到、在 full 状态里等消费者：S = 3 的时间线上有 8 个 full 格，S = 4 有 18 个，T 仍是 19。多出的 stage 只让数据躺得更久。</p>
+  <p>stage 并不便宜。以 BM = BN = 128、BK = 64、2 字节元素为例：</p>
+  <div class="tex display">\text{每 stage} = (BM + BN)\cdot BK \cdot 2\,\text{B} = 32\ \text{KiB},\qquad \color{#000003}{S}\ \text{个 stage} = 32\color{#000003}{S}\ \text{KiB}</div>
+  <p>Hopper（compute capability 9.0）每个 block 最多 227 KiB shared memory（CUDA 编程指南写作 227 KB）。6 个 stage 是 192 KiB，7 个就是 224 KiB，epilogue（K 循环之后把累加器写回 global 的收尾阶段）和 barrier 几乎没地方放了。所以 S 的选择是在“藏住延迟”和“tile 开多大”之间权衡，tile 越大复用越高（“GEMM 分层分块”的流量公式），但留给 stage 的空间越少。</p>
+
+  <h2>实验四：Warp specialization</h2>
+  <p>实验台的生产者行和消费者行，就是两种 warp 角色：一个生产者 warpgroup 只负责搬运（实际只由其中一个线程发 TMA），一个（或几个）消费者 warpgroup 只做 MMA。值得先问一个问题：如果不分角色，像 Ampere 那样让同一组线程“先发下一块、再算这一块”，时间线会变吗？</p>
+  <div class="loadrow"><button class="chip" data-load="8">合一 S = 2</button><button class="chip" data-load="0">分角色 S = 2</button><button class="chip" data-load="9">合一 S = 3</button><button class="chip" data-load="2">分角色 S = 3</button></div>
+  <p>stage 足够时不会。合一的写法要等第 j 块到齐、开始算它时才发第 j+S−1 块，发出时刻是 <span class="tex">s_j</span>；分角色时第 j+S−1 块的 stage 由第 j−1 块归还，发出时刻是 <span class="tex">e_{j-1}</span>。两者的关系是</p>
+  <div class="tex display">s_j = \max\big(a_j + \color{#000001}{L},\ e_{j-1}\big) \ \ge\ e_{j-1}</div>
+  <p>只在消费者空等时不同。<span class="tex">\color{#000003}{S} \ge \lceil L/C\rceil + 1</span> 时消费者从不在稳态空等，<span class="tex">s_j = e_{j-1}</span>，两边的递推一模一样。S 不够时，合一写法在气泡里发不出下一个 load，它被消费者的等待一起拖住，气泡越叠越多：<span class="tex">L=3,\ C=1,\ S=2,\ K=8</span> 时 T 从 17 变成 25，S = 3 时从 13 变成 14。</p>
+  <p>所以 stage 足够时，warp specialization 的收益不在时间线的形状上，而在消费者的 <span class="tex">\color{#000002}{C}</span> 里：</p>
+  <ul class="plain">
+    <li><b>发射槽</b>。合一时，每个线程要自己算地址、发 cp.async，这些指令占用消费者的发射时间。把它记作每块多花 a 片（一个<b>模型</b>），等效计算时间变成 <span class="tex">C + a</span>。TMA 一个线程一条指令搬整块，生产者 warpgroup 承担这点开销，消费者只剩 MMA。</li>
+    <li><b>寄存器</b>。生产者几乎不需要寄存器，消费者的累加器却很大。Hopper 的 <code>setmaxnreg</code> 让生产者交出寄存器、消费者领走，消费者能开更大的 warp tile。</li>
+  </ul>
+  <p>把发射开销记进消费者：MMA 本身 C = 1，合一写法每块再多花 a = 2 片发拷贝，等效 <span class="tex">C + a = 3</span>，stage 仍是 4 个。T 变成多少？</p>
+  <div class="loadrow"><button class="chip" data-load="10">C + a = 3, S = 4</button><button class="chip" data-load="3">对比：C = 1, S = 4</button></div>
+  <p>同样 4 个 stage，T 从 11 变成 27，多出的 16 片正是 <span class="tex">K \cdot a = 8 \cdot 2</span>。stage 再多也追不回来：阈值 <span class="tex">\lceil 3/3\rceil + 1 = 2</span> 早已满足，消费者除了开头 3 片填充从不等数据，慢的是它自己。在时间线上，发射开销和更慢的 MMA 无法区分。</p>
+  <details class="more"><summary>setmaxnreg：寄存器在 warpgroup 之间重新分配</summary><div class="body">
+    <p>PTX ISA 里 <code>setmaxnreg.dec / .inc</code> 是一个提示：把执行它的 warp 的每线程寄存器上限改成一个立即数（24 到 256，8 的倍数）。<code>.dec</code> 把多余的寄存器还给 CTA 的寄存器池，<code>.inc</code> 从池里取，池里不够时阻塞。同一个 warpgroup 的所有 warp 必须执行同一条指令。</p>
+    <p>算一笔账。一个 thread block 最多用 64K 个 32 位寄存器。设 CTA 有 3 个 warpgroup（1 个生产者、2 个消费者，共 384 个线程），平均分配时每线程最多</p>
+    <div class="tex display">\Big\lfloor \frac{65536}{384} \Big\rfloor \text{ 向下取 8 的倍数} = 168</div>
+    <p>寄存器池属于 CTA，总量守恒。生产者 warpgroup（128 个线程）降到 40，交出的寄存器分给两个消费者 warpgroup（256 个线程）：</p>
+    <div class="tex display">168 + \frac{128 \cdot (168 - 40)}{256} = 168 + 64 = 232</div>
+    <p>232 和 40 都是 8 的倍数，落在 24 到 256 之间。消费者每线程多出 64 个寄存器，可以放更多累加器。</p>
+  </div></details>
+  <details class="more"><summary>ping-pong 与 cooperative：两个消费者 warpgroup 怎么分工</summary><div class="body">
+    <p>CUTLASS 3 的 Hopper GEMM 里有两种常见的双消费者安排：</p>
+    <ul class="plain">
+      <li><b>cooperative</b>：两个消费者 warpgroup 合作算同一个输出 tile，沿 M 方向各算一半，每个 warpgroup 的寄存器压力减半，tile 可以更大。</li>
+      <li><b>ping-pong</b>：两个消费者 warpgroup 各算<b>不同</b>的输出 tile。一个在做 epilogue（把累加器写回 global）时，另一个在做 MMA，tensor core 不闲着。生产者按顺序先给一边、再给另一边装数据；两个消费者之间用一个有序 barrier（CUTLASS 里的 OrderedSequenceBarrier）排定先后，轮流占用 tensor core：一个做 MMA 时另一个做 epilogue，然后交换。</li>
+    </ul>
+    <p>这一课的模型只看一个输出 tile 的 K 循环，epilogue 不在时间线上。ping-pong 解决的是 K 循环之外的气泡：K 循环结束后，消费者要花时间写回结果，这段时间如果没人用 tensor core，就是另一种空等。</p>
+  </div></details>
+
+  <h2>小结</h2>
+  <p class="takeaway">每个 stage 一圈要 L + C，S 个 stage 每圈服务 S 块；S ≥ ⌈L/C⌉ + 1 时消费者不再等待，T = L + K·C。</p>
+  <div class="tex display">T(\color{#000003}{S}) = \color{#000001}{L} + K\color{#000002}{C} + \Big\lfloor\frac{K-1}{\color{#000003}{S}}\Big\rfloor\big(\color{#000001}{L} - (\color{#000003}{S}-1)\color{#000002}{C}\big)^{+}</div>
+  <p>机制本身只有三样东西：一个按 <span class="tex">k \bmod S</span> 取格的环，一对单向信号（full 由搬运方给、empty 由计算方给），以及“+1”那一格让搬与算可以同时发生。stage 足够时，TMA、mbarrier 的字节计数和 warp specialization 不改变这个时间线，它们让搬运方几乎不花消费者的时间和寄存器。</p>
+
+  <h2>接下来</h2>
+  <p>模型里 L 是常数。真实的加载延迟随 L2 命中、带宽争用而波动，所以确定性模型算出的 <span class="tex">\lceil L/C\rceil + 1</span> 只是 S 的下限，实际要多留几格来吸收抖动。</p>
+  <p>模型只看一个输出 tile。K 循环之外还有两段：开头填充的 L，结尾 epilogue 写回结果。CUTLASS 的持久化（persistent）kernel 让一个 CTA 连续算多个输出 tile，摊薄 CTA 启动和序言的开销；ping-pong 则让一个 warpgroup 的 epilogue 和另一个 warpgroup 的 MMA 重叠。它们是同一个“生产者–消费者”思路在 tile 这一更大尺度上的应用。</p>
+
+  <!-- generated by courses/build_nav.py from the course manifest; do not hand-edit -->
+  <nav class="dag" aria-label="课程图"><!--DAGNAV--><div class="row"><span class="lbl">前置</span><a href="https://claude.ai/artifact/995WzWyViCywTyXBA2LsTb">GEMM 分层分块</a></div><div class="row"><span class="lbl">后续</span><span class="none">暂无</span></div><div class="row"><span class="lbl">课程图</span><a href="https://claude.ai/artifact/FxDeziXqgbNXEhuMeZNNKV">GPU 课程</a></div><!--/DAGNAV--></nav>
+</div>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
+<script id="logic">
+// ---- pure pipeline logic: no DOM. Extract this block and run it in node. ----
+// Model (labelled as a model in the prose): time is cut into slots; a load occupies its stage for exactly L slots
+// no matter how many loads are in flight; one MMA tile takes C slots; the producer issues at most one load per slot.
+// Order of events at the start of slot t: (1) loads that finished turn their stage full (full[s] phase completes);
+// (2) a consumer that finished its tile releases the stage (empty[s] phase completes); (3) the producer issues load j
+// into stage j mod S if that stage is empty, else it blocks on empty[s]; (4) the consumer starts tile c if stage
+// c mod S is full, else it waits on full[s].
+const PRESETS=[
+  {name:'S=2 双缓冲',src:'L=3 C=1 S=2 K=8'},
+  {name:'S=1 串行',src:'L=3 C=1 S=1 K=8'},
+  {name:'S=3',src:'L=3 C=1 S=3 K=8'},
+  {name:'S=4',src:'L=3 C=1 S=4 K=8'},
+  {name:'S=5',src:'L=3 C=1 S=5 K=8'},
+  {name:'C=2, S=2',src:'L=3 C=2 S=2 K=8'},
+  {name:'C=2, S=3',src:'L=3 C=2 S=3 K=8'},
+  {name:'C=2, S=4',src:'L=3 C=2 S=4 K=8'},
+  {name:'合一 S=2',src:'L=3 C=1 S=2 K=8 M=1'},
+  {name:'合一 S=3',src:'L=3 C=1 S=3 K=8 M=1'},
+  {name:'C+a=3, S=4',src:'L=3 C=3 S=4 K=8'},
+];
+const LIM={L:[1,12],C:[1,6],S:[1,8],K:[1,16]};
+// M=1: merged (Ampere-style) loop, no dedicated producer; load j+S-1 is issued only when tile j starts.
+function parseInput(src){
+  const p={}, s=String(src).trim();
+  if(!s) throw new Error('请输入参数，格式例如 L=3 C=1 S=2 K=8（可加 M=1 表示不分角色的合一写法）');
+  for(const tok of s.split(/[\s,，;；]+/).filter(Boolean)){
+    const m=/^([LCSKM])\s*=\s*(\d+)$/i.exec(tok);
+    if(!m) throw new Error('看不懂“'+tok.slice(0,10)+'”：每一项写成 名字=整数，名字是 L、C、S、K 之一（或 M=1 表示合一写法）');
+    const key=m[1].toUpperCase(); if(key in p) throw new Error(key+' 写了两次');
+    p[key]=parseInt(m[2],10);
+  }
+  for(const key of ['L','C','S','K']){
+    if(!(key in p)) throw new Error('缺少 '+key+'：需要同时给出 L（加载延迟）、C（计算时间）、S（stage 数）、K（K 步数）');
+    const [lo,hi]=LIM[key]; if(p[key]<lo||p[key]>hi) throw new Error(key+' 要在 '+lo+' 到 '+hi+' 之间，现在是 '+p[key]);
+  }
+  if('M' in p){ if(p.M>1) throw new Error('M 只能是 0（分角色）或 1（合一写法），现在是 '+p.M);
+    if(p.M===1&&p.S<2) throw new Error('合一写法（M=1）至少要 2 个 stage：一格在算，一格在搬'); }
+  p.M=p.M||0;
+  const T0=modelT(p); if(T0>96) throw new Error('总时间 '+T0+' 个时间片，实验台放不下（上限 96），把 K 或 L 调小');
+  return p;
+}
+const fmt=p=>`L=${p.L} C=${p.C} S=${p.S} K=${p.K}`+(p.M?' M=1':'');
+const ceilDiv=(a,b)=>Math.floor((a+b-1)/b);
+const sStar=p=>ceilDiv(p.L,p.C)+1;                       // minimal stage count for full hiding
+const bubblePerWrap=p=>Math.max(0,p.L-(p.S-1)*p.C);      // consumer idle slots each time the ring wraps
+function closedT(p){ return p.L+p.K*p.C+Math.floor((p.K-1)/p.S)*bubblePerWrap(p); }
+
+// Oracle A: max-plus recurrence on event times (rate-limited producer: issue_j >= issue_{j-1}+1)
+function recurrence(p, rateLimited=true){
+  const iss=[],st=[],en=[];
+  for(let j=0;j<p.K;j++){
+    let a=j>=p.S?en[j-p.S]:0; if(rateLimited&&j>0) a=Math.max(a,iss[j-1]+1);
+    iss.push(a); st.push(Math.max(a+p.L, j>0?en[j-1]:0)); en.push(st[j]+p.C);
+  }
+  return {iss,st,en,T:en[p.K-1]};
+}
+// Oracle B: merged (Ampere-style) loop, no dedicated producer. Prologue issues loads 0..S-2 at t=0..S-2; afterwards
+// load j+S-1 is issued only when tile j starts (after its wait), i.e. at s_j. Needs S >= 2.
+function mergedRecurrence(p){
+  const a=[],st=[],en=[];
+  for(let j=0;j<p.S-1&&j<p.K;j++) a[j]=j;
+  for(let j=0;j<p.K;j++){
+    st[j]=Math.max(a[j]+p.L, j>0?en[j-1]:0); en[j]=st[j]+p.C;
+    const n=j+p.S-1; if(n<p.K&&a[n]===undefined) a[n]=Math.max(st[j], n>0?a[n-1]+1:0);
+  }
+  return {iss:a,st,en,T:en[p.K-1]};
+}
+const modelT=p=>p.M?mergedRecurrence(p).T:closedT(p);
+
+// The machine itself: slot-by-slot simulation of stages, barriers and the two roles.
+function simulate(p){
+  const S=p.S, stages=Array.from({length:S},()=>({st:'empty',k:-1,rem:0}));
+  const fullDone=Array(S).fill(0), emptyDone=Array(S).fill(0);
+  let pj=0, cj=0, crem=0, computing=false, issued=0, filled=0, started=0, released=0;
+  const slots=[], issueAt=[], startAt=[];
+  for(let t=0;t<400;t++){
+    const ev=[];
+    for(let s=0;s<S;s++){ const g=stages[s]; if(g.st==='loading'&&g.rem===0){ g.st='full'; fullDone[s]++; filled++; ev.push({e:'full',s,k:g.k}); } }
+    if(computing&&crem===0){ const s=cj%S; stages[s]={st:'empty',k:-1,rem:0}; emptyDone[s]++; released++; computing=false; ev.push({e:'empty',s,k:cj}); cj++; }
+    if(released===p.K) return {slots,T:t,issueAt,startAt,fullDone,emptyDone,finalEv:ev};
+    let prod, cons;
+    const consumer=()=>{
+      if(cj>=p.K) cons={kind:'D'};
+      else{ const s=cj%S;
+        if(computing) cons={kind:'C',j:cj,s,cont:true};
+        else if(stages[s].st==='full'){ stages[s].st='computing'; computing=true; crem=p.C; started++; startAt.push(t); cons={kind:'C',j:cj,s,cont:false}; ev.push({e:'start',s,k:cj}); }
+        else cons={kind:'W',j:cj,s}; } };
+    // merged mode: the same threads issue load j only after tile j-S+1 has started (decided first in the slot)
+    if(p.M) consumer();
+    if(pj>=p.K) prod={kind:'D'};
+    else{ const s=pj%S, gate=pj-S+1, allowed=!p.M||gate<0||started>gate;
+      if(allowed&&stages[s].st==='empty'){ stages[s]={st:'loading',k:pj,rem:p.L,since:t}; issued++; issueAt.push(t); prod={kind:'I',j:pj,s}; ev.push({e:'issue',s,k:pj}); pj++; }
+      else if(!allowed) prod={kind:'B',j:pj,s,gate};
+      else prod={kind:'B',j:pj,s,occ:stages[s].k}; }
+    if(!p.M) consumer();
+    slots.push({t,prod,cons,ev,stages:stages.map(g=>({st:g.st,k:g.k})),fullDone:[...fullDone],emptyDone:[...emptyDone],
+      cnt:{issued,filled,started,released}});
+    for(const g of stages) if(g.st==='loading') g.rem--;
+    if(computing) crem--;
+  }
+  throw new Error('模拟超过 400 个时间片');
+}
+
+// choices for the aggregate question: the right total plus totals of plausible wrong models
+function totalChoices(p){
+  const T=modelT(p), cand=[closedT(p), p.L+p.K*p.C, p.K*(p.L+p.C), ceilDiv(p.K,p.S)*(p.L+p.C),
+    p.L+p.K*p.C+Math.floor(p.K/p.S)*bubblePerWrap(p), p.K*p.C, T+p.L, T+p.C+1];
+  const out=[T]; for(const v of cand) if(out.length<5&&!out.includes(v)) out.push(v);
+  return out.sort((a,b)=>a-b);
+}
+// sampled checkpoints: the first slot showing each (producer, consumer) situation, plus the next non-adjacent slot
+// that repeats it, so an answer can be a situation already on screen (no "it must be new" elimination). Slot 0 is
+// forced and skipped; a repeat right next to another question is skipped; once the producer is done only the first
+// such slot is asked (with two choices left, the rest would be forced).
+function signature(sl){ const c=sl.cons.kind==='W'?(sl.cnt.started===0?'fill':'bubble'):sl.cons.kind; return sl.prod.kind+'|'+c; }
+function checkpoints(sim){
+  const seen=new Set([signature(sim.slots[0])]), firsts=[];
+  for(const sl of sim.slots.slice(1)){ const g=signature(sl); if(!seen.has(g)){ seen.add(g); firsts.push(sl.t); } }
+  const out=new Set(firsts);
+  for(const t0 of firsts){ const g=signature(sim.slots[t0]); const r=sim.slots.find(sl=>sl.t>t0+1&&signature(sl)===g);
+    if(r&&!out.has(r.t-1)&&!out.has(r.t+1)) out.add(r.t); }   // skip repeats next to another question: keeps the count low
+  let doneAsked=false;
+  return [...out].sort((a,b)=>a-b).filter(t=>{ if(sim.slots[t].prod.kind!=='D') return true; if(doneAsked) return false; doneAsked=true; return true; });
+}
+function slotChoices(sl,p){
+  const pr=sl.prod, cn=sl.cons, gate=pr.j-p.S+1;
+  const wl=p.M&&gate>=0?`load ${pr.j} 还发不出`:`等 empty[${pr.s}]`;   // neutral: the reason (tile gate not started) is shown only after the reveal
+  const P=pr.kind==='D'?[{id:'D',lab:'load 已全部发出'}]:[{id:'I',lab:`发 load ${pr.j} → stage ${pr.s}`},{id:'B',lab:wl}];
+  const Cc=[{id:'C',lab:`算 tile ${cn.j}`},{id:'W',lab:`等 full[${cn.s}]`}];
+  const out=[]; for(const a of P) for(const b of Cc) out.push({id:a.id+'|'+b.id,prod:a.lab,cons:b.lab});
+  return out;
+}
+// trace: states[i] = i slots revealed; states[i].q = the question that moves i -> i+1 (or null: auto-play)
+function trace(p){
+  const sim=simulate(p), T=sim.T, cps=checkpoints(sim), states=[];
+  for(let i=0;i<=T;i++){
+    let q=null;
+    if(i===0) q={kind:'total',choices:totalChoices(p).map(v=>({id:String(v),lab:v+' 个时间片'})),ans:String(T)};
+    else if(i<T&&cps.includes(i)){ const sl=sim.slots[i]; q={kind:'slot',choices:slotChoices(sl,p),ans:sl.prod.kind+'|'+sl.cons.kind}; }
+    states.push({i,q,done:i===T});
+  }
+  return {p,sim,T,states,cps,idle:T-p.K*p.C};
+}
+
+function mulberry32(a){ return function(){ a|=0; a=a+0x6D2B79F5|0; let t=Math.imul(a^a>>>15,1|a); t=t+Math.imul(t^t>>>7,61|t)^t; return ((t^t>>>14)>>>0)/4294967296; }; }
+function selfTest(){
+  let n=0; const check=(c,m)=>{ n++; if(!c) throw new Error('selfTest failed: '+m); };
+  const verify=(p)=>{
+    p.M=p.M||0;
+    const tag=fmt(p), sim=simulate(p), R=p.M?mergedRecurrence(p):recurrence(p), R0=p.M?R:recurrence(p,false), T=modelT(p);
+    check(sim.T===R.T&&R.T===R0.T&&R.T===T&&(p.M||T===closedT(p)), `${tag}: sim ${sim.T} / recurrence ${R.T} / no-rate-limit ${R0.T} / model ${T}`);
+    check(JSON.stringify(R.st)===JSON.stringify(R0.st), tag+': rate limit never changes start times s_j');
+    if(p.M) check(T>=closedT(p)&&(p.S<sStar(p)||T===closedT(p)), tag+': merged never faster; equal at or above threshold');
+    check(JSON.stringify(sim.issueAt)===JSON.stringify(R.iss)&&JSON.stringify(sim.startAt)===JSON.stringify(R.st), tag+': event times match recurrence');
+    let lastStart=-1;
+    for(const sl of sim.slots){
+      const g=sl.stages, c=sl.cnt, cnt=x=>g.filter(y=>y.st===x).length;
+      check(c.released<=c.started&&c.started<=c.filled&&c.filled<=c.issued&&c.issued<=c.released+p.S, tag+' t='+sl.t+': released<=started<=filled<=issued<=released+S');
+      check(cnt('loading')===c.issued-c.filled&&cnt('full')===c.filled-c.started&&cnt('computing')===c.started-c.released&&cnt('empty')===p.S-(c.issued-c.released), tag+' t='+sl.t+': stage states agree with barrier counters');
+      check(cnt('computing')<=1, tag+': one consumer');
+      for(let s=0;s<p.S;s++){ const d=sl.fullDone[s]-sl.emptyDone[s]; check(d===0||d===1, tag+': full/empty phases differ by at most one (parity wait is enough)');
+        if(g[s].k>=0) check(g[s].k%p.S===s, tag+': tile k lives in stage k mod S'); }
+      for(const e of sl.ev){ if(e.e==='start'){ check(e.k===lastStart+1, tag+': tiles consumed in order'); lastStart=e.k; } }
+      if(sl.prod.kind==='I') check(sl.ev.some(e=>e.e==='issue'&&e.k===sl.prod.j), tag+': producer wrote an empty stage');
+      if(sl.cons.kind==='C') check(g[sl.cons.s].st==='computing'&&g[sl.cons.s].k===sl.cons.j, tag+': consumer computes a stage that was full');
+      if(sl.prod.kind==='B'&&!p.M) check(g[sl.prod.s].st!=='empty', tag+': blocked only on a non-empty stage');
+      if(sl.prod.kind==='B'&&p.M) check(sl.prod.gate>=0&&sl.cnt.started<=sl.prod.gate, tag+': merged issue waits only for tile j-S+1 to start');
+      if(sl.cons.kind==='W') check(g[sl.cons.s].st==='loading'||g[sl.cons.s].st==='empty', tag+': waits only on a non-full stage');
+    }
+    const idle=sim.slots.filter(sl=>sl.cons.kind==='W').length;
+    check(idle===T-p.K*p.C, tag+': consumer idle slots = T - K*C');
+    if(p.K>p.S) check((idle===p.L)===(p.S>=sStar(p)), tag+': no steady-state bubble iff S >= ceil(L/C)+1');
+    check(T<=p.K*(p.L+p.C)&&T>=p.L+p.K*p.C, tag+': L+KC <= T <= K(L+C)');
+    if(p.S===1) check(T===p.K*(p.L+p.C), tag+': S=1 is serial');
+    const tr=trace(p); check(tr.states.length===T+1&&tr.states[0].q.kind==='total'&&tr.states[0].q.choices.some(c=>c.id===String(T)), tag+': aggregate asked first');
+    check(new Set(tr.states[0].q.choices.map(c=>c.id)).size===tr.states[0].q.choices.length&&tr.states[0].q.choices.length>=3, tag+': distinct total choices');
+    for(const s of tr.states) if(s.q&&s.q.kind==='slot') check(s.q.choices.some(c=>c.id===s.q.ans)&&s.i>0, tag+': slot answer among choices');
+    return tr;
+  };
+  // presets
+  const TR={}; for(const pr of PRESETS){ TR[pr.src]=verify(parseInput(pr.src)); }
+  // randomized inputs (deterministic PRNG)
+  const rnd=mulberry32(20261110); let nr=0;
+  for(let it=0;it<600;it++){ const p={L:1+Math.floor(rnd()*10),C:1+Math.floor(rnd()*4),S:1+Math.floor(rnd()*7),K:1+Math.floor(rnd()*16)}; verify(p); nr++; }
+  for(let it=0;it<300;it++){ const p={L:1+Math.floor(rnd()*10),C:1+Math.floor(rnd()*4),S:2+Math.floor(rnd()*6),K:1+Math.floor(rnd()*16),M:1}; verify(p); nr++; }
+  // exhaustive small grid for the threshold claim
+  for(let L=1;L<=8;L++) for(let C=1;C<=4;C++){ const K=12, s=sStar({L,C});
+    check(closedT({L,C,S:s,K})===L+K*C, `S*=${s} hides L=${L} C=${C}`);
+    if(s-1>=1) check(closedT({L,C,S:s-1,K})>L+K*C, `S*-1 leaves bubbles L=${L} C=${C}`); }
+  // numbers quoted in the prose
+  const q=src=>TR[src];
+  const D=q('L=3 C=1 S=2 K=8');
+  check(D.T===17&&D.idle===9&&bubblePerWrap(D.p)===2&&Math.floor(7/2)===3&&3+3*2===9, 'default: T=17, idle 9 = 3 fill + 3 wraps x 2');
+  check(JSON.stringify(D.cps)===JSON.stringify([2,3,4,5,6,8,10,14]), 'default checkpoints 2,3,4,5,6,8,10,14: '+D.cps);
+  check(signature(D.sim.slots[8])===signature(D.sim.slots[4])&&signature(D.sim.slots[10])===signature(D.sim.slots[6]), 'default: t=8, t=10 repeat situations already seen (no elimination)');
+  check(JSON.stringify(D.sim.issueAt)==='[0,1,4,5,8,9,12,13]'&&JSON.stringify(D.sim.startAt)==='[3,4,7,8,11,12,15,16]', 'default issue/start times');
+  check(D.sim.slots[5].cons.kind==='W'&&D.sim.slots[5].prod.kind==='I'&&D.sim.slots[5].prod.j===3, 'default t=5: first bubble while load 3 is issued');
+  check(D.sim.slots[2].prod.kind==='B'&&D.sim.slots[3].prod.kind==='B'&&D.sim.slots[4].prod.kind==='I'&&D.sim.slots[4].prod.j===2&&D.sim.slots[4].prod.s===0, 'default: blocked t=2,3; load 2 -> stage 0 at t=4');
+  check(D.sim.slots[4].cons.kind==='C'&&D.sim.slots[4].cons.j===1&&D.sim.slots[6].cons.kind==='W'&&D.sim.issueAt[2]+3===7, 'default: tile 1 at t=4; waits t=5,6; load 2 full at 7');
+  check(JSON.stringify(D.states[0].q.choices.map(c=>+c.id))==='[11,16,17,19,32]', 'default total choices');
+  check(sStar(D.p)===4, 'S* = ceil(3/1)+1 = 4');
+  const S1=q('L=3 C=1 S=1 K=8'); check(S1.T===32&&S1.T===8*4&&8/32===0.25, 'S=1: 32 = K(L+C), 25%');
+  check(q('L=3 C=1 S=3 K=8').T===13&&bubblePerWrap({L:3,C:1,S:3})===1&&Math.floor(7/3)===2, 'S=3: 13 = 11 + 2 wraps x 1');
+  const S4=q('L=3 C=1 S=4 K=8'); check(S4.T===11&&S4.idle===3&&JSON.stringify(S4.cps)==='[3,5,8]', 'S=4: 11, idle 3, checkpoints 3,5,8');
+  check(JSON.stringify(S4.sim.issueAt)==='[0,1,2,3,4,5,6,7]', 'S=4: load j issued at t=j, never blocked');
+  check(q('L=3 C=1 S=5 K=8').T===11&&JSON.stringify(q('L=3 C=1 S=5 K=8').sim.issueAt)===JSON.stringify(S4.sim.issueAt), 'S=5: still 11, same issue times as S=4');
+  const fullCells=tr=>tr.sim.slots.reduce((a,sl)=>a+sl.stages.filter(g=>g.st==='full').length,0);
+  for(const src of ['L=3 C=1 S=1 K=8','L=3 C=1 S=2 K=8','L=3 C=1 S=3 K=8','L=3 C=1 S=4 K=8','L=3 C=1 S=5 K=8']) check(fullCells(q(src))===0, 'C=1: no full cells '+src);
+  check(fullCells(q('L=3 C=2 S=3 K=8'))===8&&fullCells(q('L=3 C=2 S=4 K=8'))===18, 'C=2: 8 full cells at S=3, 18 at S=4'); /* quoted */
+  check(S4.sim.startAt[3]+1===7&&S4.sim.issueAt[4]===4&&S4.sim.issueAt[4]+3===7, 'S=4: load 4 issued at 4, full at 7 = end of tile 3');
+  const consRow=tr=>tr.sim.slots.map(sl=>sl.cons.kind+(sl.cons.j??'')).join();
+  check(consRow(q('L=3 C=2 S=3 K=8'))===consRow(q('L=3 C=2 S=4 K=8')), 'C=2 S=3 and S=4: identical consumer rows');
+  check(sStar({L:3,C:2})===3&&q('L=3 C=2 S=2 K=8').T===22&&q('L=3 C=2 S=3 K=8').T===19&&3+16===19&&bubblePerWrap({L:3,C:2,S:2})===1, 'C=2: S*=3, 22 vs 19');
+  const CA=q('L=3 C=3 S=4 K=8'); check(CA.T===27&&27-11===8*2&&CA.idle===3&&sStar(CA.p)===2, 'C+a=3, S=4: 27 vs 11, 16 slots = K*a, only the 3-slot fill idle, threshold 2');
+  check(JSON.stringify(CA.cps)==='[3,4,6,16]'&&CA.cps.map(i=>CA.states[i].q.ans).join()!==q('L=3 C=2 S=4 K=8').cps.map(i=>q('L=3 C=2 S=4 K=8').states[i].q.ans).join(), 'C+a preset asks something new vs C=2, S=4');
+  // rate limit binds above threshold (a_5 = 5 > e_0 = 4 at S=5) but never changes start times
+  const R5=recurrence({L:3,C:1,S:5,K:8}), R5u=recurrence({L:3,C:1,S:5,K:8},false); check(R5.iss[5]===5&&R5.en[0]===4&&R5u.iss[5]===4&&JSON.stringify(R5.st)===JSON.stringify(R5u.st), 'S=5: rate limit delays load 5 (5 vs 4) but not the starts');
+  for(const pr of PRESETS){ const tr=q(pr.src); if(tr.p.M) for(const s of tr.states) if(s.q&&s.q.kind==='slot') check(s.q.choices.every(c=>!/tile/.test(c.prod)), pr.src+': merged producer option names no tile (no self-contradicting choices)'); }
+  // merged (no warp specialization) vs dedicated producer: equal iff no steady-state bubble
+  check(mergedRecurrence({L:3,C:1,S:2,K:8}).T===25&&mergedRecurrence({L:3,C:1,S:3,K:8}).T===14, 'merged: 25 at S=2 (vs 17), 14 at S=3 (vs 13)');
+  check(q('L=3 C=1 S=2 K=8 M=1').T===25&&q('L=3 C=1 S=3 K=8 M=1').T===14&&q('L=3 C=1 S=2 K=8 M=1').sim.T===mergedRecurrence({L:3,C:1,S:2,K:8}).T, 'merged presets simulated: 25 and 14');
+  for(let L=1;L<=12;L++) for(let C=1;C<=6;C++) for(let S=2;S<=8;S++) for(let K=1;K<=16;K++){ const p={L,C,S,K}, m=mergedRecurrence(p).T, sp=recurrence(p).T;
+    check(m>=sp, 'merged never faster '+fmt(p)); if(S>=sStar(p)) check(m===sp, 'merged = specialized above threshold '+fmt(p)); }
+  check(8/17>0.47&&8/17<0.48&&Math.round(800/17)===47, 'default utilisation 8/17 ~ 47%');
+  // shared memory budget quoted in the prose: BM=BN=128, BK=64, 2-byte elements
+  const stageBytes=(128*64+64*128)*2; check(stageBytes===32768&&6*stageBytes===196608&&7*stageBytes===229376&&227*1024===232448, 'smem: 32 KiB per stage, 6 -> 192 KiB, 7 -> 224 KiB vs 227 KB');
+  // register budget in the setmaxnreg node: 64K registers per SM, 3 warpgroups of 128 threads, multiples of 8
+  check(Math.floor(65536/384/8)*8===168&&384*168<=65536&&128*(168-40)/256===64&&168+64===232&&232%8===0&&40%8===0&&128*40+256*232===384*168, 'registers: 168 uniform; producer 40 -> consumers 232 (CTA pool conserved)');
+  // parser rejects with Chinese messages
+  ['','L=3 C=1 S=2','L=3 C=1 S=2 K=8 L=4','L=0 C=1 S=2 K=8','X=3 C=1 S=2 K=8','L=12 C=6 S=1 K=16'].forEach(bad=>{
+    let ok=false; try{ parseInput(bad); }catch(e){ ok=/[一-鿿]/.test(e.message); } check(ok,'parser rejects: '+bad); });
+  check(fmt(parseInput('k=8, s=2；C=1 L=3'))==='L=3 C=1 S=2 K=8', 'parser accepts any order / case / separators');
+  return `selfTest OK: ${n} checks, ${PRESETS.length} presets, ${nr} random configs; default T=17, S=4 T=11, S=1 T=32`;
+}
+</script>
+<script>
+const $=s=>document.querySelector(s);
+// KaTeX renders to native MathML; placeholder colors are remapped to theme tokens so both themes work.
+const TEXCOL={'#000001':'var(--blue)','#000002':'var(--yellow)','#000003':'var(--teal)','#000004':'var(--red)'};
+function renderTex(){
+  document.querySelectorAll('.tex').forEach(el=>{
+    const tex=el.dataset.src||el.textContent; el.dataset.src=tex;
+    if(window.katex){ try{ katex.render(tex,el,{output:'mathml',colorIsTextColor:true,displayMode:el.classList.contains('display'),throwOnError:false});
+      el.querySelectorAll('[mathcolor]').forEach(n=>{const c=TEXCOL[n.getAttribute('mathcolor').toLowerCase()]; if(c){n.removeAttribute('mathcolor'); n.style.color=c;}}); return; }catch(e){} }
+    el.textContent=tex;
+  });
+}
+$('#openAll').addEventListener('click',()=>document.querySelectorAll('details.more').forEach(d=>d.open=true));
+$('#closeAll').addEventListener('click',()=>document.querySelectorAll('details.more').forEach(d=>d.open=false));
+
+// ---- stepper: precomputed trace; state k = k slots revealed; states[k].q moves k -> k+1 ----
+let TR,k=0,answered={},spent=new Set(),flash=null,timer=null,curSrc='';
+const presetBox=$('#presets'), choiceBox=$('#choices');
+PRESETS.forEach((p,j)=>{const b=document.createElement('button');b.className='chip';b.textContent=p.name;b.dataset.p=j;b.addEventListener('click',()=>load(p.src));presetBox.append(b,' ')});
+document.querySelectorAll('[data-load]').forEach(b=>b.addEventListener('click',()=>{load(PRESETS[+b.dataset.load].src);$('#lab').scrollIntoView({behavior:'smooth',block:'start'})}));
+$('#custom').addEventListener('submit',e=>{e.preventDefault();load($('#customInput').value)});
+
+function load(src){
+  let p; try{ p=parseInput(src); }catch(err){ const e=$('#err'); e.textContent=err.message; e.hidden=false; return; }
+  stop(); $('#err').hidden=true; curSrc=fmt(p); $('#customInput').value=curSrc; TR=trace(p); k=0; answered={}; spent=new Set(); flash=null;
+  presetBox.querySelectorAll('.chip').forEach(b=>b.setAttribute('aria-pressed',String(PRESETS[+b.dataset.p].src===curSrc)));
+  render();
+}
+const last=()=>TR.T;
+const predOn=()=>$('#predict').checked;
+const predicting=()=>predOn()&&k<last()&&!!TR.states[k].q&&!flash;
+const STN={empty:'empty',loading:'load',full:'full',computing:'comp'};
+
+function cell(cls,txt,now){ const d=document.createElement('div'); d.className='gc '+cls+(now?' now':''); d.textContent=txt; return d; }
+function label(txt,sep){ const d=document.createElement('div'); d.className='rl'+(sep?' sep':''); d.textContent=txt; return d; }
+function render(){
+  for(let i=0;i<k;i++) spent.add(i);   // once a state's answer has been shown (guess, skip, autoplay, end), re-answering it never scores
+  const p=TR.p, sim=TR.sim, pred=predicting(), q=TR.states[k].q;
+  $('#lab').classList.toggle('predicting',pred);
+  // ---- Gantt: revealed columns 0..k-1, plus the pending column k while a question waits ----
+  const pend=pred&&q.kind==='slot', ncol=k+(pend?1:0), G=$('#gantt'); G.innerHTML='';
+  G.style.gridTemplateColumns=`auto repeat(${Math.max(ncol,1)},24px)`;
+  G.append(label('t'));
+  for(let t=0;t<Math.max(ncol,1);t++){ const a=document.createElement('div'); a.className='ax'+(t===k-1?' now':''); a.textContent=t<ncol?t:''; G.append(a); }
+  const rows=[[p.M?'发 load（合一）':'生产者',(sl)=>sl.prod.kind==='I'?['issue','↓'+sl.prod.j]:sl.prod.kind==='B'?['block','⏸']:['idle',''],true]];
+  for(let s=0;s<p.S;s++) rows.push([`stage ${s}`,(sl)=>{const g=sl.stages[s]; return [STN[g.st], g.k>=0?String(g.k):''];},false,s===0]);
+  rows.push(['消费者',(sl)=>sl.cons.kind==='C'?['comp',String(sl.cons.j)]:sl.cons.kind==='W'?['wait','']:['idle',''],true,true]);
+  for(const [name,f,ask,sep] of rows){
+    G.append(label(name,sep));
+    for(let t=0;t<ncol;t++){
+      if(t<k){ const [c,x]=f(sim.slots[t]); const el=cell(c,x,t===k-1); G.append(el); if(sep) el.style.marginTop='4px'; }
+      else { const el=cell(ask?'pend':'hid',ask?'?':''); if(sep) el.style.marginTop='4px'; G.append(el); }
+    }
+    if(ncol===0){ const el=cell('hid',''); if(sep) el.style.marginTop='4px'; G.append(el); }
+  }
+  requestAnimationFrame(()=>{ const sc=$('#gscroll'); sc.scrollLeft=sc.scrollWidth; });
+  $('#params').innerHTML=`<span class="k-blue">L=${p.L}</span>　<span class="k-yellow">C=${p.C}</span>　<span class="k-teal">S=${p.S}</span>　K=${p.K}　·　⌈L/C⌉+1 = ${sStar(p)}`;
+  // ---- choices ----
+  const showQ=pred?q:(flash?TR.states[flash.i].q:null);
+  choiceBox.innerHTML='';
+  if(showQ){
+    for(const c of showQ.choices){
+      const b=document.createElement('button'); b.type='button'; b.className='choice'; b.dataset.c=c.id; b.tabIndex=pred?0:-1;
+      if(showQ.kind==='total') b.textContent=c.lab;
+      else b.innerHTML=`<span class="pp"><span class="tag">${p.M?'发 load':'生产者'}</span>${c.prod}</span><span class="cc"><span class="tag">消费者</span>${c.cons}</span>`;
+      if(flash){ if(c.id===flash.guess) b.classList.add(flash.ok?'good':'bad'); if(!flash.ok&&c.id===flash.ans) b.classList.add('good'); }
+      b.addEventListener('click',()=>guess(c.id)); choiceBox.append(b);
+    }
+  } else choiceBox.innerHTML=`<div class="calc"><span class="none">${k>=last()?'已结束':'逐片前进'}</span></div>`;
+  $('#qTitle').textContent=pred?(q.kind==='total'?'K 循环一共要多少个时间片？':`第 ${k} 片：两个角色各做什么？`):(flash?'刚才的预测':'下一步');
+  // ---- calc pane ----
+  const C=$('#calc'), rowH=(who,txt)=>`<div class="row"><span class="who">${who}</span><span>${txt}</span></div>`;
+  if(pred&&q.kind==='total'){ $('#calcTitle').textContent='已知';
+    C.innerHTML=rowH('参数',`<span class="k-blue">L=${p.L}</span>，<span class="k-yellow">C=${p.C}</span>，<span class="k-teal">S=${p.S}</span>，K=${p.K}`)+rowH('规则','load 占 stage L 片；算一块 C 片；每片最多发一个 load')+(p.M?rowH('合一','没有专门的生产者：load j+S−1 要等 tile j 开始时才发'):''); }
+  else if(pred){ $('#calcTitle').textContent=`第 ${k} 片之前`;
+    const sl=sim.slots[k], prev=sim.slots[k-1], h=[];
+    if(sl.prod.kind==='D') h.push(rowH('生产者','K 个 load 已全部发出'));
+    else if(p.M&&sl.prod.j-p.S+1>=0){ const gt=sl.prod.j-p.S+1, sa=sim.startAt[gt]; h.push(rowH('发 load',`要发 load ${sl.prod.j} → stage ${sl.prod.s}，须等 tile ${gt} 开始；tile ${gt} ${sa!==undefined&&sa<k?'在 t='+sa+' 开始':'还没开始'}`)); }
+    else { const g=prev.stages[sl.prod.s]; h.push(rowH('生产者',`要发 load ${sl.prod.j} → stage ${sl.prod.s}；上一片 stage ${sl.prod.s}：${g.st}${g.k>=0?' '+g.k:''}`)); }
+    const cj=sl.cons.j, ia=sim.issueAt[cj];
+    const cs=prev.cons.kind==='C'&&prev.cons.j===cj?`tile ${cj} 在 t=${sim.startAt[cj]} 开始算`:(ia!==undefined&&ia<k?`load ${cj} 在 t=${ia} 发出`:`load ${cj} 还没发出`);
+    h.push(rowH('消费者',`下一个是 tile ${cj}（stage ${cj%p.S}）；${cs}`));
+    C.innerHTML=h.join(''); }
+  else { const t=k-1; $('#calcTitle').textContent=k>=last()?`第 ${t} 片之后`:k===0?'这一片':`第 ${t} 片`;
+    const ev=k===0?[]:(k>=last()?[...sim.slots[t].ev, ...sim.finalEv.map(e=>({...e,late:true}))]:sim.slots[t].ev), h=[];
+    for(const e of ev){
+      if(e.e==='full') h.push(rowH('full',`load ${e.k} 到齐，<span class="k-teal">full[${e.s}]</span> 完成一个相位`));
+      if(e.e==='empty') h.push(rowH('empty',`tile ${e.k} 算完，arrive empty[${e.s}]${e.late?'（结束时）':''}`));
+      if(e.e==='issue') h.push(rowH('生产者',`empty[${e.s}] 通过，发 <span class="k-blue">load ${e.k}</span> → stage ${e.s}`));
+      if(e.e==='start') h.push(rowH('消费者',`full[${e.s}] 通过，开始算 <span class="k-yellow">tile ${e.k}</span>`));
+    }
+    if(k>0){ const sl=sim.slots[t];
+      if(sl.prod.kind==='B') h.push(sl.prod.gate!==undefined?rowH('发 load',`tile ${sl.prod.gate} 还没开始，load ${sl.prod.j} <span class="k-red">发不出去</span>（同一组线程卡在等数据）`):rowH('生产者',`stage ${sl.prod.s} 还被 tile ${sl.prod.occ} 占着，<span class="k-red">阻塞</span>在 empty[${sl.prod.s}]`));
+      if(sl.cons.kind==='W') h.push(rowH('消费者',`stage ${sl.cons.s} 还不是 full，<span class="k-red">${sl.cnt.started===0?'等待填充':'气泡'}</span>`));
+      if(sl.cons.kind==='C'&&!sl.ev.some(e=>e.e==='start')) h.push(rowH('消费者',`继续算 tile ${sl.cons.j}`));
+    }
+    C.innerHTML=h.length?h.join(''):'<span class="none">还没开始</span>'; }
+  // ---- barrier counters (end of the last revealed slot) ----
+  const fd=k===0?Array(p.S).fill(0):k>=last()?sim.fullDone:sim.slots[k-1].fullDone, ed=k===0?Array(p.S).fill(0):k>=last()?sim.emptyDone:sim.slots[k-1].emptyDone;
+  let bh='<span class="hd">stage</span><span class="hd k-teal">full</span><span class="hd">empty</span>';
+  for(let s=0;s<p.S;s++) bh+=`<span>${s}</span><span>${fd[s]} <span class="par">(奇偶 ${fd[s]&1})</span></span><span>${ed[s]} <span class="par">(奇偶 ${ed[s]&1})</span></span>`;
+  $('#bars').innerHTML=bh;
+  // ---- controls / status ----
+  $('#bBack').disabled=k===0; $('#bNext').disabled=k>=last(); $('#bEnd').disabled=k>=last();
+  $('#bNext').textContent=pred?'跳过，直接看答案 →':(predOn()&&k<last()&&!TR.states[k].q?'播放到下一个问题 →':'下一步 →');
+  const st=$('#status');
+  const fin=`结束：T = ${TR.T} 个时间片，消费者空闲 ${TR.idle} 片，利用率 ${Math.round(100*p.K*p.C/TR.T)}%。`+(p.M?`合一写法；同参数分角色是 ${closedT(p)}`:`公式 ${p.L} + ${p.K*p.C} + ⌊${p.K-1}/${p.S}⌋·${bubblePerWrap(p)} = ${closedT(p)}`);
+  if(flash) st.innerHTML=(flash.guess===null?'答案已标绿':flash.ok?`<span class="good">✓ 对了</span>`:`<span class="bad">✗ 不对</span>，答案已标绿`)+(k>=last()?' · '+fin:` · 已过 ${k} 片`);
+  else if(k>=last()) st.textContent=fin;
+  else st.textContent=`已过 ${k} 片`+(pred?' · 先选一项':'');
+  const vals=Object.values(answered); $('#score').textContent=vals.length?`预测 ${vals.filter(Boolean).length}/${vals.length}`:'';
+}
+function guess(id){
+  if(!predicting()) return; stop();
+  const q=TR.states[k].q, ok=id===q.ans; if(!spent.has(k)) answered[k]=ok;   // only a first, unrevealed attempt counts
+  flash={i:k,guess:id,ans:q.ans,ok}; k++; render();
+}
+function stop(){ if(timer){ clearInterval(timer); timer=null; } }
+function step(d){ stop(); flash=null; k=Math.max(0,Math.min(last(),k+d)); render(); }
+function next(){
+  if(flash&&predOn()&&k<last()&&TR.states[k].q){ stop(); flash=null; render(); return; }   // show the question that is waiting here
+  if(predicting()){ stop(); const q=TR.states[k].q; flash={i:k,guess:null,ans:q.ans,ok:false}; k++; render(); return; }   // skip: reveal the answer, unscored
+  if(!predOn()) return step(1);
+  stop(); flash=null; k=Math.min(last(),k+1); render();
+  if(k<last()&&!TR.states[k].q) timer=setInterval(()=>{ k=Math.min(last(),k+1); render(); if(k>=last()||TR.states[k].q) stop(); },260);
+}
+$('#bNext').addEventListener('click',next);
+$('#bBack').addEventListener('click',()=>step(-1));
+$('#bReset').addEventListener('click',()=>{stop();k=0;flash=null;answered={};spent=new Set();render()});
+$('#bEnd').addEventListener('click',()=>{stop();flash=null;k=last();render()});
+$('#predict').addEventListener('change',()=>{stop();flash=null;render()});
+document.addEventListener('keydown',e=>{ if(e.target.closest('input,textarea'))return; if(e.key==='ArrowRight')next(); if(e.key==='ArrowLeft')step(-1); });
+renderTex();
+load(PRESETS[0].src);
+</script>

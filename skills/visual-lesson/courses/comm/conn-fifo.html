@@ -1,0 +1,739 @@
+<meta charset="utf-8">
+<title>连接 FIFO</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Noto+Sans+SC:wght@400;500;700&family=Noto+Serif+SC:wght@600;900&display=swap">
+<style>
+/* Layout: one reading column (≤720px) interleaved with wide "stage" widgets (≤1080px); sticky top bar */
+/* Semantic colors: blue = sender side (step_s, tail), teal = receiver side (step_r, head),
+   yellow = StepPerSlice, blue tint = written but unread slots, red = blocked / stale data, green = correct */
+:root{
+  --bg:#f3f5f6; --panel:#ffffff; --stage:#e9eef1; --ink:#1a1e23; --muted:#5a6570; --line:#d3dae0;
+  --blue:#1b7aa0; --yellow:#a07400; --teal:#0d7c66; --red:#c0392b; --green:#3b8226; --brown:#985a1c;
+  --f-body:"Noto Sans SC", -apple-system, "PingFang SC", system-ui, sans-serif;
+  --f-head:"Noto Serif SC", "Songti SC", serif;
+  --f-mono:"JetBrains Mono", ui-monospace, Menlo, monospace;
+}
+@media (prefers-color-scheme: dark){ :root:not([data-theme="light"]){
+  --bg:#101317; --panel:#171b21; --stage:#0b0e11; --ink:#e7e5e0; --muted:#97a1ab; --line:#29303a;
+  --blue:#58c4dd; --yellow:#f0d25a; --teal:#5cd0b3; --red:#fc6255; --green:#83c167; --brown:#d1955b; color-scheme:dark } }
+:root[data-theme="dark"]{
+  --bg:#101317; --panel:#171b21; --stage:#0b0e11; --ink:#e7e5e0; --muted:#97a1ab; --line:#29303a;
+  --blue:#58c4dd; --yellow:#f0d25a; --teal:#5cd0b3; --red:#fc6255; --green:#83c167; --brown:#d1955b; color-scheme:dark }
+
+body{background:var(--bg);color:var(--ink);font-family:var(--f-body);font-size:16px;line-height:1.75;
+  padding-left:max(16px, env(safe-area-inset-left, 0px));padding-right:max(16px, env(safe-area-inset-right, 0px))}
+body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top, 0px);z-index:10;background:var(--bg)}
+.top{position:sticky;top:env(safe-area-inset-top, 0px);z-index:5;background:var(--bg);border-bottom:1px solid var(--line);
+  display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;justify-content:space-between;padding-block:10px;max-width:1080px;margin:0 auto}
+.crumb{font-size:13px;color:var(--muted);letter-spacing:.04em}
+.crumb b{color:var(--ink);font-weight:500}
+main{max-width:1080px;margin:0 auto;padding-block:8px 80px}
+.col{max-width:720px;margin:0 auto}
+.kicker{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--blue);margin:40px 0 4px}
+h1{font-family:var(--f-head);font-weight:900;font-size:clamp(30px,5vw,44px);line-height:1.2;margin:0 0 12px;text-wrap:balance}
+h2{font-family:var(--f-head);font-weight:600;font-size:22px;margin:48px 0 8px;text-wrap:balance}
+h3{font-size:12px;font-weight:500;letter-spacing:.1em;color:var(--muted);margin:0 0 8px}
+p{margin:10px 0}
+.lede{font-size:18px;color:var(--muted)}
+code,.mono{font-family:var(--f-mono);font-size:.9em}
+.tex.display{display:block;overflow-x:auto;padding:6px 0;margin:6px 0;font-size:1.12em}
+math{font-family:"STIX Two Math","Cambria Math","Latin Modern Math",math}
+.k-blue{color:var(--blue)} .k-yellow{color:var(--yellow)} .k-teal{color:var(--teal)} .k-red{color:var(--red)}
+.takeaway{border-top:2px solid var(--ink);border-bottom:1px solid var(--line);padding:10px 0;margin:24px 0;font-weight:500}
+pre.code{font-family:var(--f-mono);font-size:13px;line-height:1.6;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 12px;overflow-x:auto}
+ul.plain{padding-left:1.2em;margin:8px 0} ul.plain li{margin:4px 0}
+.loadrow{margin:12px 0 4px}
+
+/* content tree: expandable nodes sit right under the paragraph they deepen; nesting draws the tree */
+details.more{margin:10px 0;border-left:1px solid var(--line);padding-left:14px}
+details.more>summary{cursor:pointer;list-style:none;color:var(--blue);font-weight:500;font-size:15px;padding:2px 0;display:flex;gap:8px;align-items:baseline}
+details.more>summary::-webkit-details-marker{display:none}
+details.more>summary::before{content:"+";font-family:var(--f-mono);color:var(--muted);width:1ch;flex:none}
+details.more[open]>summary::before{content:"−"}
+details.more>summary:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+details.more>.body{padding:2px 0 6px}
+details.more>.body>p:first-child{margin-top:4px}
+details.more details.more>summary{font-size:14.5px}
+.treebtns{display:flex;gap:6px}
+
+/* stage widget (stepper) */
+.stage{background:var(--stage);border:1px solid var(--line);border-radius:14px;padding:18px;margin:24px 0;position:relative}
+.stage-head{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:14px}
+.chip{font:inherit;font-size:13px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:4px 10px;cursor:pointer}
+.chip[aria-pressed="true"]{border-color:var(--blue);color:var(--blue)}
+.chip:focus-visible,.btn:focus-visible,.choice:focus-visible,input:focus-visible,.slot:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+#presets{display:flex;flex-wrap:wrap;gap:6px}
+#custom{display:flex;gap:6px;flex:1 1 260px;min-width:0}
+#custom input{flex:1;min-width:0;font-family:var(--f-mono);font-size:13px;padding:4px 8px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--ink)}
+.err{color:var(--red);font-size:13px;margin:0 0 10px}
+.pane{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px;min-width:0}
+.lab{display:grid;grid-template-columns:minmax(0,1fr) 280px;gap:14px;align-items:start}
+@media (max-width:760px){.lab{grid-template-columns:minmax(0,1fr)}}
+.choices{display:grid;gap:6px}
+.choice{font:inherit;font-size:14px;text-align:left;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:6px 10px;cursor:default}
+.predicting .choice{cursor:pointer}
+.predicting .choice:hover{border-color:var(--yellow)}
+.choice.good{border-color:var(--green);box-shadow:0 0 0 2px var(--green)}
+.choice.bad{border-color:var(--red);box-shadow:0 0 0 2px var(--red)}
+.choice.fired{border-color:var(--ink);box-shadow:0 0 0 1px var(--ink)}
+.controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:16px}
+.btn{font:inherit;font-size:14px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:5px 12px;cursor:pointer}
+.btn.primary{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.btn:disabled{opacity:.4;cursor:default}
+.toggle{display:flex;gap:6px;align-items:center;font-size:14px;margin-left:4px}
+.status{flex:1 1 220px;font-size:14px;color:var(--muted);min-width:0}
+.status .good{color:var(--green)} .status .bad{color:var(--red)}
+.score{font-family:var(--f-mono);font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
+.prereq{font-size:13px;color:var(--muted);margin:-2px 0 0}
+.prereq:empty{display:none}
+.prereq a,.dag a{color:var(--blue)}
+.dag{margin-top:56px;border-top:1px solid var(--line);padding-top:14px;display:grid;gap:6px;font-size:13px;color:var(--muted)}
+.dag .row{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline}
+.dag .lbl{min-width:3.5em}
+.dag .none{opacity:.7}
+@media (prefers-reduced-motion: reduce){*{animation:none!important;transition:none!important}}
+
+/* lesson widget: connection FIFOs */
+.scroll{overflow-x:auto;padding-bottom:2px}
+.conn{width:min-content;margin:0 0 14px}
+.conn:last-child{margin-bottom:0}
+.cname{font-size:12px;color:var(--muted);letter-spacing:.06em;margin-bottom:2px}
+.ends{display:flex;flex-wrap:wrap;justify-content:space-between;gap:2px 12px;font-family:var(--f-mono);font-size:12.5px;line-height:1.5}
+.end{padding:2px 6px;border-radius:6px;border:1px solid transparent}
+.end{white-space:nowrap} .end.snd{color:var(--blue)} .end.rcv{color:var(--teal);text-align:right;margin-left:auto}
+.end.act{border-color:currentColor}
+.end.blk{border-color:var(--red);box-shadow:0 0 0 1px var(--red)}
+.slots{display:grid;grid-template-columns:repeat(8,32px);gap:3px;margin-top:6px}
+.slot{font:inherit;font-family:var(--f-mono);font-size:13px;height:42px;padding:0;border:1px solid var(--line);border-radius:6px;background:var(--panel);color:var(--muted);
+  display:flex;flex-direction:column;align-items:center;justify-content:center;line-height:1.15;cursor:default;position:relative}
+.slot .v{color:var(--ink);font-weight:600}
+.slot .p{font-size:10px;color:var(--red)}
+.slot.unread{background:color-mix(in oklab, var(--blue) 18%, var(--panel));border-color:var(--blue)}
+.slot.pend{border:2px dashed var(--red)}
+.slot.hit{box-shadow:0 0 0 2px var(--ink)}
+.slot.stale{background:color-mix(in oklab, var(--red) 22%, var(--panel))}
+.slot.good{box-shadow:0 0 0 3px var(--green)}
+.slot.bad{box-shadow:0 0 0 3px var(--red)}
+.predicting .slot.live{cursor:pointer}
+.predicting .slot.live:hover{border-color:var(--ink)}
+.idx{display:grid;grid-template-columns:repeat(8,32px);gap:3px;font-family:var(--f-mono);font-size:11px;color:var(--muted);text-align:center;line-height:1.3}
+.idx .t{color:var(--blue);font-weight:600} .idx .h{color:var(--teal);font-weight:600}
+.infl{font-family:var(--f-mono);font-size:12px;color:var(--muted);margin-top:2px}
+.choices.agg{grid-template-columns:repeat(auto-fill,minmax(72px,1fr))}
+.choices.agg .wide{grid-column:1/-1}
+.calc{font-family:var(--f-mono);font-size:13px;line-height:1.8;margin-top:12px;border-top:1px solid var(--line);padding-top:8px}
+.calc .row{display:flex;gap:8px;flex-wrap:wrap}
+.calc .lbl{color:var(--muted);font-family:var(--f-body);font-size:12.5px;min-width:4.5em}
+.calc .no{color:var(--red)} .calc .yes{color:var(--green)}
+.who{font-size:14px;margin:0 0 8px}
+svg.wire{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:visible}
+svg.wire path{fill:none;stroke:var(--ink);stroke-width:1.6;stroke-dasharray:5 4;opacity:.7}
+svg.wire circle{fill:var(--ink);opacity:.7}
+</style>
+
+<div class="top">
+  <div class="crumb">分布式通信课程 · <b>连接 FIFO</b></div>
+  <div class="treebtns"><button class="chip" id="openAll">全部展开</button><button class="chip" id="closeAll">全部收起</button></div>
+</div>
+
+<main>
+<div class="col">
+  <p class="kicker">NCCL · Simple 协议</p>
+  <h1>连接 FIFO：step 计数与 8 槽信用</h1>
+  <p class="lede">NCCL kernel 里，“把一块数据发给下一个 rank”最终落成一个 8 槽的环形缓冲和两个只增不减的计数器。核心问题只有一个：这两个计数器怎样决定发送方能不能写、接收方能不能读。</p>
+  <p class="prereq"><!--PREREQ--><!--/PREREQ--></p>
+
+  <h2>问题：“发给下一个 rank”是什么意思</h2>
+  <p>NCCL 的 ring AllReduce 在 kernel 里是这样写的（<code>src/device/all_reduce.h</code>，节选）：</p>
+<pre class="code">// step 0: push data to next GPU
+prims.directSend(offset, offset, nelem);
+// k-2 steps: reduce and copy to next GPU
+for (int j = 2; j &lt; nranks; ++j)
+  prims.directRecvReduceDirectSend(offset, offset, nelem);</pre>
+  <p>每个 rank 从上一个 rank 收、加上自己的那份、再发给下一个 rank。<code>Send</code> 和 <code>Recv</code> 看起来像函数调用，可对面是另一块 GPU 上同时在跑的 kernel。两边之间只有一块预先分配好的缓冲区，默认 <code>NCCL_BUFFSIZE</code> = 4 MiB，而一次 AllReduce 可能要搬几 GiB。于是两端各有一个问题要在不加锁、不经过 CPU 的情况下回答：</p>
+  <ul class="plain">
+    <li><span class="k-blue">发送方</span>：对面缓冲区里还有空位吗？没有就得等，否则会覆盖还没被读走的数据。</li>
+    <li><span class="k-teal">接收方</span>：我要读的那一块真的写完了吗？没写完就得等，否则会读到半截或旧的数据。</li>
+  </ul>
+  <p>NCCL 的答案就是连接 FIFO：缓冲区切成 8 个槽，两端各用一个单调递增的计数器告诉对方自己走到了哪里。</p>
+  <details class="more"><summary>一条连接在 kernel 里长什么样</summary><div class="body">
+    <p>每个 channel 对每个对端有一组 send / recv 连接，kernel 看到的是 <code>struct ncclConnInfo</code>（<code>src/include/device.h</code>）。和流控相关的字段：</p>
+<pre class="code">char* buffs[NCCL_NUM_PROTOCOLS]; // Local for recv, remote for send
+uint64_t* tail;     // Local for recv, remote for send
+uint64_t* head;     // Local for send, remote for recv
+uint32_t stepSize;  // Step size in bytes for the SIMPLE buffer
+struct ncclConnFifo* connFifo; // Used for GPU - Proxy communication
+uint64_t step;      // Keep where we are</pre>
+    <p>注释写的是默认摆放：数据缓冲区和 <span class="k-blue">tail</span> 在接收方本地，<span class="k-teal">head</span> 在发送方本地。于是每一方忙等时都只<b>轮询自己本地的计数器</b>，对方的计数器只做<b>远程写</b>；同步流量里跨链路的只有计数器写（数据本身当然也要过链路）。</p>
+    <p>默认情况下 Simple 缓冲区在接收方。A100 这类 sm80 GPU 之间走 NVLink 时，NCCL 默认改用 P2P read：Simple 缓冲区放在发送方，由接收方远程读（<code>transport/p2p.cc</code>，也可用 <code>NCCL_P2P_READ_ENABLE</code> 控制）。计数器的摆放不变。</p>
+    <p><code>Primitives</code> 析构时把手上的 step 存回 <code>conn-&gt;step</code>（注释 “Save steps for the next operation”），下一次集合通信从这里接着数。计数器跨操作只增不减。</p>
+  </div></details>
+
+  <h2>来源：单生产者单消费者环形缓冲</h2>
+  <p>这个结构比 GPU 老得多。一个生产者、一个消费者共享一个环形数组，生产者只写“写到哪了”，消费者只写“读到哪了”，双方都不写对方的变量，所以不需要锁，也不需要 compare-and-swap。这种单生产者单消费者（SPSC）环形缓冲通常归功于 Lamport（1983 年前后），后来成了无锁队列的标准写法。</p>
+  <p>换个角度看，接收方写回的 <span class="k-teal">head</span> 就是在归还“信用”（credit）：每读走一个槽，就告诉发送方可以多写一个槽。网络里的 credit-based flow control 是同一个思想。</p>
+  <p>GPU 课程的“Ring AllReduce”把每一步画成一条“发给下一个 rank”的箭头，并且把带宽当成恒定的。这里打开那条箭头：箭头里是一个容量有限的 FIFO，传不传得动取决于两端的计数器。跨节点时同样的计数器由主机上的 proxy 线程推进，那是“高性能网络与互联”课程里 RDMA 的地盘，下面只看同一台机器里两个 kernel 直接对话的情形。</p>
+
+  <h2>定义：8 个槽，两个单调计数</h2>
+  <p>一条连接的缓冲区切成 <code>NCCL_STEPS</code> = 8 个等大的槽（<code>src/include/device.h</code>）。这是 NCCL 的 Simple 协议：数据放在槽里，“到了没有”由单独的计数器告诉对方。发送方和接收方各持一个 <code>uint64_t</code> 的 step 计数，从 0 开始只增不减。第 t 步数据放在第 t mod 8 号槽里：</p>
+  <div class="tex display">\mathrm{slot}(t) = t \bmod 8,\qquad \text{stepSize} = \frac{\texttt{NCCL\_BUFFSIZE}}{8} = \frac{4\ \text{MiB}}{8} = 512\ \text{KiB}</div>
+  <p>一次同步的单位叫 slice，一个 slice 占连续 <span class="tex">\color{#000002}{S}</span> 个 step（代码里的模板参数 <code>StepPerSlice</code>）。ring AllReduce 用 <span class="tex">\color{#000002}{S}=2</span>。</p>
+  <p>两端各自暴露一个计数给对方：</p>
+  <ul class="plain">
+    <li><span class="k-blue">发送方</span>写完一个 slice，把自己的 step 加 S，写到接收方能看见的 <span class="k-blue">tail</span>。</li>
+    <li><span class="k-teal">接收方</span>读完一个 slice，把自己的 step 加 S，写到发送方能看见的 <span class="k-teal">head</span>。</li>
+  </ul>
+  <p>能不能动，各看对方的计数：</p>
+  <div class="tex display">\begin{aligned}\text{发送方可写}&amp;\iff \color{#000003}{\mathrm{head}} + 8 \;\ge\; \color{#000001}{\mathrm{step}_s} + \color{#000002}{S}\\ \text{接收方可读}&amp;\iff \color{#000001}{\mathrm{tail}} \;\ge\; \color{#000003}{\mathrm{step}_r} + \color{#000002}{S}\end{aligned}</div>
+  <p>这两行就是 <code>prims_simple.h</code> 里 <code>waitPeer</code> 的循环条件，发送方和接收方共用一行代码，只差一个 <code>+ NCCL_STEPS</code>：</p>
+<pre class="code">while (connStepCache + (isSendNotRecv ? NCCL_STEPS : 0) &lt; step + StepPerSlice) {
+  connStepCache = loadStepValue(connStepPtr);   // 发送方读 head，接收方读 tail
+  ...
+}</pre>
+  <p>记在途数据量 <span class="tex">n = \color{#000001}{\mathrm{step}_s} - \color{#000003}{\mathrm{head}}</span>（已写未读的 step 数）。发送条件改写成 <span class="tex">n + \color{#000002}{S} \le 8</span>，接收条件改写成 <span class="tex">n \ge \color{#000002}{S}</span>。因为每次都加 S、从 0 开始，n 总是 S 的倍数，于是：</p>
+  <div class="tex display">0 \;\le\; n \;\le\; 8,\qquad \text{在途 slice 数} \;=\; \frac{n}{\color{#000002}{S}} \;\le\; \frac{8}{\color{#000002}{S}}</div>
+  <p>n = 8 时槽全满，发送方停；n = 0 时槽全空，接收方停。槽号永远由 step 取模得到，两个计数器本身从不回绕。</p>
+  <details class="more"><summary>为什么用单调计数，而不是取模后的读写指针</summary><div class="body">
+    <p>如果只存 <span class="tex">\mathrm{head} \bmod 8</span> 和 <span class="tex">\mathrm{tail} \bmod 8</span>，在途量 n 的取值是 0, 1, …, 8，共 9 种，而两个取模指针的差只有 8 种。n = 0（空）和 n = 8（满）都表现为“两个指针相等”，分不出来。教科书的补救办法是故意空一个槽，或者多存一个标志位。</p>
+    <p>单调计数直接把差算对：<span class="tex">n = \mathrm{step}_s - \mathrm{head}</span> 是普通的整数减法。64 位计数器实际上永不回绕，按每秒 10⁹ 个 step 算：</p>
+    <div class="tex display">\frac{2^{64}}{10^9\ \text{step/s}} \approx 1.8\times 10^{10}\ \text{s} \approx 585\ \text{年}</div>
+    <details class="more"><summary>和 ABA 问题的关系</summary><div class="body">
+      <p>假如轮询方只比较“槽号变没变”，对方恰好走了整整一圈（8 个 step）再回到同一个槽号时，它会以为什么都没发生。这是 ABA 问题的一个变体。单调计数每走一步值都不同，一圈之后的值比一圈之前大 8，不会被误认为“没动”。</p>
+    </div></details>
+  </div></details>
+  <details class="more"><summary>槽、slice、chunk 各有多大</summary><div class="body">
+    <p>每个槽的字节数是 <code>stepSize = buffSizes[SIMPLE] / NCCL_STEPS</code>（<code>transport/p2p.cc</code>、<code>shm.cc</code>、<code>net.cc</code> 建连时都这样设）。默认 4 MiB 的缓冲区，每槽 512 KiB。</p>
+    <p>集合算法按 chunk 推进，一个 chunk 再分成若干 slice。ring AllReduce 的参数在 <code>src/include/coll_sizes.h</code>：</p>
+    <div class="tex display">\texttt{ALLREDUCE\_CHUNKSTEPS} = 8/2 = 4,\qquad \texttt{ALLREDUCE\_SLICESTEPS} = 8/4 = \color{#000002}{2}</div>
+    <p>它实例化成 <code>ProtoSimple&lt;CHUNKSTEPS/SLICESTEPS, SLICESTEPS&gt;</code> = <code>ProtoSimple&lt;2, 2&gt;</code>：每个 chunk 2 个 slice，每个 slice 2 个 step。一个 chunk 正好占半个缓冲区，所以发送方写下一个 chunk 和接收方读上一个 chunk 可以同时进行。AllToAll、Broadcast、Reduce 等用 <code>SLICESTEPS = 1</code>，tree AllReduce 用 <code>ProtoSimple&lt;1, 1&gt;</code>。</p>
+    <details class="more"><summary>小消息时 slice 不会塞满槽</summary><div class="body">
+      <p>slice 的实际元素数由 <code>ncclSimpleSliceSize</code>（<code>coll_sizes.h</code>）决定：</p>
+      <div class="tex display">\text{sliceSize} = \max\!\Big(16\left\lceil \frac{\text{nelem}}{16\cdot \text{SlicePerChunk}} \right\rceil,\ \frac{\text{stepSize}\cdot S}{32}\Big)</div>
+      <p>数据少时一个 slice 只用槽的一部分，但仍然消耗 S 个 step 的信用。计数器数的是“同步次数”，不是字节数。</p>
+    </div></details>
+    <details class="more"><summary>每次操作开始时 step 向上取整</summary><div class="body">
+      <p><code>loadRecvConn</code> / <code>loadSendConn</code> 先把保存下来的 <code>conn-&gt;step</code> 向上取整到 <code>SlicePerChunk * StepPerSlice</code> 的倍数，接收方随即把取整后的值写进 head，注释是 “Return credits in case we rounded up”。上一次操作若停在 chunk 中间，被跳过的槽要先作为信用还给发送方，否则发送方会少算这几个空位。</p>
+    </div></details>
+  </div></details>
+  <p><b>实验台用的是一个模型</b>：每次“尝试”把等待、拷贝、发布合成一个原子动作，所以发布之后 <span class="k-blue">tail = step<sub>s</sub></span>、<span class="k-teal">head = step<sub>r</sub></span>，两个量画成一个。真实代码里等待和发布由同一组里不同角色的线程完成，中间隔着 barrier（同组线程的同步点）和整块数据的拷贝，那段时间里线程手上的 step 比已发布的计数多 S。判定条件与槽号和真实代码一致。</p>
+  <details class="more"><summary>真实代码里一个 slice 的完整顺序</summary><div class="body">
+    <p><code>genericOp</code> 里每个 slice 是这样走的（<code>prims_simple.h</code>）：</p>
+<pre class="code">waitPeer(...);   // 等 head/tail 满足条件，算出槽地址 connEltsFifo + (step % NCCL_STEPS) * connStepSize
+subBarrier();
+reduceCopy(...); // 所有 worker 线程一起搬数据
+barrier();
+postPeer(...);   // step += StepPerSlice；发送方先 fence，再写 tail</pre>
+    <p>既收又发的 rank（ring 中间的 rank）在同一次 <code>waitPeer</code> 里同时等上游的 tail 和下游的 head，拷贝完同时发布两边。实验三的 B 就是这样建模的。</p>
+    <p>用户缓冲区注册后（DirectRead / DirectWrite），数据可以直接写进或读自对端的用户缓冲区，槽不再装数据，但 head/tail 计数照旧（<code>prims_simple.h</code> 里 <code>waitPeer</code> 的地址分支）。</p>
+  </div></details>
+
+  <h2>发布顺序：先 fence，再写 tail</h2>
+  <p>写 slice 的是一大群线程，写 tail 的只有一个线程。接收方看见 tail 变大就会去读槽，所以必须保证：tail 对接收方可见时，slice 的数据已经可见。<code>postPeer</code> 在发送侧多做了一步：</p>
+<pre class="code">step += StepPerSlice;
+if (Send &amp;&amp; (flags &amp; RolePostSend) &amp;&amp; (dataStored || (flags &amp; ConnFifoEnabled)))
+  fence_acq_rel_sys();             // fence.acq_rel.sys
+st_relaxed_sys_global(connStepPtr, step);   // st.relaxed.sys.global.u64</pre>
+  <p>barrier 让同组搬数据的线程都已完成写入，<code>fence.acq_rel.sys</code> 把这些写入排在随后的 tail 存储之前，范围是整个系统（对端 GPU 也算）。接收方写 head 前 NCCL 不加 fence（<code>postPeer</code> 只在发送侧 fence）：barrier 之前 <code>reduceCopy</code> 已经用掉了读到的数据，head 只是归还空位，不发布新数据。</p>
+  <p>条件里的 <code>RolePostSend</code> 标记组里负责写 tail 的那个线程；<code>dataStored</code> 是调用处传入的 <code>0 &lt; workSize</code>，即这个 slice 确实拷了数据；<code>ConnFifoEnabled</code> 表示连接挂了给主机 proxy 用的每槽元数据（<code>conn-&gt;connFifo</code> 非空）。按代码，后者成立时即使没拷数据也先 fence，大概是为了让元数据先于 tail 可见（源码没有注释说明）。</p>
+  <details class="more"><summary>接收方读 tail 用的是 volatile 加载</summary><div class="body">
+    <p><code>loadStepValue</code> 默认用 <code>ld.volatile.global.u64</code>，而不是 acquire 加载。源码注释承认 volatile “faster than acquire but not as correct”，并要求后续读数据的 <code>reduceCopy</code> 也用 volatile 加载，避免从 L1 读到旧值。也就是说，接收侧的正确性部分依赖实现细节，而不只是 PTX 内存模型的保证。NVLS 的最小值轮询分支用的是 <code>multimem.ld_reduce.acquire.sys</code>。</p>
+  </div></details>
+  <details class="more"><summary>connFifo：每个槽附带的 size / offset</summary><div class="body">
+    <p>除了 head/tail，连接上还可以挂一个 8 项的 <code>ncclConnFifo</code> 数组（<code>src/include/collectives.h</code>），与 8 个槽一一对应：</p>
+<pre class="code">struct ncclConnFifo { int mode; ssize_t offset; ssize_t size; void* ptr; };</pre>
+    <p>发送 kernel 在 <code>waitPeer</code> 里把本 slice 的字节数写进 <code>connFifo[step % NCCL_STEPS].size</code>，当某个槽的 <code>mode == NCCL_MODE_OFFSET</code> 时，槽地址不再是 <code>step % 8</code> 算出的固定位置，而由 <code>offset</code> 给出。它们是给主机上的 proxy 和网络传输看的：网卡要知道这个槽发多少字节、收到的数据放在哪。<code>postPeer</code> 的 fence 条件里也带着 <code>ConnFifoEnabled</code>：即使没有数据写入，size 字段也需要排在 tail 之前（这是从代码推断的意图，源码没有注释说明）。细节见“Proxy 线程与网络插件”。</p>
+  </div></details>
+
+  <h2>实验台</h2>
+  <p>默认例子：<span class="tex">\color{#000002}{S}=2</span>，与 ring AllReduce 相同。发送方先连续尝试 6 次，接收方尝试 1 次，发送方再尝试 2 次，接收方再连续尝试 7 次。每次尝试要判断：写到哪个槽、读出哪个槽，还是阻塞。</p>
+</div>
+
+<section class="stage" id="lab" aria-label="连接 FIFO 实验台">
+  <div class="stage-head">
+    <div role="group" aria-label="预设" id="presets"></div>
+    <form id="custom"><input id="customInput" aria-label="自定义尝试序列" spellcheck="false"><button class="chip" type="submit">载入</button></form>
+  </div>
+  <p class="err" id="err" hidden></p>
+  <div class="lab">
+    <div class="pane"><h3>槽里是 slice 编号 · 揭晓后才标出：蓝底 = 已写未读，红虚线 = tail 已发布、数据未到，槽号下 t = tail mod 8、h = head mod 8</h3><div class="scroll" id="scroller"><div id="view"></div></div></div>
+    <div class="pane"><h3 id="choicesTitle">下一次尝试</h3><p class="who" id="who"></p><div class="choices" id="choices"></div><div class="calc" id="calc"></div></div>
+  </div>
+  <div class="controls">
+    <button class="btn" id="bReset" title="重置">⟲</button>
+    <button class="btn" id="bBack" title="上一步 (←)">← 上一步</button>
+    <button class="btn primary" id="bNext" title="下一步 (→)">下一步 →</button>
+    <button class="btn" id="bEnd">跳到结尾</button>
+    <label class="toggle"><input type="checkbox" id="predict" checked> 先预测</label>
+    <span class="status" id="status" aria-live="polite"></span>
+    <span class="score" id="score"></span>
+  </div>
+  <svg class="wire" id="wire" aria-hidden="true"></svg>
+</section>
+
+<div class="col">
+  <p>默认例子里有三个关键时刻：</p>
+  <ul class="plain">
+    <li>第 5 次尝试，发送方阻塞，第 6 次同样阻塞。4 个 slice 占满了 8 个槽：</li>
+  </ul>
+  <div class="tex display">\color{#000003}{\mathrm{head}} + 8 = 0 + 8 = 8 \;&lt;\; \color{#000001}{\mathrm{step}_s} + \color{#000002}{S} = 8 + 2 = 10</div>
+  <ul class="plain">
+    <li>第 7 次尝试，接收方读走槽 0–1 里的 slice #0，head 变成 2。第 8 次尝试发送方恰好够格：<span class="tex">2 + 8 = 10 \ge 8 + 2 = 10</span>，slice #4 写进槽 0–1，绕回了开头。第 9 次又阻塞：<span class="tex">10 &lt; 12</span>。</li>
+    <li>第 10 到 13 次接收方依次读出 #1、#2、#3、#4，顺序与写入相同。第 14 次阻塞在另一侧：<span class="tex">\color{#000001}{\mathrm{tail}} = 10 &lt; \color{#000003}{\mathrm{step}_r} + \color{#000002}{S} = 12</span>，槽空了，第 15、16 次也一样。</li>
+  </ul>
+  <p>接收方每读走一个 slice，发送方就多出一个 slice 的空位，不多也不少。这就是“信用”的含义。</p>
+
+  <h2>实验一：S = 1</h2>
+  <p>把 <span class="tex">\color{#000002}{S}</span> 降到 1，每个 slice 只占一个槽。序列：发送方连续尝试 10 次，接收方尝试 2 次，发送方再尝试 3 次，接收方再连续尝试 11 次。问题：发送方第几次第一次阻塞？接收方那 2 次尝试之后，发送方的 3 次里有几次能写、写进哪些槽？在途量 n 什么时候到达上下两个端点？</p>
+  <div class="loadrow"><button class="chip" data-load="1">在实验台载入实验一</button></div>
+  <p>发送方前 8 次尝试写进槽 0 到 7，第 9 次阻塞：<span class="tex">0 + 8 = 8 &lt; 8 + 1 = 9</span>，第 10 次同样阻塞。接收方读走 2 个槽之后，发送方第 13、14 次尝试写进槽 0、1（slice #8、#9），第 15 次再次阻塞：<span class="tex">10 &lt; 11</span>。</p>
+  <p>整个过程中在途量 <span class="tex">n = \color{#000001}{\mathrm{step}_s} - \color{#000003}{\mathrm{head}}</span> 在 0 到 8 之间来回，恰好碰到两个端点：第 9、10、15 次尝试时 n = 8，第 24 到 26 次接收方空读时 n = 0。槽号只是 step 取模，判定只看差值。</p>
+
+  <h2>实验二：S = 4</h2>
+  <p><span class="tex">\color{#000002}{S}=4</span> 时一个 slice 占半个缓冲区。序列：发送方连续尝试 3 次，接收方尝试 1 次，发送方再尝试 1 次，接收方再连续尝试 3 次。问题：发送方最多能连写几个 slice？接收方那次尝试之后，发送方那 1 次能不能写、写进哪些槽？</p>
+  <div class="loadrow"><button class="chip" data-load="2">在实验台载入实验二</button></div>
+  <p><span class="tex">8/\color{#000002}{S} = 2</span>：发送方写了 2 个 slice 就在第 3 次尝试阻塞：<span class="tex">0 + 8 = 8 &lt; 8 + 4 = 12</span>。接收方读走 slice #0 之后，第 5 次尝试写入槽 0–3：<span class="tex">4 + 8 = 12 \ge 12</span>。</p>
+  <p>S 的大小是一笔交易。每个 slice 发布一次：一次 fence 加一次远程存储，接收方也只轮询一次。S 越大，同步开销摊到越多字节上；但在途 slice 只有 8/S 个，发送方写和接收方读能重叠的粒度就越粗。ring AllReduce 取 <span class="tex">\color{#000002}{S}=2</span>：同时在途 4 个 slice，一个 chunk（集合算法每轮推进的单位，ring AllReduce 里是 2 个 slice）占半个缓冲区。</p>
+  <details class="more"><summary>不同 S 的连接能共用一个缓冲区吗</summary><div class="body">
+    <p>可以，因为 S 整除 8：<span class="tex">t</span> 是 S 的倍数时，<span class="tex">t \bmod 8, \ldots, (t+S-1) \bmod 8</span> 是连续的 S 个槽，不会跨过缓冲区末尾，一个 slice 永远是一段连续内存，用一个基地址 <code>connEltsFifo + (step % NCCL_STEPS) * connStepSize</code> 就够了。实验台只接受 1、2、4、8 也是这个原因。同一条连接上，下一次操作换了 S 时，由开头的 step 向上取整对齐。</p>
+  </div></details>
+
+  <h2>实验三：三 rank 级联</h2>
+  <p>环上的中间 rank 既是接收方又是发送方。实验台里 A → B → C 两条连接，B 的一次尝试同时要求两件事：A→B 有数据可读，B→C 有空位可写。满足就把读到的 slice 原样转发。</p>
+  <div class="tex display">\text{B 可转发} \iff \color{#000001}{\mathrm{tail}_{AB}} \ge \color{#000003}{\mathrm{step}_{r,AB}} + \color{#000002}{S} \;\wedge\; \color{#000003}{\mathrm{head}_{BC}} + 8 \ge \color{#000001}{\mathrm{step}_{s,BC}} + \color{#000002}{S}</div>
+  <p>预设里 C 很慢，22 次尝试中只尝试读 1 次。序列：A 连续尝试 6 次，B 连续尝试 4 次，A 再连续尝试 7 次，然后 B、C、A、B、A 各尝试 1 次。问题：B 会不会阻塞，如果会，因为哪一侧？C 尝试之后，A 的下一次尝试能不能写？</p>
+  <div class="loadrow"><button class="chip" data-load="3">在实验台载入实验三</button></div>
+  <p>A 写满 A→B（第 5 次阻塞），B 转发 4 次把 B→C 也填满，A 再写满 A→B（第 15 次阻塞）。第 18 次 B 阻塞，原因在下游：<span class="tex">\color{#000003}{\mathrm{head}_{BC}} + 8 = 8 &lt; 8 + 2 = 10</span>。这时两条连接共 16 个 step、8 个 slice 在途。</p>
+  <p>第 19 次 C 读走一个 slice，可第 20 次 A 仍然阻塞（<span class="tex">16 &lt; 18</span>），因为空位出现在 B→C，还没传到 A→B。第 21 次 B 转发 slice #4，第 22 次 A 才写进 slice #8。一个信用要经过 B 的一次转发，才能从链尾走回链头。</p>
+  <p>这给出吞吐的上界。记 <span class="tex">W_A(T)</span> 为到时刻 T 为止 A 写入的 step 数，<span class="tex">R_C(T)</span> 为 C 读出的 step 数，<span class="tex">n_{AB}(T)</span>、<span class="tex">n_{BC}(T)</span> 为两条连接此刻的在途量。二者之差就是在途量之和：</p>
+  <div class="tex display">W_A(T) - R_C(T) = n_{AB}(T) + n_{BC}(T) \le 16 \quad\Longrightarrow\quad \frac{W_A(T)}{T} \le \frac{R_C(T)}{T} + \frac{16}{T}</div>
+  <p>T 足够长时 A 的速率不超过 C 的速率。缓冲区只能吸收短暂的快慢差，长期吞吐由最慢的一段决定。ring 上每个 rank 都是 B，慢的那一段会把背压一路传回去。</p>
+  <details class="more"><summary>ring AllReduce 里的 B</summary><div class="body">
+    <p><code>directRecvReduceDirectSend</code> 就是 B 的动作：从上游连接的槽里读，与本地数据归约，写进下游连接的槽。它用一个 <code>Primitives</code> 对象同时持有 <code>ring-&gt;prev</code> 的 recv 连接和 <code>ring-&gt;next</code> 的 send 连接，<code>genericOp</code> 在一次 slice 里先等两边，拷贝，再同时发布两边（向上游写 head，向下游写 tail）。实验台的 B 只是转发，没有归约，流控完全相同。</p>
+  </div></details>
+
+  <h2>实验四：去掉 fence</h2>
+  <p>这是一个反例，同样是模型。没有 fence 时，数据写入和 tail 存储之间没有顺序保证。实验台把这种“没有顺序”画成最坏的一种结果：tail 立即可见，数据要等一个单独的 d 事件才落地。预设用 <span class="tex">\color{#000002}{S}=4</span>，一圈只有 2 个 slice。序列：s s d r d r s r d（s 写、r 读、d 最早那个未落地的 slice 落地）。问题：计数器的判定每次都成立时，接收方拿到的一定是它该拿的 slice 吗？</p>
+  <div class="loadrow"><button class="chip" data-load="4">在实验台载入实验四</button></div>
+  <p>前 6 次尝试里，每个 slice 都在接收方读之前落地，一切正常，8 个槽里留着已经读过的 slice #0 和 #1。第 7 次发送方把 slice #2 写向槽 0–3，tail 已经发布为 12，数据还在路上。第 8 次接收方检查 <span class="tex">\color{#000001}{\mathrm{tail}} = 12 \ge 8 + 4 = 12</span>，条件成立，读出槽 0–3，拿到的却是上一圈留下的 <span class="k-red">slice #0</span>。第 9 次 #2 才落地，接收方已经把 head 推进到 12，不会再回来读。</p>
+  <p>计数器的判定本身完全正确，错在它所依赖的前提：“tail 可见 ⇒ 数据可见”。这个前提只有 fence 能给。</p>
+
+  <h2>小结</h2>
+  <p class="takeaway">一条连接 = 8 个槽 + 两个单调计数。发送方看 head + 8 ≥ step + S，接收方看 tail ≥ step + S；槽号 = step mod 8；先 fence 再写 tail。</p>
+  <p>四个实验各对应一条性质：在途量 <span class="tex">n \in [0, 8]</span>，在途 slice 数不超过 <span class="tex">8/\color{#000002}{S}</span>，级联时长期吞吐等于最慢一段的吞吐，发布顺序错了计数器再对也会读到旧数据。</p>
+
+  <h2>接下来</h2>
+  <p>Simple 协议的接收方靠 tail 计数判断“数据到了”，代价是每个 slice 一次 fence 加一次计数器往返，小消息时这笔固定开销占比最大。“Simple、LL 与 LL128：数据到了没有”换一种做法：把标志和数据写在同一次存储里，省掉 fence。</p>
+  <p>上面两端都是 GPU kernel，计数器直接跨 NVLink / PCIe 读写。跨节点时网卡不能替 kernel 轮询计数器，“Proxy 线程与网络插件”讲主机线程怎样接管连接 FIFO 的一端，<code>connFifo</code> 的 size / offset 也在那里派上用场。</p>
+  <p>同一个“槽 + 单调计数”的形状还会出现在别处。“HCCL：Thread 与 Notify 编排的任务流”用成对的 Record / Wait 事件代替计数器做同样的握手；“DeepEP 普通模式：两跳 dispatch”的节点内通道也用单调的 head / tail 下标管理一个按 token 计的环形接收缓冲。</p>
+
+  <!-- generated by courses/build_nav.py from the course manifest; do not hand-edit -->
+  <nav class="dag" aria-label="课程图"><!--DAGNAV--><div class="row"><span class="lbl">前置</span><span class="none">无，可以直接开始</span></div><div class="row"><span class="lbl">后续</span><a href="https://claude.ai/artifact/DJEFmaAB4qKLs3hioToijc">Simple、LL 与 LL128：数据到了没有</a> <a href="https://claude.ai/artifact/Cxwg83ic86sU9fABuPon8n">Proxy 线程与网络插件</a> <a href="https://claude.ai/artifact/W4n4piEGEZpVL5NULbwhr3">HCCL：Thread 与 Notify 编排的任务流</a> <a href="https://claude.ai/artifact/Nu3qE2FGgLha7g7mvjLzLV">DeepEP 普通模式：两跳 dispatch</a></div><div class="row"><span class="lbl">课程图</span><a href="https://claude.ai/artifact/B9k9pchXJe79NvPswMgE77">分布式通信课程</a></div><!--/DAGNAV--></nav>
+</div>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
+<script id="logic">
+// ---- pure logic: no DOM. Extract this block and run it with node. ----
+// Counter model of one NCCL connection FIFO (prims_simple.h waitPeer/postPeer), collapsed so that
+// every attempt is atomic: wait + copy + post. Sender step == tail after its post, receiver step == head.
+const NSTEPS = 8;                       // NCCL_STEPS (device.h)
+const PRESETS = [
+  {name:'默认：S = 2', src:'S=2; s s s s s s r s s r r r r r r r'},
+  {name:'实验一：S = 1', src:'S=1; s s s s s s s s s s r r s s s r r r r r r r r r r r'},
+  {name:'实验二：S = 4', src:'S=4; s s s r s r r r'},
+  {name:'实验三：三 rank 级联', src:'S=2; a a a a a a b b b b a a a a a a a b c a b a'},
+  {name:'实验四：去掉 fence', src:'S=4 nofence; s s d r d r s r d'},
+];
+
+function parseInput(src){
+  const str = String(src).trim();
+  const semi = str.indexOf(';');
+  if(semi < 0) throw new Error('格式是 “S=2; s s r …”：分号前写 StepPerSlice（可加 nofence），分号后写尝试序列');
+  const head = str.slice(0, semi).trim().split(/[\s,]+/).filter(Boolean);
+  let S = null, fence = true;
+  for(const h of head){
+    const m = /^S=(\d+)$/i.exec(h);
+    if(m){ S = +m[1]; continue; }
+    if(/^nofence$/i.test(h)){ fence = false; continue; }
+    throw new Error('分号前只认 “S=数字” 和 “nofence”，不认识 “' + h + '”');
+  }
+  if(S === null) throw new Error('分号前要写 StepPerSlice，例如 S=2');
+  if(![1,2,4,8].includes(S)) throw new Error('StepPerSlice 必须整除 NCCL_STEPS = 8，只能是 1、2、4、8（你写的是 ' + S + '）');
+  const ops = str.slice(semi + 1).replace(/[\s,]+/g, '').toLowerCase().split('');
+  if(!ops.length) throw new Error('分号后至少要有一个动作，例如 s s r');
+  if(ops.length > 80) throw new Error('动作太多：上限 80 个，你写了 ' + ops.length + ' 个');
+  for(const o of ops) if(!'srdabc'.includes(o))
+    throw new Error('不认识的动作 “' + o + '”：一条连接用 s（发送方写）、r（接收方读）、d（迟到的数据落地）；三 rank 级联用 a、b、c');
+  const pair = ops.some(o => 'srd'.includes(o)), chain = ops.some(o => 'abc'.includes(o));
+  if(pair && chain) throw new Error('不能混用：s / r / d 描述一条连接，a / b / c 描述三 rank 级联');
+  if(ops.includes('d') && fence) throw new Error('d（数据迟到落地）只在去掉 fence 时存在：在分号前加上 nofence');
+  if(chain && !fence) throw new Error('nofence 只在一条连接（s / r / d）上演示');
+  return {S, fence, mode: chain ? 'chain' : 'pair', ops};
+}
+
+function newConn(){ return {ss:0, sr:0, slot:Array(NSTEPS).fill(null), pend:[]}; }
+const cloneConn = c => ({ss:c.ss, sr:c.sr, slot:c.slot.slice(), pend:c.pend.map(p => ({id:p.id, slots:p.slots.slice()}))});
+const sliceSlots = (step, S) => Array.from({length:S}, (_, j) => (step + j) % NSTEPS);
+const canWrite = (c, S) => c.sr + NSTEPS >= c.ss + S;    // head + NCCL_STEPS >= step + StepPerSlice
+const canRead  = (c, S) => c.ss >= c.sr + S;             // tail >= step + StepPerSlice
+
+function doWrite(c, S, fence, data){
+  const slots = sliceSlots(c.ss, S), id = (data === undefined) ? c.ss / S : data;
+  const lhs = c.sr + NSTEPS, rhs = c.ss + S;
+  if(fence) for(const i of slots) c.slot[i] = id; else c.pend.push({id, slots});
+  c.ss += S;
+  return {slots, id, lhs, rhs};
+}
+function doRead(c, S){
+  const slots = sliceSlots(c.sr, S), expect = c.sr / S, got = c.slot[slots[0]];
+  const lhs = c.ss, rhs = c.sr + S;
+  c.sr += S;
+  return {slots, expect, got, stale: got !== expect, lhs, rhs};
+}
+
+// trace(inp): states[k] is the state before attempt k; states[k].out is what attempt k did (k -> k+1).
+function trace(inp){
+  const {S, fence, mode, ops} = inp;
+  let conns = mode === 'chain' ? [newConn(), newConn()] : [newConn()];
+  const states = [];
+  for(let k = 0; k < ops.length; k++){
+    const op = ops[k];
+    const snap = {conns: conns.map(cloneConn), op};
+    conns = conns.map(cloneConn);
+    let out;
+    if(op === 's' || op === 'a'){
+      const c = conns[0];
+      if(canWrite(c, S)) out = {kind:'write', conn:0, ...doWrite(c, S, fence)};
+      else out = {kind:'block', why:'full', conn:0, lhs:c.sr + NSTEPS, rhs:c.ss + S};
+    } else if(op === 'r' || op === 'c'){
+      const ci = op === 'r' ? 0 : 1, c = conns[ci];
+      if(canRead(c, S)) out = {kind:'read', conn:ci, ...doRead(c, S)};
+      else out = {kind:'block', why:'empty', conn:ci, lhs:c.ss, rhs:c.sr + S};
+    } else if(op === 'b'){
+      const r = conns[0], w = conns[1], okR = canRead(r, S), okW = canWrite(w, S);
+      if(okR && okW){
+        const rd = doRead(r, S), wr = doWrite(w, S, true, rd.got);
+        out = {kind:'fwd', rd, wr};
+      } else out = {kind:'block', why: !okR && !okW ? 'both' : (!okR ? 'empty' : 'full'), conn: !okR ? 0 : 1,
+                    rlhs:r.ss, rrhs:r.sr + S, wlhs:w.sr + NSTEPS, wrhs:w.ss + S};
+    } else if(op === 'd'){
+      const c = conns[0];
+      if(c.pend.length){ const p = c.pend.shift(); for(const i of p.slots) c.slot[i] = p.id; out = {kind:'land', conn:0, slots:p.slots, id:p.id}; }
+      else out = {kind:'noop'};
+    }
+    snap.out = out; states.push(snap);
+  }
+  states.push({conns, op:null, out:null, done:true});
+  return {states, S, fence, mode};
+}
+
+// which cells / block answers count as a correct prediction of attempt k
+function cellsOf(out){
+  if(!out) return [];
+  if(out.kind === 'write' || out.kind === 'read' || out.kind === 'land') return out.slots.map(i => [out.conn, i]);
+  if(out.kind === 'fwd') return out.rd.slots.map(i => [0, i]).concat(out.wr.slots.map(i => [1, i]));
+  return [];
+}
+function judge(out, g){   // g = {cell:[conn,i]} or {block:'full'|'empty'}
+  if(out.kind === 'block') return !!g.block && (out.why === 'both' || out.why === g.block);
+  if(g.block) return false;
+  return cellsOf(out).some(([c, i]) => c === g.cell[0] && i === g.cell[1]);
+}
+
+// ---- self-test against an independent oracle: explicit lists, no step counters ----
+function oracleRun(inp){
+  const {S, fence, mode, ops} = inp;
+  // each FIFO: q = published, not yet consumed units {id, cell}; phys = visible cell contents; pend = data not yet landed
+  const mk = () => ({q:[], phys:Array(NSTEPS).fill(null), pend:[], wp:0, rp:0, nextId:0});
+  const F = mode === 'chain' ? [mk(), mk()] : [mk()];
+  const res = [];
+  function push(f, id){
+    const cells = [];
+    for(let j = 0; j < S; j++){
+      const cell = (f.wp + j) % NSTEPS;
+      if(f.q.some(u => u.cell === cell)) throw new Error('oracle: overwrite before read at cell ' + cell);
+      cells.push(cell);
+    }
+    f.wp = (f.wp + S) % NSTEPS;
+    for(const cell of cells) f.q.push({id, cell});
+    if(fence) for(const cell of cells) f.phys[cell] = id; else f.pend.push({id, cells});
+    return cells;
+  }
+  function pop(f){
+    const units = f.q.splice(0, S), cells = units.map(u => u.cell);
+    if(cells[0] !== f.rp) throw new Error('oracle: read pointer mismatch');
+    f.rp = (f.rp + S) % NSTEPS;
+    const got = f.phys[cells[0]];
+    return {cells, expect: units[0].id, got, stale: got !== units[0].id};
+  }
+  const room = f => f.q.length + S <= NSTEPS, avail = f => f.q.length >= S;
+  for(const op of ops){
+    if(op === 's' || op === 'a'){
+      const f = F[0];
+      if(room(f)){ const id = f.nextId++; res.push({kind:'write', cells:push(f, id), id}); } else res.push({kind:'block', why:'full'});
+    } else if(op === 'r' || op === 'c'){
+      const f = F[op === 'r' ? 0 : 1];
+      res.push(avail(f) ? {kind:'read', ...pop(f)} : {kind:'block', why:'empty'});
+    } else if(op === 'b'){
+      const okR = avail(F[0]), okW = room(F[1]);
+      if(okR && okW){ const rd = pop(F[0]); F[1].nextId++; const cells = push(F[1], rd.got); res.push({kind:'fwd', rd, wcells:cells, wid:rd.got}); }
+      else res.push({kind:'block', why: !okR && !okW ? 'both' : (!okR ? 'empty' : 'full')});
+    } else if(op === 'd'){
+      const f = F[0];
+      if(f.pend.length){ const p = f.pend.shift(); for(const cell of p.cells) f.phys[cell] = p.id; res.push({kind:'land', cells:p.cells, id:p.id}); }
+      else res.push({kind:'noop'});
+    }
+    for(const f of F) if(f.q.length < 0 || f.q.length > NSTEPS) throw new Error('oracle: occupancy out of range');
+  }
+  return {res, F};
+}
+
+function compare(inp, label){
+  const T = trace(inp), O = oracleRun(inp).res;
+  const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const reads = [];
+  let stale = 0;
+  for(let k = 0; k < inp.ops.length; k++){
+    const a = T.states[k].out, b = O[k], where = label + ' 第 ' + k + ' 步 (' + inp.ops[k] + ')';
+    if(a.kind !== b.kind) throw new Error(where + ': kind ' + a.kind + ' vs oracle ' + b.kind);
+    if(a.kind === 'block' && a.why !== b.why) throw new Error(where + ': block reason ' + a.why + ' vs ' + b.why);
+    if(a.kind === 'write' && (!eq(a.slots, b.cells) || a.id !== b.id)) throw new Error(where + ': write mismatch');
+    if(a.kind === 'read'){
+      if(!eq(a.slots, b.cells) || a.expect !== b.expect || a.got !== b.got || a.stale !== b.stale) throw new Error(where + ': read mismatch');
+      reads.push(a.got); if(a.stale) stale++;
+    }
+    if(a.kind === 'fwd'){
+      if(!eq(a.rd.slots, b.rd.cells) || a.rd.got !== b.rd.got || !eq(a.wr.slots, b.wcells) || a.wr.id !== b.wid) throw new Error(where + ': forward mismatch');
+      if(a.rd.stale) throw new Error(where + ': stale forward with fence');
+    }
+    if(a.kind === 'land' && (!eq(a.slots, b.cells) || a.id !== b.id)) throw new Error(where + ': land mismatch');
+    // counter invariant: in flight = step_s - head in [0, 8]
+    for(const c of T.states[k + 1].conns) if(c.ss - c.sr < 0 || c.ss - c.sr > NSTEPS || c.ss % inp.S || c.sr % inp.S) throw new Error(where + ': counter invariant');
+  }
+  if(inp.fence){
+    if(stale) throw new Error(label + ': stale read although fenced');
+    reads.forEach((id, j) => { if(id !== j) throw new Error(label + ': read order ' + reads.join(',')); });
+  }
+  return {stale, reads: reads.length};
+}
+
+function mulberry32(a){ return function(){ a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+
+function selfTest(){
+  const lines = [];
+  PRESETS.forEach((p, j) => { const inp = parseInput(p.src), r = compare(inp, p.name); lines.push(p.name + ': ' + inp.ops.length + ' 步, 读 ' + r.reads + ', 旧数据 ' + r.stale);
+    if(j === 4 && r.stale !== 1) throw new Error('nofence preset should show exactly one stale read'); });
+  const rnd = mulberry32(20261110);
+  let n = 0, staleSeen = 0;
+  for(let t = 0; t < 3000; t++){
+    const S = [1,2,4,8][Math.floor(rnd() * 4)], kind = Math.floor(rnd() * 3), len = 1 + Math.floor(rnd() * 80);
+    const alph = kind === 0 ? 'sr' : kind === 1 ? 'abc' : 'srd';
+    const ops = Array.from({length: len}, () => alph[Math.floor(rnd() * alph.length)]);
+    const src = 'S=' + S + (kind === 2 ? ' nofence' : '') + '; ' + ops.join(' ');
+    const r = compare(parseInput(src), 'random#' + t); staleSeen += r.stale; n++;
+  }
+  if(!staleSeen) throw new Error('random nofence runs never produced a stale read');
+  const bad = ['s s r', 'S=3; s', 'S=2; s x', 'S=2; s a', 'S=2; s d', 'S=2 nofence; a b', 'S=2;'];
+  for(const b of bad){ let threw = false; try{ parseInput(b); }catch(e){ threw = true; } if(!threw) throw new Error('parser accepted ' + b); }
+  lines.push('SELFTEST PASS: ' + PRESETS.length + ' presets + ' + n + ' random runs agree with the explicit-list oracle (' + staleSeen + ' stale reads in nofence runs, 0 in fenced runs)');
+  return lines;
+}
+if(typeof window === 'undefined' && typeof module !== 'undefined'){
+  for(const l of selfTest()) console.log(l);
+}
+</script>
+<script>
+const $=s=>document.querySelector(s);
+const TEXCOL={'#000001':'var(--blue)','#000002':'var(--yellow)','#000003':'var(--teal)','#000004':'var(--red)'};
+function renderTex(){
+  document.querySelectorAll('.tex').forEach(el=>{
+    const tex=el.dataset.src||el.textContent; el.dataset.src=tex;
+    if(window.katex){ try{ katex.render(tex,el,{output:'mathml',colorIsTextColor:true,displayMode:el.classList.contains('display'),throwOnError:false});
+      el.querySelectorAll('[mathcolor]').forEach(n=>{const c=TEXCOL[n.getAttribute('mathcolor').toLowerCase()]; if(c){n.removeAttribute('mathcolor'); n.style.color=c;}}); return; }catch(e){} }
+    el.textContent=tex;
+  });
+}
+$('#openAll').addEventListener('click',()=>document.querySelectorAll('details.more').forEach(d=>d.open=true));
+$('#closeAll').addEventListener('click',()=>document.querySelectorAll('details.more').forEach(d=>d.open=false));
+
+let T,k=0,score={ok:0,n:0},flash=null,curSrc='',half=null,solo=new Set(),answered=new Set(),dup=false;
+// each step (and each aggregate run) is scored once: stepping back and answering again does not change the score
+function record(keys,ok){ dup=keys.some(x=>answered.has(x)); keys.forEach(x=>answered.add(x)); if(dup) return; score.n++; if(ok) score.ok++; }
+const presetBox=$('#presets'), choiceBox=$('#choices');
+PRESETS.forEach((p,j)=>{const b=document.createElement('button');b.className='chip';b.type='button';b.textContent=p.name;b.dataset.p=j;b.addEventListener('click',()=>load(p.src));presetBox.append(b)});
+document.querySelectorAll('[data-load]').forEach(b=>b.addEventListener('click',()=>{load(PRESETS[+b.dataset.load].src);$('#lab').scrollIntoView({behavior:'smooth',block:'start'})}));
+$('#custom').addEventListener('submit',e=>{e.preventDefault();load($('#customInput').value)});
+
+function load(src){
+  let inp; try{ inp=parseInput(src); }catch(err){ const e=$('#err'); e.textContent=err.message; e.hidden=false; return; }
+  $('#err').hidden=true; $('#customInput').value=src; curSrc=src; T=trace(inp); k=0; score={ok:0,n:0}; flash=null; half=null; solo=new Set(); answered=new Set();
+  presetBox.querySelectorAll('.chip').forEach(b=>b.setAttribute('aria-pressed',String(PRESETS[+b.dataset.p].src===src)));
+  render();
+}
+const last=()=>T.states.length-1;
+const predicting=()=>$('#predict').checked&&k<last();
+const NAMES={pair:[['发送方','接收方']],chain:[['A','B'],['B','C']]};
+const ACTOR={s:'发送方尝试写',r:'接收方尝试读',d:'在途数据落地',a:'A 尝试写',b:'B 尝试转发',c:'C 尝试读'};
+const esc=t=>String(t).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+const rng=sl=>sl.length>1?sl[0]+'–'+sl[sl.length-1]:String(sl[0]);
+// connections whose cells are a legal click target for op
+const liveConns=op=>op==='c'?[1]:op==='b'?[0,1]:[0];
+// a run of >= 4 identical attempts starting at k: ask "which attempt blocks first?" instead of one click each
+function runAt(k){
+  const ops=T.states.map(x=>x.op); if(k>0&&ops[k-1]===ops[k]) return null;
+  let e=k; while(e+1<ops.length&&ops[e+1]===ops[k]) e++;
+  return e-k+1>=4?{a:k,b:e}:null;
+}
+function firstBlock(r){ for(let j=r.a;j<=r.b;j++) if(T.states[j].out.kind==='block') return j; return null; }
+const aggNow=()=>{ if(!predicting()||half||solo.has(k)) return null; return runAt(k); };
+// nofence reads: second question, which slice id the receiver actually got
+function idOptions(out){
+  const prevRound=out.expect-8/T.S, set=new Set([out.expect, prevRound>=0?prevRound:null, out.got]);
+  return [...set].sort((x,y)=>(x===null?-1:x)-(y===null?-1:y));
+}
+
+function describe(out,op,S){
+  const nm=NAMES[T.mode];
+  if(!out) return '';
+  if(out.kind==='write'){ const who=nm[out.conn][0]; return `${who}写入槽 ${rng(out.slots)}（slice #${out.id}）：head + 8 = ${out.lhs} ≥ step + S = ${out.rhs}`+(T.fence?'':'；tail 已发布，数据还在路上'); }
+  if(out.kind==='read'){ const who=nm[out.conn][1]; return `${who}读出槽 ${rng(out.slots)}，拿到 #${out.got===null?'（空）':out.got}：tail = ${out.lhs} ≥ step + S = ${out.rhs}`+(out.stale?`。应该是 #${out.expect}：读到旧数据`:''); }
+  if(out.kind==='fwd') return `B 从 A→B 槽 ${rng(out.rd.slots)} 读出 #${out.rd.got}，写进 B→C 槽 ${rng(out.wr.slots)}`;
+  if(out.kind==='land') return `slice #${out.id} 的数据落进槽 ${rng(out.slots)}`;
+  if(out.kind==='noop') return '没有在途数据，什么也没发生';
+  if(out.kind==='block'){
+    if(op==='b'){ const r=out.why!=='full'?`A→B 空：tail = ${out.rlhs} < step + S = ${out.rrhs}`:'', w=out.why!=='empty'?`B→C 满：head + 8 = ${out.wlhs} < step + S = ${out.wrhs}`:'';
+      return 'B 阻塞：'+[r,w].filter(Boolean).join('；'); }
+    const who=out.why==='full'?nm[out.conn][0]:nm[out.conn][1];
+    return out.why==='full'?`${who}阻塞（满）：head + 8 = ${out.lhs} < step + S = ${out.rhs}`:`${who}阻塞（空）：tail = ${out.lhs} < step + S = ${out.rhs}`;
+  }
+  return '';
+}
+
+function render(){
+  const s=T.states[k], prev=k>0?T.states[k-1]:null, pred=predicting(), S=T.S, agg=aggNow();
+  $('#lab').classList.toggle('predicting',pred);
+  const lastOut=prev?prev.out:null;
+  // cells touched by the attempt just taken (shown when not mid-prediction)
+  const hitSet=new Set(); if(lastOut) cellsOf(lastOut).forEach(([c,i])=>hitSet.add(c+':'+i));
+  const live=pred?liveConns(s.op):[];
+  const view=$('#view'); view.innerHTML='';
+  s.conns.forEach((c,ci)=>{
+    const nm=NAMES[T.mode][ci];
+    const box=document.createElement('div'); box.className='conn';
+    const lbl=T.mode==='chain'?`${nm[0]} → ${nm[1]} 连接`:'一条连接';
+    const sAct=pred&&((s.op==='s'||s.op==='a')&&ci===0||s.op==='b'&&ci===1), rAct=pred&&((s.op==='r'&&ci===0)||(s.op==='c'&&ci===1)||(s.op==='b'&&ci===0));
+    const blkS=lastOut&&lastOut.kind==='block'&&(lastOut.why==='full'||lastOut.why==='both')&&((prev.op==='s'||prev.op==='a')&&ci===0||prev.op==='b'&&ci===1);
+    const blkR=lastOut&&lastOut.kind==='block'&&(lastOut.why==='empty'||lastOut.why==='both')&&((prev.op==='r'&&ci===0)||(prev.op==='c'&&ci===1)||(prev.op==='b'&&ci===0));
+    box.innerHTML=`<div class="cname">${lbl}</div><div class="ends"><span class="end snd${sAct?' act':''}${blkS?' blk':''}" data-end="s${ci}">${nm[0]} step<sub>s</sub> = tail = ${c.ss}</span><span class="end rcv${rAct?' act':''}${blkR?' blk':''}" data-end="r${ci}">${nm[1]} step<sub>r</sub> = head = ${c.sr}</span></div>`;
+    const row=document.createElement('div'); row.className='slots';
+    const unread=new Set(); if(!pred) for(let t=c.sr;t<c.ss;t++) unread.add(t%8);
+    const pendMap={}; if(!pred) c.pend.forEach(p=>p.slots.forEach(i=>pendMap[i]=p.id));
+    const staleSlots=new Set(lastOut&&lastOut.kind==='read'&&lastOut.stale&&lastOut.conn===ci?lastOut.slots:[]);
+    for(let i=0;i<8;i++){
+      const b=document.createElement('button'); b.type='button'; b.className='slot'; b.dataset.c=ci; b.dataset.i=i;
+      b.setAttribute('aria-label',`${lbl} 槽 ${i}`);
+      const v=c.slot[i]; b.innerHTML=`<span class="v">${v===null?'·':'#'+v}</span>`+(i in pendMap?`<span class="p">→#${pendMap[i]}</span>`:'');
+      if(unread.has(i)) b.classList.add('unread');
+      if(i in pendMap) b.classList.add('pend');
+      if(staleSlots.has(i)) b.classList.add('stale');
+      if(!flash&&hitSet.has(ci+':'+i)) b.classList.add('hit');
+      if(flash&&flash.g.cell&&flash.g.cell[0]===ci&&flash.g.cell[1]===i) b.classList.add(flash.ok?'good':'bad');
+      if(flash&&!flash.ok&&hitSet.has(ci+':'+i)) b.classList.add('good');
+      if(half&&half.cell[0]===ci&&half.cell[1]===i) b.classList.add('good');
+      if(live.includes(ci)&&!half&&!agg){ b.classList.add('live'); b.tabIndex=0; } else b.tabIndex=-1;
+      b.addEventListener('click',()=>guess({cell:[ci,i]}));
+      row.append(b);
+    }
+    const idx=document.createElement('div'); idx.className='idx';
+    for(let i=0;i<8;i++){ const t=!pred&&c.ss%8===i, h=!pred&&c.sr%8===i; idx.innerHTML+=`<span>${i}${t?'<br><span class="t">t</span>':''}${h?(t?' ':'<br>')+'<span class="h">h</span>':''}</span>`; }
+    const infl=document.createElement('div'); infl.className='infl';
+    infl.textContent=pred?(c.pend.length?`未落地 ${c.pend.length} 个 slice`:''):`在途 n = step_s − head = ${c.ss-c.sr}（${(c.ss-c.sr)/S} 个 slice）`+(c.pend.length?`，未落地 ${c.pend.length} 个 slice`:'');
+    box.append(row,idx,infl); view.append(box);
+  });
+  // choices
+  choiceBox.innerHTML=''; choiceBox.classList.toggle('agg',!!agg);
+  const mk=(label,fn,cls)=>{ const b=document.createElement('button'); b.type='button'; b.className='choice'+(cls?' '+cls:''); b.textContent=label; b.addEventListener('click',fn); choiceBox.append(b); };
+  if(agg){
+    for(let j=agg.a;j<=agg.b;j++) mk(`第 ${j+1} 次`,()=>guessRun(agg,j));
+    mk('都不阻塞',()=>guessRun(agg,null),'wide');
+    mk('逐个预测',()=>{solo.add(k);render();},'wide');
+  } else if(half){
+    idOptions(T.states[k].out).forEach(id=>mk(`拿到 ${id===null?'（空）':'slice #'+id}`,()=>guessId(id)));
+  } else {
+  const opts=[{id:'full',label:'阻塞：满（等 head）'},{id:'empty',label:'阻塞：空（等 tail）'}];
+  if(!T.fence) opts.push({id:'noop',label:'什么也没发生'});
+  const ansOut=flash?flash.out:null;
+  opts.forEach(o=>{ const b=document.createElement('button'); b.type='button'; b.className='choice'; b.textContent=o.label; b.tabIndex=pred?0:-1;
+    if(flash){ if(flash.g.block===o.id) b.classList.add(flash.ok?'good':'bad');
+      if(!flash.ok&&ansOut&&(ansOut.kind==='block'&&(ansOut.why===o.id||ansOut.why==='both'&&o.id!=='noop')||ansOut.kind==='noop'&&o.id==='noop')) b.classList.add('good'); }
+    else if(!pred&&lastOut&&(lastOut.kind==='block'&&(lastOut.why===o.id||lastOut.why==='both'&&o.id!=='noop')||lastOut.kind==='noop'&&o.id==='noop')) b.classList.add('fired');
+    b.addEventListener('click',()=>guess({block:o.id})); choiceBox.append(b); });
+  }
+  $('#choicesTitle').textContent=agg?'这一串里哪次第一次阻塞？':half?'接收方拿到的是哪个 slice？':pred?'下一次尝试会怎样？':'刚才那次尝试';
+  $('#who').innerHTML=agg?`从第 ${agg.a+1} 次起，每次都是<b>${ACTOR[s.op]}</b>。`:half?`第 ${k+1} 次：<b>${ACTOR[s.op]}</b>，槽 ${rng(s.out.slots)}。`:pred?`第 ${k+1} 次：<b>${ACTOR[s.op]}</b>。写入 / 读出哪个槽？还是阻塞？`:(prev?`第 ${k} 次：<b>${ACTOR[prev.op]}</b>`:'尚未开始');
+  // calc: rule with numbers for the attempt just taken
+  const calc=$('#calc');
+  calc.innerHTML=`<div class="row"><span class="lbl">写的条件</span><span><span class="k-teal">head</span> + 8 ≥ <span class="k-blue">step<sub>s</sub></span> + <span class="k-yellow">${S}</span></span></div>`+
+    `<div class="row"><span class="lbl">读的条件</span><span><span class="k-blue">tail</span> ≥ <span class="k-teal">step<sub>r</sub></span> + <span class="k-yellow">${S}</span></span></div>`+
+    (lastOut?`<div class="row"><span class="lbl">第 ${k} 次</span><span class="${lastOut.kind==='block'||lastOut.stale?'no':'yes'}">${esc(describe(lastOut,prev.op,S))}</span></div>`:'');
+  $('#bBack').disabled=k===0; $('#bNext').disabled=k>=last(); $('#bEnd').disabled=k>=last();
+  $('#bNext').textContent=pred?'跳过，直接看答案 →':'下一步 →';
+  const st=$('#status'), where=`已执行 ${k}/${last()} 次尝试`;
+  if(flash) st.innerHTML=(flash.ok?`<span class="good">✓ 对了</span> · `:`<span class="bad">✗ 不对</span> · `)+(flash.dup?'（已看过答案，不计分）':'')+(flash.run?esc(flash.run.fb===null?`第 ${flash.run.a+1}–${k} 次都没有阻塞。`:(flash.run.fb===flash.run.b?`第 ${flash.run.fb+1} 次第一次阻塞。`:`第 ${flash.run.fb+1} 次第一次阻塞，到第 ${flash.run.b+1} 次一直阻塞。`)):'')+esc(describe(flash.out,flash.op,S));
+  else if(k>=last()) st.textContent='序列结束 · '+where;
+  else st.textContent=where;
+  $('#score').textContent=score.n?`预测 ${score.ok}/${score.n}`:'';
+  requestAnimationFrame(drawWire);
+}
+function drawWire(){
+  const svg=$('#wire'); svg.innerHTML='';
+  if(k===0) return;
+  const prev=T.states[k-1], out=prev.out; if(!out) return;
+  const box=$('#lab').getBoundingClientRect(), vb=$('#scroller').getBoundingClientRect();
+  const center=el=>{const r=el.getBoundingClientRect();return {x:Math.min(Math.max(r.left+r.width/2,vb.left),vb.right)-box.left,yT:r.top-box.top,yB:r.bottom-box.top}};
+  const paths=[];
+  const link=(endSel,cells)=>{ const e=document.querySelector(`[data-end="${endSel}"]`); if(!e||!cells.length) return;
+    const a=center(e), cs=cells.map(([c,i])=>document.querySelector(`.slot[data-c="${c}"][data-i="${i}"]`)).filter(Boolean); if(!cs.length) return;
+    const x2=cs.map(el=>center(el).x).reduce((p,q)=>p+q,0)/cs.length, y2=center(cs[0]).yT, y1=a.yB, my=(y1+y2)/2;
+    paths.push(`<path d="M${a.x},${y1} C${a.x},${my} ${x2},${my} ${x2},${y2}"/><circle cx="${x2}" cy="${y2}" r="3"/>`); };
+  if(out.kind==='write') link('s'+out.conn,out.slots.map(i=>[out.conn,i]));
+  if(out.kind==='read') link('r'+out.conn,out.slots.map(i=>[out.conn,i]));
+  if(out.kind==='fwd'){ link('r0',out.rd.slots.map(i=>[0,i])); link('s1',out.wr.slots.map(i=>[1,i])); }
+  svg.innerHTML=paths.join('');
+}
+function guess(g){
+  if(!predicting()||half||aggNow()) return;
+  const s=T.states[k], out=s.out;
+  if(g.cell&&!liveConns(s.op).includes(g.cell[0])) return;
+  let ok; if(g.block==='noop') ok=out.kind==='noop'; else ok=judge(out,g);
+  if(ok&&!T.fence&&out.kind==='read'&&g.cell){ half={cell:g.cell}; render(); return; }
+  record(['s'+k],ok); flash={g,out,op:s.op,ok,dup}; k++; render();
+}
+function guessId(id){
+  if(!predicting()||!half) return;
+  const s=T.states[k], out=s.out, ok=id===out.got;
+  record(['s'+k],ok); flash={g:{cell:half.cell},out,op:s.op,ok,dup}; half=null; k++; render();
+}
+function guessRun(r,j){
+  if(!predicting()) return;
+  const fb=firstBlock(r), ok=j===fb, shown=fb===null?r.b:fb;
+  const keys=['run'+r.a]; for(let j=r.a;j<=r.b;j++) keys.push('s'+j); record(keys,ok);
+  // after the first block the same attempt repeats on an unchanged state, so play to the end of the run
+  flash={g:{},out:T.states[shown].out,op:T.states[shown].op,ok,dup,run:{a:r.a,b:r.b,fb}}; k=r.b+1; render();
+}
+function step(d){ if(d>0&&k<last()) answered.add('s'+k);   // a revealed step is no longer scored
+  flash=null; half=null; k=Math.max(0,Math.min(last(),k+d)); render(); }
+$('#bNext').addEventListener('click',()=>step(1));
+$('#bBack').addEventListener('click',()=>step(-1));
+$('#bReset').addEventListener('click',()=>{k=0;flash=null;half=null;solo=new Set();score={ok:0,n:0};answered=new Set();render()});
+$('#bEnd').addEventListener('click',()=>{ for(let j=k;j<last();j++) answered.add('s'+j); flash=null;half=null;k=last();render()});
+$('#predict').addEventListener('change',()=>{flash=null;half=null;render()});
+document.addEventListener('keydown',e=>{ if(e.target.closest('input,textarea'))return; if(e.key==='ArrowRight')step(1); if(e.key==='ArrowLeft')step(-1); });
+window.addEventListener('resize',()=>requestAnimationFrame(drawWire));
+$('#scroller').addEventListener('scroll',()=>requestAnimationFrame(drawWire));
+document.querySelectorAll('details').forEach(d=>d.addEventListener('toggle',()=>requestAnimationFrame(drawWire)));
+renderTex();
+load(PRESETS[0].src);
+</script>

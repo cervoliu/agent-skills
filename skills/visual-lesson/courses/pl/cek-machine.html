@@ -1,0 +1,482 @@
+<meta charset="utf-8">
+<title>CEK 抽象机</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Noto+Sans+SC:wght@400;500;700&family=Noto+Serif+SC:wght@600;900&display=swap">
+<style>
+/* Layout: one reading column (≤720px) interleaved with wide "stage" widgets (≤1080px); sticky bar holds the depth switch */
+:root{
+  --bg:#f3f5f6; --panel:#ffffff; --stage:#e9eef1; --ink:#1a1e23; --muted:#5a6570; --line:#d3dae0;
+  --blue:#1b7aa0; --yellow:#a07400; --teal:#0d7c66; --red:#c0392b; --green:#3b8226; --brown:#985a1c;
+  --f-body:"Noto Sans SC", -apple-system, "PingFang SC", system-ui, sans-serif;
+  --f-head:"Noto Serif SC", "Songti SC", serif;
+  --f-mono:"JetBrains Mono", ui-monospace, Menlo, monospace;
+}
+@media (prefers-color-scheme: dark){ :root:not([data-theme="light"]){
+  --bg:#101317; --panel:#171b21; --stage:#0b0e11; --ink:#e7e5e0; --muted:#97a1ab; --line:#29303a;
+  --blue:#58c4dd; --yellow:#f0d25a; --teal:#5cd0b3; --red:#fc6255; --green:#83c167; --brown:#d1955b; color-scheme:dark } }
+:root[data-theme="dark"]{
+  --bg:#101317; --panel:#171b21; --stage:#0b0e11; --ink:#e7e5e0; --muted:#97a1ab; --line:#29303a;
+  --blue:#58c4dd; --yellow:#f0d25a; --teal:#5cd0b3; --red:#fc6255; --green:#83c167; --brown:#d1955b; color-scheme:dark }
+
+body{background:var(--bg);color:var(--ink);font-family:var(--f-body);font-size:16px;line-height:1.75;
+  padding-left:max(16px, env(safe-area-inset-left, 0px));padding-right:max(16px, env(safe-area-inset-right, 0px))}
+body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top, 0px);z-index:10;background:var(--bg)}
+.top{position:sticky;top:env(safe-area-inset-top, 0px);z-index:5;background:var(--bg);border-bottom:1px solid var(--line);
+  display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;justify-content:space-between;padding-block:10px;max-width:1080px;margin:0 auto}
+.crumb{font-size:13px;color:var(--muted);letter-spacing:.04em}
+.crumb b{color:var(--ink);font-weight:500}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:999px;padding:2px;background:var(--panel)}
+.seg button{border:0;background:none;color:var(--muted);font:inherit;font-size:13px;padding:3px 12px;border-radius:999px;cursor:pointer}
+.seg button[aria-pressed="true"]{background:var(--ink);color:var(--bg)}
+.seg-label{font-size:12px;color:var(--muted);margin-right:6px}
+main{max-width:1080px;margin:0 auto;padding-block:8px 80px}
+.col{max-width:720px;margin:0 auto}
+.kicker{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--blue);margin:40px 0 4px}
+h1{font-family:var(--f-head);font-weight:900;font-size:clamp(30px,5vw,44px);line-height:1.2;margin:0 0 12px;text-wrap:balance}
+h2{font-family:var(--f-head);font-weight:600;font-size:22px;margin:48px 0 8px;text-wrap:balance}
+h3{font-size:12px;font-weight:500;letter-spacing:.1em;color:var(--muted);margin:0 0 8px}
+p{margin:10px 0}
+.lede{font-size:18px;color:var(--muted)}
+code,.mono{font-family:var(--f-mono);font-size:.9em}
+.tex.display{display:block;overflow-x:auto;padding:6px 0;margin:6px 0;font-size:1.12em}
+math{font-family:"STIX Two Math","Cambria Math","Latin Modern Math",math}
+.k-blue{color:var(--blue)} .k-yellow{color:var(--yellow)} .k-teal{color:var(--teal)} .k-red{color:var(--red)}
+.takeaway{border-top:2px solid var(--ink);border-bottom:1px solid var(--line);padding:10px 0;margin:24px 0;font-weight:500}
+
+/* content tree: expandable nodes sit right under the paragraph they deepen; nesting draws the tree */
+details.more{margin:10px 0;border-left:1px solid var(--line);padding-left:14px}
+details.more>summary{cursor:pointer;list-style:none;color:var(--blue);font-weight:500;font-size:15px;padding:2px 0;display:flex;gap:8px;align-items:baseline}
+details.more>summary::-webkit-details-marker{display:none}
+details.more>summary::before{content:"+";font-family:var(--f-mono);color:var(--muted);width:1ch;flex:none}
+details.more[open]>summary::before{content:"−"}
+details.more>summary:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+details.more>.body{padding:2px 0 6px}
+details.more>.body>p:first-child{margin-top:4px}
+details.more details.more>summary{font-size:14.5px}
+.treebtns{display:flex;gap:6px}
+pre.code{font-family:var(--f-mono);font-size:13px;line-height:1.6;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 12px;overflow-x:auto}
+ul.plain{padding-left:1.2em;margin:8px 0} ul.plain li{margin:4px 0}
+.loadrow{margin:12px 0 4px}
+
+
+/* stage widget */
+.stage{background:var(--stage);border:1px solid var(--line);border-radius:14px;padding:18px;margin:24px 0;position:relative}
+.stage-head{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:14px}
+.chip{font:inherit;font-size:13px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:4px 10px;cursor:pointer}
+.chip[aria-pressed="true"]{border-color:var(--blue);color:var(--blue)}
+.chip:focus-visible,.btn:focus-visible,.seg button:focus-visible,input:focus-visible,.rule:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+#custom{display:flex;gap:6px;flex:1 1 300px;min-width:0}
+#custom input{flex:1;min-width:0;font-family:var(--f-mono);font-size:13px;padding:4px 8px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--ink)}
+.err{color:var(--red);font-size:13px;margin:0 0 10px}
+.pane{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px;min-width:0}
+.mach{display:grid;grid-template-columns:minmax(0,1fr) 270px;gap:14px;align-items:start}
+@media (max-width:820px){.mach{grid-template-columns:minmax(0,1fr)}}
+.left{display:grid;gap:14px;min-width:0}
+.cek{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
+@media (max-width:620px){.cek{grid-template-columns:minmax(0,1fr)}}
+.prog{font-family:var(--f-mono);font-size:15px;line-height:2;overflow-x:auto;white-space:nowrap}
+.tm{border-radius:4px;transition:background .2s}
+.tm.focus{background:color-mix(in oklab, var(--yellow) 30%, transparent);box-shadow:0 0 0 1px var(--yellow)}
+.tm.from{background:color-mix(in oklab, var(--teal) 22%, transparent)}
+.lam{color:var(--blue)} .pa{color:var(--muted)}
+.mono{font-family:var(--f-mono);font-size:13.5px}
+.regname{font-family:var(--f-head);font-size:20px;font-weight:900;margin-right:6px}
+.reg-C .regname{color:var(--yellow)} .reg-E .regname{color:var(--blue)} .reg-K .regname{color:var(--red)}
+.modeTag{font-size:11px;letter-spacing:.08em;color:var(--muted);border:1px solid var(--line);border-radius:999px;padding:0 8px}
+.big{font-family:var(--f-mono);font-size:15px;margin-top:6px;word-break:break-word}
+.val{font-family:var(--f-mono);font-size:.95em;padding:0 6px;border-radius:5px;border:1px solid var(--line);white-space:nowrap}
+.val.clo{color:var(--teal);border-color:color-mix(in oklab, var(--teal) 50%, var(--line))}
+.val.num{color:var(--ink)}
+.env-id{color:var(--blue);font-family:var(--f-mono)}
+.binds{list-style:none;padding:0;margin:6px 0 0;font-family:var(--f-mono);font-size:13.5px}
+.binds li{padding:2px 0}
+.stack{list-style:none;padding:0;margin:6px 0 0;display:flex;flex-direction:column;gap:4px}
+.stack li{font-family:var(--f-mono);font-size:13px;border:1px solid var(--line);border-radius:6px;padding:3px 8px;word-break:break-word}
+.stack li.top{border-color:var(--red);box-shadow:0 0 0 1px var(--red)}
+.stack li.halt{color:var(--muted);border-style:dashed}
+.fr{color:var(--red);font-weight:600;margin-right:4px}
+.heap{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+@media (max-width:620px){.heap{grid-template-columns:minmax(0,1fr)}}
+.tbl{font-family:var(--f-mono);font-size:13px;display:grid;gap:3px;margin-top:6px}
+.tbl div{padding:2px 6px;border-radius:5px;word-break:break-word}
+.tbl .new{background:color-mix(in oklab, var(--green) 22%, transparent)}
+.tbl .live{outline:1px solid var(--blue)}
+.rules{display:grid;gap:6px}
+.rule{font:inherit;text-align:left;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:6px 10px;cursor:default;display:grid;gap:1px}
+.rule b{font-size:14px} .rule span{font-family:var(--f-mono);font-size:11.5px;color:var(--muted)}
+.rule .grp{font-size:10px;letter-spacing:.08em}
+.predicting .rule{cursor:pointer}
+.predicting .rule:hover{border-color:var(--yellow)}
+.rule.fired{border-color:var(--ink);box-shadow:0 0 0 1px var(--ink)}
+.rule.good{border-color:var(--green);box-shadow:0 0 0 2px var(--green)}
+.rule.bad{border-color:var(--red);box-shadow:0 0 0 2px var(--red)}
+.hint{font-size:12.5px;color:var(--muted);margin:8px 0 0}
+.controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:16px}
+.btn{font:inherit;font-size:14px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:5px 12px;cursor:pointer}
+.btn.primary{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.btn:disabled{opacity:.4;cursor:default}
+.toggle{display:flex;gap:6px;align-items:center;font-size:14px;margin-left:4px}
+.status{flex:1 1 220px;font-size:14px;color:var(--muted);min-width:0}
+.status .good{color:var(--green)} .status .bad{color:var(--red)}
+.score{font-family:var(--f-mono);font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
+.experiments{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px;margin:16px 0}
+.exp{border-top:2px solid var(--line);padding-top:8px}
+.exp h4{margin:0 0 4px;font-size:15px}
+.exp code{display:block;margin:4px 0;color:var(--blue);word-break:break-word}
+.exp p{font-size:14px;color:var(--muted);margin:4px 0 8px}
+pre.code{font-family:var(--f-mono);font-size:13px;line-height:1.6;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 12px;overflow-x:auto}
+.prereq{font-size:13px;color:var(--muted);margin:-2px 0 0}
+.prereq:empty{display:none}
+.prereq a,.dag a{color:var(--blue)}
+.dag{margin-top:56px;border-top:1px solid var(--line);padding-top:14px;display:grid;gap:6px;font-size:13px;color:var(--muted)}
+.dag .row{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline}
+.dag .lbl{min-width:3.5em}
+.dag .none{opacity:.7}
+@media (prefers-reduced-motion: reduce){*{animation:none!important;transition:none!important}}
+p code,li code,.body code{overflow-wrap:anywhere}
+</style>
+
+<div class="top">
+  <div class="crumb">PL 课程 · <b>CEK 机器</b></div>
+  <div class="treebtns"><button class="chip" id="openAll">全部展开</button><button class="chip" id="closeAll">全部收起</button></div>
+</div>
+
+<main>
+<div class="col">
+  <p class="kicker">Abstract Machines</p>
+  <h1>CEK：把解释器的栈画出来</h1>
+  <p class="lede">递归解释器把“接下来要做什么”藏在宿主语言的调用栈里。CEK 机器把它拿出来，变成看得见、可操作的数据 K。这一课只讲一件事：状态怎样一步步转移。</p>
+  <p class="prereq"><!--PREREQ--><!--/PREREQ--></p>
+
+  <h2>出发点：递归解释器</h2>
+  <p>给 λ 演算写解释器，最自然的写法是递归：</p>
+<pre class="code">function eval(e, ρ) {
+  switch (e.tag) {
+    case "var": return ρ[e.x];
+    case "lam": return Closure(e, ρ);
+    case "app": {
+      const f = eval(e.fn, ρ);                              // ① 算函数
+      const v = eval(e.arg, ρ);                             // ② 算参数
+      return eval(f.lam.body, { ...f.env, [f.lam.x]: v });  // ③ 调用
+    }
+  }
+}</pre>
+  <p>它简短而且正确，但藏起了一件重要的事：在 ① 处递归下去时，“回来以后还要算参数、再调用”这件事记在哪里？答案是 JavaScript 自己的调用栈。</p>
+  <p>藏起来会带来具体的麻烦：</p>
+  <ul class="plain">
+    <li>没法暂停、单步、把运行到一半的状态存下来。</li>
+    <li>要实现 call/cc、异常、生成器这类操纵控制流的特性时，手里没有可以操纵的对象。</li>
+    <li>分析空间复杂度时，看不到栈到底有多深；程序递归深了，宿主栈会先溢出。</li>
+  </ul>
+  <p>抽象机的思路是把宿主栈变成解释器自己的数据。每一步都是一个小的、局部的状态转移，整个运行过程就是一串状态。CEK 是其中最经典的一台，由 Felleisen 和 Friedman 在 1980 年代中期提出，名字来自三个寄存器：<b>C</b>ontrol、<b>E</b>nvironment、<b>K</b>ontinuation。</p>
+  <details class="more"><summary>它和 SECD 机器是什么关系</summary><div class="body">
+    <p>Landin 在 1964 年提出的 SECD 机器是第一台求值 λ 演算的抽象机，有四个寄存器：Stack、Environment、Control、Dump。CEK 把中间值栈 S 和保存现场的 D 合成了一个续延 K，结构更规整，也更容易加入 call/cc 这类控制算子。后者正是 Felleisen 当时的研究动机。</p>
+  </div></details>
+
+  <h2>语言与值</h2>
+  <p>只用最小的 call-by-value λ 演算，再加上数字字面量，好让结果看得见：</p>
+  <div class="tex display">e ::= x \mid n \mid \lambda x.\,e \mid e_1\,e_2 \qquad v ::= n \mid \langle \lambda x.e,\ \rho\rangle</div>
+  <p>值有两种：数字和闭包。闭包是一个 λ 加上它被创建时的环境 <span class="tex">\rho</span>，即变量名到值的映射。</p>
+  <details class="more"><summary>为什么 λ 的值必须带着环境</summary><div class="body">
+    <p>看 <code>λy. x</code>：x 在这个 λ 里没有绑定，是自由变量。如果求值 λ 时只返回代码，等它被调用时，x 是谁就无从得知了，调用点可能恰好有另一个 x。带上 <span class="tex">\rho</span>，就把“x 是谁”冻结在创建的那一刻。这就是词法作用域。下面的实验一会让你亲眼看到两个 x 的区别。</p>
+  </div></details>
+
+  <h2>状态：两种模式</h2>
+  <p>递归 eval 在任一时刻，要么正在算某个表达式，要么刚算出一个值、正要返回。CEK 把这两种时刻都写成显式的状态：</p>
+  <div class="tex display">\underbrace{\langle \color{#000002}{e},\ \color{#000001}{\rho},\ \color{#000004}{\kappa}\rangle}_{\text{eval}} \qquad \underbrace{\langle v,\ \color{#000004}{\kappa}\rangle}_{\text{return}} \qquad \color{#000004}{\kappa} ::= \mathsf{halt} \mid \mathsf{arg}(e,\rho)::\kappa \mid \mathsf{fn}(v)::\kappa</div>
+  <p>K 是一个栈，每一帧记着一件“值回来以后要做的事”。帧只有两种：</p>
+  <ul class="plain">
+    <li><b>arg(e, ρ)</b>：正在算函数；算完后，要在 ρ 里算参数 e。对应递归 eval 里 ① 之后的那一行。</li>
+    <li><b>fn(v)</b>：函数已经算出是 v；参数算完后，要调用 v。对应 ② 之后的那一行。</li>
+  </ul>
+  <details class="more"><summary>K 就是“带洞的表达式”</summary><div class="body">
+    <p>每个 κ 都能翻译回一个求值上下文，也就是挖了一个洞的表达式：</p>
+    <div class="tex display">\begin{aligned} [\![\mathsf{halt}]\!] &amp;= [\,]\\ [\![\mathsf{arg}(e,\rho)::\kappa]\!] &amp;= [\![\kappa]\!]\big[\,[\,]\ e\,\big]\\ [\![\mathsf{fn}(v)::\kappa]\!] &amp;= [\![\kappa]\!]\big[\,v\ [\,]\,\big]\end{aligned}</div>
+    <p>arg 帧表示“洞在函数位置，参数还没算”，fn 帧表示“函数已经算好，洞在参数位置”。值返回时就填进栈顶那个洞。</p>
+    <details class="more"><summary>帧的设计决定了求值顺序</summary><div class="body">
+      <p>上面两种帧强制“先函数、后参数”。如果想先算参数，只要让 App 先压一个记住 <span class="tex">e_1</span> 的帧，转去算 <span class="tex">e_2</span>。规则的其余部分几乎不用动。求值顺序这种在递归解释器里藏在语句顺序里的东西，在抽象机里变成了帧的形状。</p>
+    </div></details>
+  </div></details>
+
+  <h2>六条规则</h2>
+  <div class="tex display">\begin{aligned}
+  \textsf{Var}&amp;:\ \langle x,\rho,\kappa\rangle &amp;\to&amp;\ \langle \rho(x),\kappa\rangle\\
+  \textsf{Val}&amp;:\ \langle \lambda x.e,\rho,\kappa\rangle &amp;\to&amp;\ \langle \langle\lambda x.e,\rho\rangle,\kappa\rangle \quad(\text{数字同理})\\
+  \textsf{App}&amp;:\ \langle e_1\,e_2,\rho,\kappa\rangle &amp;\to&amp;\ \langle e_1,\rho,\ \mathsf{arg}(e_2,\rho)::\kappa\rangle\\[4pt]
+  \textsf{Arg}&amp;:\ \langle v,\ \mathsf{arg}(e,\rho)::\kappa\rangle &amp;\to&amp;\ \langle e,\rho,\ \mathsf{fn}(v)::\kappa\rangle\\
+  \textsf{Call}&amp;:\ \langle v,\ \mathsf{fn}(\langle\lambda x.e,\rho'\rangle)::\kappa\rangle &amp;\to&amp;\ \langle e,\ \rho'[x\mapsto v],\ \kappa\rangle\\
+  \textsf{Halt}&amp;:\ \langle v,\ \mathsf{halt}\rangle &amp;\to&amp;\ v
+  \end{aligned}</div>
+  <p>前三条用于 eval 状态，<b>按 C 的形状分派</b>；后三条用于 return 状态，<b>按 K 的栈顶分派</b>。任何状态下恰好有一条规则适用（否则机器卡住），所以机器是确定性的。</p>
+  <p>递归 eval 处理一次函数调用的三行，在这里拆成了三条规则，中间穿插着子表达式的求值：</p>
+  <div class="tex display">\textsf{App}\ (\text{开始 ①}) \;\to\cdots\to\; \textsf{Arg}\ (\text{① 结束，开始 ②}) \;\to\cdots\to\; \textsf{Call}\ (\text{② 结束，执行 ③})</div>
+  <details class="more"><summary>这些规则是推出来的，不是设计出来的</summary><div class="body">
+    <p>CEK 可以从递归解释器机械地推出来，分两步。第一步，把解释器改写成续延传递风格（CPS），让“接下来做什么”成为显式参数 k：</p>
+<pre class="code">eval(x,     ρ, k) = k(ρ[x])
+eval(λx.e,  ρ, k) = k(Clo(λx.e, ρ))
+eval(e₁ e₂, ρ, k) = eval(e₁, ρ, f ⇒ eval(e₂, ρ, v ⇒ apply(f, v, k)))
+apply(Clo(λx.e, ρ′), v, k) = eval(e, ρ′[x↦v], k)</pre>
+    <p>第二步，<b>去函数化</b>。续延里只出现两种匿名函数，把它们换成数据构造子，字段就是各自的自由变量：</p>
+    <div class="tex display">\big(f \Rightarrow \mathrm{eval}(e_2,\rho,\ldots k\ldots)\big) \;\leadsto\; \mathsf{arg}(e_2,\rho)::k \qquad \big(v \Rightarrow \mathrm{apply}(f,v,k)\big) \;\leadsto\; \mathsf{fn}(f)::k</div>
+    <p>再写一个 <code>continue(κ, v)</code> 按构造子分派，它的三个分支就是 Arg、Call、Halt。这条从解释器到抽象机的“函数式对应”出自 Ager、Biernacki、Danvy、Midtgaard 2003 年的论文。</p>
+    <details class="more"><summary>去函数化本身是什么</summary><div class="body">
+      <p>Reynolds 在 1972 年提出的一般技术：把程序里所有被当作值传递的匿名函数，换成一个数据类型的构造子（每个 λ 一个构造子，字段是它的自由变量），再写一个 apply 函数按构造子分派、执行原来的函数体。做完以后，高阶程序变成了一阶程序，而一阶程序可以直接看作状态机。</p>
+    </div></details>
+  </div></details>
+
+  <h2>实验台</h2>
+  <p>默认程序是下面的实验一：同一个名字 x 被绑定了两次，看函数 f 被调用时找到的是哪一个。</p>
+</div>
+
+<section class="stage" id="lab" aria-label="CEK 机器">
+  <div class="stage-head">
+    <div role="group" aria-label="预设程序" id="presets"></div>
+    <form id="custom"><input id="progInput" aria-label="自定义程序" spellcheck="false"><button class="chip" type="submit">载入</button></form>
+  </div>
+  <p class="err" id="err" hidden></p>
+  <div class="mach">
+    <div class="left">
+      <div class="pane"><h3>程序 · 黄框：C 指向的子树　绿底：刚产生返回值的子树</h3><div class="prog" id="prog"></div></div>
+      <div class="cek">
+        <div class="pane reg-C"><span class="regname">C</span><span class="modeTag" id="mode"></span><div class="big" id="regC"></div></div>
+        <div class="pane reg-E"><span class="regname">E</span><div id="regE"></div></div>
+        <div class="pane reg-K"><span class="regname">K</span><span class="modeTag">栈顶在上</span><ul class="stack" id="regK"></ul></div>
+      </div>
+      <div class="heap">
+        <div class="pane"><h3>环境（堆上，可共享）</h3><div class="tbl" id="envs"></div></div>
+        <div class="pane"><h3>闭包</h3><div class="tbl" id="clos"></div></div>
+      </div>
+    </div>
+    <div class="pane">
+      <h3 id="rulesTitle">规则</h3>
+      <div class="rules" id="rules"></div>
+      <p class="hint">eval 看 C 的形状；return 看 K 栈顶。</p>
+    </div>
+  </div>
+  <div class="controls">
+    <button class="btn" id="bReset" title="重置">⟲</button>
+    <button class="btn" id="bBack" title="上一步 (←)">← 上一步</button>
+    <button class="btn primary" id="bNext" title="下一步 (→)">下一步 →</button>
+    <button class="btn" id="bEnd">跳到结尾</button>
+    <label class="toggle"><input type="checkbox" id="predict" checked> 先预测</label>
+    <span class="status" id="status" aria-live="polite"></span>
+    <span class="score" id="score"></span>
+  </div>
+</section>
+
+<div class="col">
+  <h2>实验一：词法作用域</h2>
+  <p><code>(λx. (λf. (λx. f 0) 2) (λy. x)) 1</code> 里有两个 x：外层的 x = 1，内层的 x = 2。函数 <code>f = λy. x</code> 在外层创建，在内层被调用。结果是 1。</p>
+  <p>盯住三个时刻。第 15 步开始算 <code>f 0</code>，此时 E = ρ3，其中 x = 2。第 19 步 Call 调用 f，用的却是闭包 #2 里存的 ρ1，那里 x = 1。于是第 20 步 Var 查到的是 1。</p>
+  <details class="more"><summary>如果换成动态作用域会怎样</summary><div class="body">
+    <p>把 Call 规则里的 <span class="tex">\rho'</span> 换成调用点当时的环境，就得到动态作用域，这段程序会算出 2。早期的 Lisp 就是这样。要实现它，fn 帧里还得多记一个调用点环境，因为 return 状态本身不带环境。</p>
+  </div></details>
+  <div class="loadrow"><button class="chip" data-load="0">在实验台载入实验一</button></div>
+
+  <h2>实验二：闭包比调用活得久</h2>
+  <p><code>(λx. λy. x) 1 2</code> 先算 <code>(λx. λy. x) 1</code>。这次调用返回的是闭包 <span class="tex">\langle \lambda y.\,x,\ \rho_1\rangle</span>，其中 <span class="tex">\rho_1 = \{x\mapsto 1\}</span>。</p>
+  <p>此时“x = 1”所属的那次调用已经结束，但 <span class="tex">\rho_1</span> 还被闭包引用着，必须继续存在。所以环境不能像 C 的局部变量那样随栈帧弹出而销毁，得放在堆上，交给垃圾回收管理。实验台里的环境表只增不减，原因就在这里。</p>
+  <details class="more"><summary>真实编译器怎么避免把所有环境都放到堆上</summary><div class="body">
+    <p>靠逃逸分析：如果能证明某个闭包不会活过创建它的那次调用（不被返回，也不被存起来），它的环境就可以放在栈上。函数式语言编译器里还有一步闭包转换（closure conversion），把“闭包 = 代码指针 + 环境记录”显式地写出来，之后的代码生成就不用再关心 λ 了。</p>
+  </div></details>
+  <div class="loadrow"><button class="chip" data-load="1">在实验台载入实验二</button></div>
+
+  <h2>实验三：K 的深度</h2>
+  <p><code>(λf. λx. f (f x)) (λy. y) 7</code> 把 f 调用两次。算外层那次 f 调用时，参数 <code>f x</code> 还没算，于是外层的 fn 帧压在 K 里等。K 最深到 2 层。</p>
+  <p>单步时留意 K 的深度怎样变化：只有 App 让 K 变深（压一个 arg 帧）；Arg 把 arg 帧换成 fn 帧，深度不变；Call 弹出 fn 帧。</p>
+  <div class="tex display">\Delta|\kappa|:\qquad \textsf{App}\ {+1}\qquad \textsf{Arg}\ 0\qquad \textsf{Call}\ {-1}\qquad \textsf{Var},\textsf{Val}\ 0</div>
+  <details class="more"><summary>尾调用是免费的</summary><div class="body">
+    <p>看 Call 规则：调用前后 κ 原封不动地交给函数体。函数体里最后一次调用不会在 K 上留下任何东西，所以尾递归写的循环只占常数栈空间。Scheme 标准要求实现必须保证这一点，在 CEK 里它是规则自带的。</p>
+    <details class="more"><summary>为什么递归解释器做不到</summary><div class="body">
+      <p>递归 eval 的第 ③ 行在 JavaScript 里也是尾调用，但大多数 JS 引擎不做尾调用优化，宿主栈照样会涨。解释的程序再“尾递归”也没用，因为它的栈就是宿主的栈。CEK 把栈变成数据后，这个问题自然消失了。</p>
+    </div></details>
+  </div></details>
+  <div class="loadrow"><button class="chip" data-load="2">在实验台载入实验三</button></div>
+
+  <h2>小结</h2>
+  <p class="takeaway">CEK = 递归解释器 − 宿主调用栈 + 显式的 K。C 永远指向原程序的某棵子树，机器从不改写程序。</p>
+  <p>回头看实验台的程序面板：黄色框始终落在原程序上。教科书里的 β 规约 <span class="tex">(\lambda x.\,e)\ v \to e[v/x]</span> 每次调用都要复制函数体，CEK 只移动一个指针，把“x 现在是谁”交给 <span class="tex">\rho</span> 记录。替换被推迟到 Var 规则真正查表的那一刻。</p>
+
+  <h2>接下来</h2>
+  <p>CEK 是 call-by-value：参数先算完再调用。如果参数不一定用得到，提前算就是浪费，甚至可能永远算不完。后续一课从 call-by-name 的抽象机出发，一路走到 interaction nets。</p>
+  <details class="more"><summary>预览：Krivine 机器</summary><div class="body">
+    <p>去掉“先算参数”，arg 帧直接保存未求值的闭包，fn 帧随之消失：</p>
+    <div class="tex display">\begin{aligned} \langle e_1 e_2,\rho,S\rangle &amp;\to \langle e_1,\rho,(e_2,\rho)::S\rangle\\ \langle \lambda x.e,\rho,c::S\rangle &amp;\to \langle e,\rho[x\mapsto c],S\rangle\\ \langle x,\rho,S\rangle &amp;\to \langle e',\rho',S\rangle \quad\text{其中 } \rho(x)=(e',\rho')\end{aligned}</div>
+    <p>代价是同一个参数可能被重复求值。怎样既惰性又不重复？答案是共享，把共享推到极致就是 interaction nets。</p>
+  </div></details>
+
+  <nav class="dag" aria-label="课程图"><!--DAGNAV--><div class="row"><span class="lbl">前置</span><span class="none">无，可以直接开始</span></div><div class="row"><span class="lbl">后续</span><span>Interaction Nets</span></div><div class="row"><span class="lbl">课程图</span><a href="https://claude.ai/artifact/4qtsTUVkofNew9BtjTEoEP">PL 课程</a></div><!--/DAGNAV--></nav>
+</div>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
+<script id="logic">
+// ---- parser ----
+function tokenize(s){
+  const toks=[]; const re=/\s*(?:(λ|\\)|(\.)|(\()|(\))|([A-Za-z_][A-Za-z0-9_']*)|(\d+))/y;
+  while(re.lastIndex<s.length){
+    const at=re.lastIndex, m=re.exec(s);
+    if(!m){ if(/^\s*$/.test(s.slice(at))) break; throw new Error('无法识别：“'+s.slice(at).trim().slice(0,8)+'”'); }
+    if(m[1])toks.push({t:'lam'}); else if(m[2])toks.push({t:'dot'}); else if(m[3])toks.push({t:'('});
+    else if(m[4])toks.push({t:')'}); else if(m[5])toks.push({t:'id',v:m[5]}); else toks.push({t:'num',v:+m[6]});
+  }
+  return toks;
+}
+const tokStr=t=>t.t==='id'||t.t==='num'?String(t.v):t.t==='lam'?'λ':t.t==='dot'?'.':t.t;
+function parseProgram(src){
+  const toks=tokenize(src); let p=0, nid=0; const peek=()=>toks[p]; const node=o=>(o.id=nid++,o);
+  function expr(){ return peek()&&peek().t==='lam'?lam():app(); }
+  function lam(){ p++; const x=peek(); if(!x||x.t!=='id') throw new Error('λ 后面需要变量名'); p++;
+    if(!peek()||peek().t!=='dot') throw new Error('λ'+x.v+' 后面需要 “.”'); p++;
+    const n=node({t:'lam',x:x.v}); n.body=expr(); return n; }
+  function atom(){ const t=peek(); if(!t) return null;
+    if(t.t==='id'){p++;return node({t:'var',x:t.v})} if(t.t==='num'){p++;return node({t:'num',n:t.v})}
+    if(t.t==='('){p++; const e=expr(); if(!peek()||peek().t!==')') throw new Error('缺少 “)”'); p++; return e;}
+    return null; }
+  function app(){ let f=atom(); if(!f) throw new Error(peek()?'意外的 “'+tokStr(peek())+'”':'表达式不完整');
+    for(;;){ const t=peek(); if(t&&t.t==='lam'){ f=node({t:'app',f,a:lam()}); break; }
+      const a=atom(); if(!a) break; f=node({t:'app',f,a}); }
+    return f; }
+  const e=expr(); if(p<toks.length) throw new Error('多余的 “'+tokStr(toks[p])+'”'); return e;
+}
+// ---- machine ----
+const lookup=(env,x)=>{ for(let j=env.b.length-1;j>=0;j--) if(env.b[j][0]===x) return env.b[j][1]; return null; };
+function stepM(s,envs,clos){
+  if(s.mode==='eval'){ const e=s.e;
+    if(e.t==='var'){ const v=lookup(envs[s.env],e.x); if(!v) return {rule:'Error',msg:'变量 '+e.x+' 未绑定'}; return {rule:'Var',next:{mode:'ret',v,k:s.k,from:e.id}}; }
+    if(e.t==='num') return {rule:'Val',next:{mode:'ret',v:{t:'num',n:e.n},k:s.k,from:e.id}};
+    if(e.t==='lam'){ const id=clos.length; clos.push({id,lam:e,env:s.env}); return {rule:'Val',next:{mode:'ret',v:{t:'clo',id},k:s.k,from:e.id}}; }
+    return {rule:'App',next:{mode:'eval',e:e.f,env:s.env,k:{f:{t:'arg',e:e.a,env:s.env},next:s.k}}};
+  }
+  if(!s.k) return {rule:'Halt'};
+  const fr=s.k.f;
+  if(fr.t==='arg') return {rule:'Arg',next:{mode:'eval',e:fr.e,env:fr.env,k:{f:{t:'fn',v:s.v},next:s.k.next}}};
+  if(fr.v.t!=='clo') return {rule:'Error',msg:fr.v.n+' 是数字，不能当函数调用'};
+  const c=clos[fr.v.id], id=envs.length, par=envs[c.env];
+  envs.push({id,b:[...par.b.filter(([n])=>n!==c.lam.x),[c.lam.x,s.v]]});
+  return {rule:'Call',next:{mode:'eval',e:c.lam.body,env:id,k:s.k.next}};
+}
+function trace(prog,limit=400){
+  const envs=[{id:0,b:[]}], clos=[], states=[]; let s={mode:'eval',e:prog,env:0,k:null};
+  for(let n=0;n<limit;n++){
+    const snap={...s,nEnv:envs.length,nClo:clos.length}; const r=stepM(s,envs,clos); snap.rule=r.rule; snap.msg=r.msg; states.push(snap);
+    if(r.rule==='Halt'){ states.push({mode:'done',v:s.v,k:null,nEnv:envs.length,nClo:clos.length}); return {states,envs,clos}; }
+    if(r.rule==='Error') return {states,envs,clos,error:r.msg};
+    s=r.next;
+  }
+  return {states,envs,clos,truncated:true};
+}
+const kDepth=k=>{let d=0;for(;k;k=k.next)d++;return d};
+</script>
+<script>
+const $=s=>document.querySelector(s);
+const TEXCOL={'#000001':'var(--blue)','#000002':'var(--yellow)','#000003':'var(--teal)','#000004':'var(--red)'};
+function renderTex(){
+  document.querySelectorAll('.tex').forEach(el=>{
+    const tex=el.dataset.src||el.textContent; el.dataset.src=tex;
+    if(window.katex){ try{ katex.render(tex,el,{output:'mathml',colorIsTextColor:true,displayMode:el.classList.contains('display'),throwOnError:false});
+      el.querySelectorAll('[mathcolor]').forEach(n=>{const c=TEXCOL[n.getAttribute('mathcolor').toLowerCase()]; if(c){n.removeAttribute('mathcolor'); n.style.color=c;}}); return; }catch(e){} }
+    el.textContent=tex;
+  });
+}
+document.getElementById('openAll').addEventListener('click',()=>document.querySelectorAll('details.more').forEach(d=>d.open=true));
+document.getElementById('closeAll').addEventListener('click',()=>document.querySelectorAll('details.more').forEach(d=>d.open=false));
+
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+function pp(e,hl){ // hl: {focus,from} node ids, or null for plain
+  const w=(n,inner)=>hl?`<span class="tm${n.id===hl.focus?' focus':''}${n.id===hl.from?' from':''}">${inner}</span>`:inner;
+  const par=s=>hl?`<span class="pa">(</span>${s}<span class="pa">)</span>`:`(${s})`;
+  const go=n=>n.t==='var'?w(n,esc(n.x)):n.t==='num'?w(n,n.n):n.t==='lam'?w(n,(hl?`<span class="lam">λ${esc(n.x)}.</span>`:`λ${esc(n.x)}.`)+' '+go(n.body))
+    :w(n,(n.f.t==='lam'?par(go(n.f)):go(n.f))+' '+((n.a.t==='app'||n.a.t==='lam')?par(go(n.a)):go(n.a)));
+  return go(e);
+}
+const short=(s,n=34)=>s.length>n?s.slice(0,n-1)+'…':s;
+const valHTML=v=>v.t==='num'?`<span class="val num">${v.n}</span>`:`<span class="val clo" title="${esc(pp(T.clos[v.id].lam))}">#${v.id}</span>`;
+const RULES=[
+  {id:'Var',grp:'eval · C 是变量',f:'⟨x,ρ,κ⟩ → ⟨ρ(x),κ⟩'},
+  {id:'Val',grp:'eval · C 是 λ 或数字',f:'⟨λx.e,ρ,κ⟩ → ⟨clo,κ⟩'},
+  {id:'App',grp:'eval · C 是应用',f:'⟨e₁ e₂,ρ,κ⟩ → ⟨e₁,ρ,arg(e₂,ρ)::κ⟩'},
+  {id:'Arg',grp:'return · 栈顶 arg',f:'⟨v,arg(e,ρ)::κ⟩ → ⟨e,ρ,fn(v)::κ⟩'},
+  {id:'Call',grp:'return · 栈顶 fn',f:'⟨v,fn(clo)::κ⟩ → ⟨body,ρ′[x↦v],κ⟩'},
+  {id:'Halt',grp:'return · 栈空',f:'⟨v,halt⟩ → v'},
+];
+const PRESETS=[
+  {name:'词法作用域',src:'(λx. (λf. (λx. f 0) 2) (λy. x)) 1'},
+  {name:'闭包存活',src:'(λx. λy. x) 1 2'},
+  {name:'twice',src:'(λf. λx. f (f x)) (λy. y) 7'},
+];
+let prog,T,k=0,score={ok:0,n:0},flash=null;
+const presetBox=$('#presets');
+PRESETS.forEach((p,j)=>{const b=document.createElement('button');b.className='chip';b.textContent=p.name;b.dataset.p=j;b.addEventListener('click',()=>load(p.src));presetBox.append(b,' ')});
+document.querySelectorAll('[data-load]').forEach(b=>b.addEventListener('click',()=>{load(PRESETS[+b.dataset.load].src);$('#lab').scrollIntoView({behavior:'smooth',block:'start'})}));
+$('#custom').addEventListener('submit',e=>{e.preventDefault();load($('#progInput').value)});
+const rulesBox=$('#rules');
+RULES.forEach(r=>{const b=document.createElement('button');b.type='button';b.className='rule';b.dataset.r=r.id;
+  b.innerHTML=`<span class="grp">${r.grp}</span><b>${r.id}</b><span>${r.f}</span>`;b.addEventListener('click',()=>guess(r.id));rulesBox.append(b)});
+
+function load(src){
+  try{ prog=parseProgram(src); }catch(err){ const e=$('#err'); e.textContent=err.message; e.hidden=false; return; }
+  $('#err').hidden=true; $('#progInput').value=src; T=trace(prog); k=0; score={ok:0,n:0}; flash=null;
+  presetBox.querySelectorAll('.chip').forEach(b=>b.setAttribute('aria-pressed',String(PRESETS[+b.dataset.p].src===src)));
+  render();
+}
+const last=()=>T.states.length-1;
+const predicting=()=>$('#predict').checked&&k<last()&&T.states[k].rule!=='Error';
+
+function render(){
+  const s=T.states[k], prev=k>0?T.states[k-1]:null, pred=predicting();
+  $('#lab').classList.toggle('predicting',pred);
+  $('#prog').innerHTML=pp(prog,{focus:s.mode==='eval'?s.e.id:-1,from:s.mode==='ret'?s.from:-1});
+  // C
+  const mode=$('#mode'), C=$('#regC');
+  if(s.mode==='eval'){ mode.textContent='eval'; C.innerHTML=esc(short(pp(s.e),60)); }
+  else if(s.mode==='ret'){ mode.textContent='return'; C.innerHTML='值 '+valHTML(s.v); }
+  else { mode.textContent='结束'; C.innerHTML='结果 = '+valHTML(s.v); }
+  // E
+  const E=$('#regE');
+  if(s.mode==='eval'){ const env=T.envs[s.env];
+    E.innerHTML=`<span class="env-id">ρ${s.env}</span><ul class="binds">${env.b.length?env.b.map(([x,v])=>`<li>${esc(x)} ↦ ${valHTML(v)}</li>`).join(''):'<li style="color:var(--muted)">空</li>'}</ul>`; }
+  else E.innerHTML='<p class="hint" style="margin-top:6px">return 状态不带环境</p>';
+  // K
+  const K=$('#regK'); let html='', top=true;
+  for(let f=s.k;f;f=f.next){ const fr=f.f;
+    html+=`<li class="${top&&s.mode==='ret'?'top':''}">${fr.t==='arg'?`<span class="fr">arg</span>${esc(short(pp(fr.e),26))} <span class="env-id">ρ${fr.env}</span>`:`<span class="fr">fn</span>${valHTML(fr.v)}`}</li>`; top=false; }
+  html+=`<li class="halt${s.mode==='ret'&&!s.k?' top':''}">halt</li>`; K.innerHTML=html;
+  // heap
+  const liveEnv=s.mode==='eval'?s.env:-1;
+  $('#envs').innerHTML=T.envs.slice(0,s.nEnv).map(e=>`<div class="${prev&&e.id>=prev.nEnv?'new':''} ${e.id===liveEnv?'live':''}"><span class="env-id">ρ${e.id}</span> = {${e.b.map(([x,v])=>esc(x)+'↦'+valHTML(v)).join(', ')}}</div>`).join('');
+  $('#clos').innerHTML=s.nClo?T.clos.slice(0,s.nClo).map(c=>`<div class="${prev&&c.id>=prev.nClo?'new':''}"><span class="val clo">#${c.id}</span> ⟨${esc(short(pp(c.lam),24))}, <span class="env-id">ρ${c.env}</span>⟩</div>`).join(''):'<div style="color:var(--muted)">还没有</div>';
+  // rules
+  rulesBox.querySelectorAll('.rule').forEach(b=>{ b.className='rule'; b.tabIndex=pred?0:-1;
+    if(flash){ if(b.dataset.r===flash.guess) b.classList.add(flash.ok?'good':'bad'); if(!flash.ok&&b.dataset.r===flash.ans) b.classList.add('good'); }
+    else if(prev&&!pred&&b.dataset.r===prev.rule) b.classList.add('fired'); });
+  $('#rulesTitle').textContent=pred?'下一步用哪条规则？':'规则（框出的是刚用过的）';
+  // controls
+  $('#bBack').disabled=k===0; $('#bNext').disabled=k>=last(); $('#bEnd').disabled=k>=last();
+  $('#bNext').textContent=pred?'跳过，直接看答案 →':'下一步 →';
+  const st=$('#status'), depth=kDepth(s.k);
+  const where=`第 ${k}/${last()} 步 · K 深度 ${depth}`;
+  if(flash) st.innerHTML=(flash.ok?`<span class="good">✓ ${flash.ans}</span>`:`<span class="bad">✗ 你选了 ${flash.guess}</span>，应该是 ${flash.ans}`)+` · ${where}`;
+  else if(s.rule==='Error') st.innerHTML=`<span class="bad">机器卡住：${esc(s.msg)}</span>`;
+  else if(s.mode==='done') st.textContent=`停机，结果 ${s.v.t==='num'?s.v.n:'闭包 #'+s.v.id}。共 ${last()} 步，K 最深 ${Math.max(...T.states.map(x=>kDepth(x.k)))} 层。`;
+  else if(T.truncated&&k>=last()) st.textContent='已到 400 步上限';
+  else st.textContent=where+(pred?' · 在右侧点一条规则':'');
+  $('#score').textContent=score.n?`预测 ${score.ok}/${score.n}`:'';
+}
+function guess(r){
+  if(!predicting()) return;
+  const ans=T.states[k].rule, ok=r===ans; score.n++; if(ok) score.ok++;
+  flash={guess:r,ans,ok}; k++; render();
+}
+function step(d){ flash=null; k=Math.max(0,Math.min(last(),k+d)); render(); }
+$('#bNext').addEventListener('click',()=>step(1));
+$('#bBack').addEventListener('click',()=>step(-1));
+$('#bReset').addEventListener('click',()=>{k=0;flash=null;score={ok:0,n:0};render()});
+$('#bEnd').addEventListener('click',()=>{flash=null;k=last();render()});
+$('#predict').addEventListener('change',()=>{flash=null;render()});
+document.addEventListener('keydown',e=>{ if(e.target.closest('input,textarea'))return; if(e.key==='ArrowRight')step(1); if(e.key==='ArrowLeft')step(-1); });
+renderTex();
+load(PRESETS[0].src);
+</script>

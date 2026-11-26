@@ -1,0 +1,800 @@
+<meta charset="utf-8">
+<title>put 的可见性</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Noto+Sans+SC:wght@400;500;700&family=Noto+Serif+SC:wght@600;900&display=swap">
+<style>
+/* Layout: one reading column (≤720px) interleaved with wide "stage" widgets (≤1080px); sticky top bar */
+/* Semantic colors: blue = data writes, yellow = flag / signal, teal = ordering (fence / quiet, the relation ≺),
+   red = stale read / wrong, green = delivered new value / correct */
+:root{
+  --bg:#f3f5f6; --panel:#ffffff; --stage:#e9eef1; --ink:#1a1e23; --muted:#5a6570; --line:#d3dae0;
+  --blue:#1b7aa0; --yellow:#a07400; --teal:#0d7c66; --red:#c0392b; --green:#3b8226; --brown:#985a1c;
+  --f-body:"Noto Sans SC", -apple-system, "PingFang SC", system-ui, sans-serif;
+  --f-head:"Noto Serif SC", "Songti SC", serif;
+  --f-mono:"JetBrains Mono", ui-monospace, Menlo, monospace;
+}
+@media (prefers-color-scheme: dark){ :root:not([data-theme="light"]){
+  --bg:#101317; --panel:#171b21; --stage:#0b0e11; --ink:#e7e5e0; --muted:#97a1ab; --line:#29303a;
+  --blue:#58c4dd; --yellow:#f0d25a; --teal:#5cd0b3; --red:#fc6255; --green:#83c167; --brown:#d1955b; color-scheme:dark } }
+:root[data-theme="dark"]{
+  --bg:#101317; --panel:#171b21; --stage:#0b0e11; --ink:#e7e5e0; --muted:#97a1ab; --line:#29303a;
+  --blue:#58c4dd; --yellow:#f0d25a; --teal:#5cd0b3; --red:#fc6255; --green:#83c167; --brown:#d1955b; color-scheme:dark }
+
+body{background:var(--bg);color:var(--ink);font-family:var(--f-body);font-size:16px;line-height:1.75;
+  padding-left:max(16px, env(safe-area-inset-left, 0px));padding-right:max(16px, env(safe-area-inset-right, 0px))}
+body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top, 0px);z-index:10;background:var(--bg)}
+.top{position:sticky;top:env(safe-area-inset-top, 0px);z-index:5;background:var(--bg);border-bottom:1px solid var(--line);
+  display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;justify-content:space-between;padding-block:10px;max-width:1080px;margin:0 auto}
+.crumb{font-size:13px;color:var(--muted);letter-spacing:.04em}
+.crumb b{color:var(--ink);font-weight:500}
+main{max-width:1080px;margin:0 auto;padding-block:8px 80px}
+.col{max-width:720px;margin:0 auto}
+.kicker{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--blue);margin:40px 0 4px}
+h1{font-family:var(--f-head);font-weight:900;font-size:clamp(30px,5vw,44px);line-height:1.2;margin:0 0 12px;text-wrap:balance}
+h2{font-family:var(--f-head);font-weight:600;font-size:22px;margin:48px 0 8px;text-wrap:balance}
+h3{font-size:12px;font-weight:500;letter-spacing:.1em;color:var(--muted);margin:0 0 8px}
+p{margin:10px 0}
+.lede{font-size:18px;color:var(--muted)}
+code,.mono{font-family:var(--f-mono);font-size:.9em}
+.tex.display{display:block;overflow-x:auto;padding:6px 0;margin:6px 0;font-size:1.12em}
+math{font-family:"STIX Two Math","Cambria Math","Latin Modern Math",math}
+.k-blue{color:var(--blue)} .k-yellow{color:var(--yellow)} .k-teal{color:var(--teal)} .k-red{color:var(--red)}
+.takeaway{border-top:2px solid var(--ink);border-bottom:1px solid var(--line);padding:10px 0;margin:24px 0;font-weight:500}
+pre.code{font-family:var(--f-mono);font-size:13px;line-height:1.6;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 12px;overflow-x:auto}
+ul.plain{padding-left:1.2em;margin:8px 0} ul.plain li{margin:4px 0}
+p code,li code,.body code{overflow-wrap:anywhere}
+.loadrow{margin:12px 0 4px}
+
+/* content tree: expandable nodes sit right under the paragraph they deepen; nesting draws the tree */
+details.more{margin:10px 0;border-left:1px solid var(--line);padding-left:14px}
+details.more>summary{cursor:pointer;list-style:none;color:var(--blue);font-weight:500;font-size:15px;padding:2px 0;display:flex;gap:8px;align-items:baseline}
+details.more>summary::-webkit-details-marker{display:none}
+details.more>summary::before{content:"+";font-family:var(--f-mono);color:var(--muted);width:1ch;flex:none}
+details.more[open]>summary::before{content:"−"}
+details.more>summary:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+details.more>.body{padding:2px 0 6px}
+details.more>.body>p:first-child{margin-top:4px}
+details.more details.more>summary{font-size:14.5px}
+.treebtns{display:flex;gap:6px}
+
+/* stage widget (stepper) */
+.stage{background:var(--stage);border:1px solid var(--line);border-radius:14px;padding:18px;margin:24px 0;position:relative}
+.stage-head{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:14px}
+.chip{font:inherit;font-size:13px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:4px 10px;cursor:pointer}
+.chip[aria-pressed="true"]{border-color:var(--blue);color:var(--blue)}
+.chip:focus-visible,.btn:focus-visible,.choice:focus-visible,input:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+#custom{display:flex;gap:6px;flex:1 1 260px;min-width:0}
+#custom input{flex:1;min-width:0;font-family:var(--f-mono);font-size:13px;padding:4px 8px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--ink)}
+.err{color:var(--red);font-size:13px;margin:0 0 10px}
+.pane{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px;min-width:0}
+.lab{display:grid;grid-template-columns:minmax(0,1fr) 260px;gap:14px;align-items:start}
+@media (max-width:760px){.lab{grid-template-columns:minmax(0,1fr)}}
+.choices{display:grid;gap:6px}
+.choice{font:inherit;text-align:left;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:6px 10px;cursor:default}
+.predicting .choice{cursor:pointer}
+.predicting .choice:hover{border-color:var(--yellow)}
+.choice.fired{border-color:var(--ink);box-shadow:0 0 0 1px var(--ink)}
+.choice.good{border-color:var(--green);box-shadow:0 0 0 2px var(--green)}
+.choice.bad{border-color:var(--red);box-shadow:0 0 0 2px var(--red)}
+.controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:16px}
+.btn{font:inherit;font-size:14px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:5px 12px;cursor:pointer}
+.btn.primary{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.btn:disabled{opacity:.4;cursor:default}
+.toggle{display:flex;gap:6px;align-items:center;font-size:14px;margin-left:4px}
+.status{flex:1 1 220px;font-size:14px;color:var(--muted);min-width:0}
+.status .good{color:var(--green)} .status .bad{color:var(--red)}
+.score{font-family:var(--f-mono);font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
+.prereq{font-size:13px;color:var(--muted);margin:-2px 0 0}
+.prereq:empty{display:none}
+.prereq a,.dag a{color:var(--blue)}
+.dag{margin-top:56px;border-top:1px solid var(--line);padding-top:14px;display:grid;gap:6px;font-size:13px;color:var(--muted)}
+.dag .row{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline}
+.dag .lbl{min-width:3.5em}
+.dag .none{opacity:.7}
+@media (prefers-reduced-motion: reduce){*{animation:none!important;transition:none!important}}
+#presets{display:flex;flex-wrap:wrap;gap:6px}
+.lab{grid-template-columns:minmax(0,1fr) 290px}
+@media (max-width:760px){.lab{grid-template-columns:minmax(0,1fr)}}
+/* lesson widget: PE0 program, writes in flight, target memories */
+.board{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:14px;align-items:start}
+.sub{font-size:12px;color:var(--muted);letter-spacing:.06em;margin:0 0 4px}
+.prog{display:grid;gap:3px}
+.op{display:flex;flex-wrap:wrap;align-items:center;gap:4px 6px;font-family:var(--f-mono);font-size:13px;padding:3px 6px;border-radius:6px;border:1px solid transparent}
+.op.ord{color:var(--teal);font-weight:600}
+.op.cur{border-color:var(--ink)}
+.op.wait{border-color:var(--teal);box-shadow:0 0 0 1px var(--teal)}
+.wtag{display:inline-flex;align-items:center;gap:4px;padding:0 5px;border-radius:5px;border:1px solid var(--line);background:var(--panel)}
+.wtag.data{border-color:var(--blue);color:var(--blue)} .wtag.sig{border-color:var(--yellow);color:var(--yellow)}
+.badge{font-family:var(--f-body);font-size:11px;color:var(--muted)}
+.badge.fly{color:var(--ink)} .badge.done{color:var(--green)}
+.sender{font-size:13px;margin-top:6px;color:var(--muted)}
+.net{display:flex;flex-wrap:wrap;gap:6px;min-height:34px;align-content:flex-start}
+.net .wtag{font-family:var(--f-mono);font-size:13px;padding:3px 8px;border-style:dashed}
+.net .wtag.can{border-style:solid;box-shadow:0 0 0 2px color-mix(in oklab, var(--ink) 55%, transparent)}
+.net .empty{font-size:13px;color:var(--muted)}
+.mem{display:grid;gap:8px}
+.pe{border:1px solid var(--line);border-radius:8px;padding:6px 8px;background:var(--panel)}
+.pe .nm{font-size:12px;color:var(--muted)}
+.cells{display:flex;flex-wrap:wrap;gap:4px;margin-top:3px}
+.cell{font-family:var(--f-mono);font-size:12.5px;border:1px solid var(--line);border-radius:6px;padding:2px 6px;min-width:52px;text-align:center;line-height:1.35}
+.cell.data{border-color:color-mix(in oklab, var(--blue) 60%, var(--line))} .cell.sig{border-color:color-mix(in oklab, var(--yellow) 70%, var(--line))}
+.cell .v{display:block;font-family:var(--f-body);font-size:11px;color:var(--muted)}
+.cell.new{background:color-mix(in oklab, var(--green) 16%, var(--panel))} .cell.new .v{color:var(--green)}
+.cell.hit{box-shadow:0 0 0 2px var(--ink)}
+.cell.stale{background:color-mix(in oklab, var(--red) 20%, var(--panel))} .cell.stale .v{color:var(--red)}
+.consumer{font-size:13px;margin-top:4px}
+.consumer .old{color:var(--red);font-weight:600} .consumer .fresh{color:var(--green);font-weight:600}
+.choice.tog{display:flex;gap:8px;align-items:center;font-family:var(--f-mono);font-size:13.5px}
+.choice.tog .box{width:14px;height:14px;border:1.5px solid var(--muted);border-radius:3px;flex:none}
+.choice.tog.on .box{background:var(--ink);border-color:var(--ink)}
+.choice.missed{border-color:var(--green);border-style:dashed;box-shadow:0 0 0 1px var(--green)}
+.choice.confirm{text-align:center;font-weight:500}
+.predicting .choice.confirm{border-color:var(--ink)}
+.who{font-size:14px;margin:0 0 8px}
+.calc{font-size:13px;line-height:1.7;margin-top:12px;border-top:1px solid var(--line);padding-top:8px}
+.calc .row{display:flex;gap:6px;flex-wrap:wrap;align-items:baseline}
+.calc .m{font-family:var(--f-mono)}
+.calc .no{color:var(--red)} .calc .yes{color:var(--ink)} .calc .ordc{color:var(--teal)}
+svg.wire{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:visible}
+svg.wire path{fill:none;stroke:var(--ink);stroke-width:1.6;stroke-dasharray:5 4;opacity:.65}
+svg.wire circle{fill:var(--ink);opacity:.7}
+</style>
+
+<div class="top">
+  <div class="crumb">分布式通信课程 · <b>put 的可见性</b></div>
+  <div class="treebtns"><button class="chip" id="openAll">全部展开</button><button class="chip" id="closeAll">全部收起</button></div>
+</div>
+
+<main>
+<div class="col">
+  <p class="kicker">NVSHMEM · 内存序</p>
+  <h1>put 何时可见：fence、quiet 与 signal</h1>
+  <p class="lede">一次 put 返回，只说明发送方的源缓冲可以重用，不说明数据已经到了对面，几次 put 到达对面的顺序也没有保证。这一课只讲一件事：fence、quiet 和 put-with-signal 在送达顺序上加了哪些约束，消费者看到旗标之后，哪些数据一定是新的。</p>
+  <p class="prereq"><!--PREREQ-->前置：<a href="https://claude.ai/artifact/8xosnYH1itv8AKxsrBcWTr">NVSHMEM 对称堆：一个指针，所有 PE</a><!--/PREREQ--></p>
+
+  <h2>问题：旗标先到了</h2>
+  <p>生产者-消费者是 GPU 之间最常见的握手：PE0 把一块数据写进 PE1 的对称缓冲，再把 PE1 上的旗标置 1；PE1 等到旗标变成 1，就去用这块数据。直接照这个意思写：</p>
+<pre class="code">// PE0（生产者）
+nvshmem_putmem(data, src, nbytes, 1);   // 数据 → PE1
+nvshmem_long_p(flag, 1, 1);             // 旗标 → PE1
+
+// PE1（消费者）
+nvshmem_long_wait_until(flag, NVSHMEM_CMP_EQ, 1);
+consume(data);                          // 一定是新数据吗？</pre>
+  <p>不一定。OpenSHMEM 1.5 规范（NVSHMEM 沿用这套语义）对阻塞 put 的说法只有两句：put 在源数组的数据被拷走之后返回；数据写进目标 PE 的顺序任意，<b>两个相继的 put 也可能乱序送达</b>，除非中间插一个 <code>fence</code>。所以旗标那次 put 完全可能先落进 PE1 的内存，PE1 看到 1，读到的 <code>data</code> 还是旧的。</p>
+  <p>这里有两件不同的事，后面一直要分开：</p>
+  <ul class="plain">
+    <li><b>返回</b>：调用回到发送方的程序里。阻塞 put 返回时，源缓冲可以改写。</li>
+    <li><b>送达</b>（delivery）：写入落进目标 PE 的内存，目标 PE 上的读能看见它。返回不蕴含送达。</li>
+  </ul>
+  <details class="more"><summary>阻塞版和 nbi 版差在哪</summary><div class="body">
+    <p>规范里阻塞 put “在数据从源数组拷出后返回”，nbi 版“发起操作后就返回”，要等之后的 <code>quiet</code> 才算完成，完成时数据已经写进目标 PE。两者的区别只在<b>源缓冲什么时候能重用</b>：nbi 返回后源缓冲不能马上改，阻塞版可以。对“对面什么时候看得见”，两者一样都不保证，都要靠 quiet（或对方的同步）。</p>
+    <p>NVSHMEM 还有一个介于两者之间的内部操作 <code>nvshmemi_flush</code>，源码注释写得很直白：它只保证源缓冲可重用，<b>不保证</b>远端可见，要可见仍然得用 quiet（<code>nvshmemi_common_device.cuh</code>）。</p>
+    <details class="more"><summary>实现里的阻塞 put 往往更强</summary><div class="body">
+      <p>规范只给下限，实现可以做得更多。NVSHMEM 的 IBGDA 路径上，阻塞版的普通 put 在提交 WQE 之后直接调用 <code>ibgda_quiet(qp)</code> 等这条 QP 上的完成（<code>ibgda_device.cuh</code> 的 <code>ibgda_rma_thread</code>，<code>if (!nbi &amp;&amp; !did_quiet) ibgda_quiet(qp)</code>）；阻塞版 put-with-signal 也一样（<code>if (!is_nbi) ibgda_quiet(qp)</code>）。依赖这种实现细节写出来的程序换一条传输路径就可能出错，正确性应只依赖规范的保证。</p>
+    </div></details>
+  </div></details>
+  <details class="more"><summary>为什么会乱序</summary><div class="body">
+    <p>同一个 PE 发出的几次 put，走的路可能完全不同。NVSHMEM 的设备端代码里，一次 put 视目标是否 P2P 可达、数据多大，可能变成 SM 直接对 NVLink 映射地址的 <code>st.global</code>、TMA 批量拷贝、IBGDA 往网卡队列里写的 WQE，或者交给主机 proxy 线程（<code>nvshmemi_common_device.cuh</code> 里 <code>nvshmemii_put_signal</code> 的分支就是这几条）。不同路径之间没有天然顺序；即便同一路径，一块数据也是由很多线程、很多个存储写出去的。规范干脆不对送达顺序做任何承诺，把排序交给显式的 fence / quiet。</p>
+  </div></details>
+
+  <h2>来源：OpenSHMEM 的两条排序原语</h2>
+  <p>SHMEM 这套单边通信接口起源于 Cray Research 1993 年为 Cray T3D 推出的 SHMEM 库（OpenSHMEM 1.5 附录 E），后来由社区标准化为 OpenSHMEM。fence / quiet 是它的两条“内存排序”原语，put-with-signal 则是 OpenSHMEM 1.5 才加入的（规范附录 G 的变更记录）。NVSHMEM 把这套接口搬到 GPU 上，kernel 里的一个线程就能发起 put，排序语义照搬规范。</p>
+  <p>“NVSHMEM 对称堆：一个指针，所有 PE”讲了 put 的地址从哪来：同一个对称地址在每个 PE 上各有一份，<code>put(x, …, pe)</code> 写的是 PE 号为 pe 的那一份。这一课接着回答它<b>什么时候</b>在那边可见。“连接 FIFO：step 计数与 8 槽信用”里 NCCL 发送方更新 tail 计数（告诉接收方“数据写到了第几格”）之前的那次 <code>fence.acq_rel.sys</code> 是同一个问题在 NCCL 里的答案；这里是它在 SHMEM 编程模型里的版本。网络一侧的细节属于“高性能网络与互联”课程：RDMA 通过 QP（queue pair：网卡上一对发送 / 接收队列，对应一条到对端的连接）收发，IBGDA 则让 GPU 直接往 QP 里写请求、驱动网卡。</p>
+
+  <h2>定义：送达的偏序</h2>
+  <p>记 PE0 发出的每个写为 <span class="tex">\color{#000001}{a}, \color{#000001}{b}, \ldots</span>（数据）或 <span class="tex">\color{#000002}{f}</span>（旗标 / signal），<span class="tex">\mathrm{pe}(a)</span> 是它的目标 PE。规定一个“必须先送达”的关系 <span class="tex">\color{#000003}{\prec}</span>。在本课用到的 put / put_signal / fence / quiet 之间，规范给的约束正好有三条：</p>
+  <div class="tex display">\begin{aligned}
+\textbf{fence:}&amp;\quad a &lt;_{\text{prog}} \texttt{fence} &lt;_{\text{prog}} b,\ \ \mathrm{pe}(a)=\mathrm{pe}(b) &amp;&amp;\Longrightarrow\ a \mathrel{\color{#000003}{\prec}} b\\
+\textbf{quiet:}&amp;\quad a &lt;_{\text{prog}} \texttt{quiet} &lt;_{\text{prog}} b &amp;&amp;\Longrightarrow\ a \mathrel{\color{#000003}{\prec}} b\\
+\textbf{signal:}&amp;\quad \texttt{put\_signal}(\color{#000001}{d},\ \color{#000002}{s}) &amp;&amp;\Longrightarrow\ \color{#000001}{d} \mathrel{\color{#000003}{\prec}} \color{#000002}{s}
+\end{aligned}</div>
+  <p>其中 <span class="tex">&lt;_{\text{prog}}</span> 是 PE0 的程序顺序。三条规则的差别全在作用范围：fence 只连接<b>同一目标 PE</b> 的两个写；quiet 不看目标 PE，前面的全部排在后面的之前，而且 quiet 本身要等前面的写全部送达才返回；signal 只连接同一次调用里自己的数据和自己的旗标。</p>
+  <p>除此之外没有任何约束。合法的送达顺序就是 <span class="tex">\color{#000003}{\prec}</span> 的所有线性扩展（满足所有 <span class="tex">\color{#000003}{\prec}</span> 约束的全排列）。于是在已送达集合 <span class="tex">D</span> 之下，下一个能送达的写是：</p>
+  <div class="tex display">\mathrm{Next}(D) = \{\, w \notin D \;:\; \forall u \mathrel{\color{#000003}{\prec}} w,\ u \in D \,\}</div>
+  <p>消费者等到旗标 <span class="tex">\color{#000002}{f}</span> 之后读变量 <span class="tex">\color{#000001}{v}</span>，能否一定读到新值，同样只看偏序：</p>
+  <div class="tex display">\text{看到 }\color{#000002}{f}\text{ 后读 }\color{#000001}{v}\text{ 一定是新值} \iff \color{#000001}{v} \mathrel{\color{#000003}{\prec}} \color{#000002}{f}</div>
+  <p>右边不成立时，存在一个合法顺序让 <span class="tex">\color{#000002}{f}</span> 排在 <span class="tex">\color{#000001}{v}</span> 前面，消费者就可能读到旧值。上面三条规则已经对传递闭包封闭：例如 <span class="tex">a \prec b</span>（fence）且 <span class="tex">b \prec c</span>（fence）时，a、c 同一个 PE，中间也有 fence，直接就满足 <span class="tex">a \prec c</span>，所以判断只要看一对写本身。</p>
+  <details class="more"><summary>规范原文：fence 与 quiet</summary><div class="body">
+    <p>OpenSHMEM 1.5 第 9.11 节。<code>shmem_fence</code>：在同一个 context 上，fence 之前发给某个 PE 的操作，保证先于 fence 之后发给<b>同一个 PE</b> 的操作送达；它保证的是送达的顺序，不是完成。<code>shmem_quiet</code>：保证调用 PE 在该 context 上发出的所有操作完成，返回时这些更新对所有 PE 可见。</p>
+    <p>规范的例 43 就是实验二用的程序：put1 发往 PE1、put2 发往 PE2，fence，put3 发往 PE1、put4 发往 PE2。规范对它给出的结论，与实验二里由三条规则推出的两条链一致。</p>
+    <p>表 14 列出受影响的操作：阻塞和非阻塞的 put、AMO、put-with-signal 都受 fence 和 quiet 约束；非阻塞 get 只受 quiet 约束，fence 也不保证非阻塞 AMO 取回值的顺序。</p>
+    <details class="more"><summary>只管调用它的那个线程</summary><div class="body">
+      <p>规范和 NVSHMEM 文档都写明：fence / quiet 只对<b>调用它的线程</b>自己发出的存储起作用。别的线程写的数据要先按线程环境的内存模型（GPU 上就是 CTA 内的 barrier 或 PTX 内存模型）对调用线程可见，再由它 fence。NVSHMEM 文档还补充：CPU 上调用的 fence / quiet 只排序 CPU 发起的通信，GPU 上的只排序 GPU 发起的。</p>
+    </div></details>
+  </div></details>
+  <details class="more"><summary>消费者一侧也要用同步原语</summary><div class="body">
+    <p>fence 和 quiet 都只约束发送方的写，规范注明它们“不影响目标 PE 自己发出的访存之间的顺序”。目标 PE 要用 <code>wait_until</code>、<code>test</code> 或 barrier 来保证自己“先看到旗标、再读数据”。规范还要求 <code>shmem_signal_wait_until</code> 在 signal 的更新完全完成之前不能返回。实验台里的消费者就是这样一个 <code>signal_wait_until</code> 加随后的读。</p>
+  </div></details>
+  <p><b>实验台是一个模型</b>，刻画的是规范给的最低保证：PE0 发出操作不花时间（一直发到下一个 quiet 为止），每个 put 看成一个不可分的写，“送达”是一个瞬间事件。真实的一次 put 里各个字的写入顺序也是任意的；实现给的顺序往往比规范强。模型里的“合法顺序”指规范允许的顺序，不是某个实现一定会出现的顺序。消费者只读<b>自己内存里</b>的变量：NVSHMEM 文档对 quiet 的可见性只承诺“在目标 PE 上”，一个 PE 去读另一个 PE 上的数据另有条件，不在这个模型里。</p>
+
+  <h2>实验台</h2>
+  <p>默认例子：PE0 向 PE1 写 <span class="tex">\color{#000001}{a}, \color{#000001}{b}</span>，向 PE2 写 <span class="tex">\color{#000001}{c}</span>，然后 fence，再向 PE1 写旗标 <span class="tex">\color{#000002}{f}</span>，最后 quiet。PE1 等到 f 之后读 a、b。实验台里 <code>a@1</code> 表示 PE1 上的对称变量 a。默认例子的送达顺序是预设里写死的一个合法顺序；其余实验没有指定顺序，由实验台挑：旗标能送达就先送旗标，否则送程序里最靠后的那个，专挑最容易出错的顺序。</p>
+</div>
+
+<section class="stage" id="lab" aria-label="put 送达顺序实验台">
+  <div class="stage-head">
+    <div role="group" aria-label="预设" id="presets"></div>
+    <form id="custom"><input id="customInput" aria-label="自定义程序" spellcheck="false"><button class="chip" type="submit">载入</button></form>
+  </div>
+  <p class="err" id="err" hidden></p>
+  <div class="lab">
+    <div class="pane"><h3>蓝 = 数据写 · 黄 = 旗标 / signal · 青 = fence / quiet · 虚线框 = 在途 · 绿底 = 已送达的新值 · 红底 = 消费者读到旧值</h3><div id="view"></div></div>
+    <div class="pane"><h3 id="choicesTitle">下一步</h3><p class="who" id="who"></p><div class="choices" id="choices"></div><div class="calc" id="calc"></div></div>
+  </div>
+  <div class="controls">
+    <button class="btn" id="bReset" title="重置">⟲</button>
+    <button class="btn" id="bBack" title="上一步 (←)">← 上一步</button>
+    <button class="btn primary" id="bNext" title="下一步 (→)">下一步 →</button>
+    <button class="btn" id="bEnd">跳到结尾</button>
+    <label class="toggle"><input type="checkbox" id="predict" checked> 先预测</label>
+    <span class="status" id="status" aria-live="polite"></span>
+    <span class="score" id="score"></span>
+  </div>
+  <svg class="wire" id="wire" aria-hidden="true"></svg>
+</section>
+
+<div class="col">
+  <p>默认例子一共 7 步，预设写死的送达顺序是 b、a、f、c。偏序只有两条边：<span class="tex">\color{#000001}{a} \mathrel{\color{#000003}{\prec}} \color{#000002}{f}</span>、<span class="tex">\color{#000001}{b} \mathrel{\color{#000003}{\prec}} \color{#000002}{f}</span>（同为 PE1，中间有 fence）。c 发往 PE2，和 f 之间什么都没有。</p>
+  <ul class="plain">
+    <li>第 1 步消费者开始等 f。a、b 都一定是新值：它们和 f 同一个 PE、隔着 fence。</li>
+    <li>第 3 步 <span class="tex">\mathrm{Next}(\varnothing) = \{a, b, c\}</span>，f 不在里面，因为 a、b 都没到。实验台送 b。第 4 步 <span class="tex">\mathrm{Next}(\{b\}) = \{a, c\}</span>，送 a。</li>
+    <li>第 5 步 <span class="tex">\mathrm{Next}(\{a,b\}) = \{c, f\}</span>：fence 的约束已经满足，f 和 c 谁先都行。实验台先送 f，消费者立即读，a、b 是新值；这时 c 还在路上，第 6 步才送达 PE2，第 7 步 quiet 返回。</li>
+  </ul>
+  <p>数一数合法顺序：a、b、f 三者里 f 必须最后，有 2 种；c 可以插进 4 个位置中任意一个，共 <span class="tex">2 \times 4 = 8</span> 种。其中 c 排在 f 之后（只能排最后）的有 2 种：PE1 已经看到旗标时，发往 PE2 的 c 可能还没到。fence 对它没有任何约束。</p>
+
+  <h2>实验一：没有 fence</h2>
+  <p>去掉 fence，就是开头那段代码（末尾补一个 quiet）：<span class="tex">\color{#000001}{a}, \color{#000001}{b}, \color{#000002}{f}</span> 都发往 PE1，最后 quiet，PE1 等 f 后读 a、b。<span class="tex">\color{#000003}{\prec}</span> 里还剩哪些边？第一个送达的可以是谁？看到 f 后 a、b 还一定新吗？</p>
+  <div class="loadrow"><button class="chip" data-load="1">在实验台载入实验一</button></div>
+  <p>偏序是空的，<span class="tex">3! = 6</span> 种顺序全部合法。第 3 步 <span class="tex">\mathrm{Next}(\varnothing) = \{a, b, f\}</span>，旗标可以第一个到，消费者读到的 a、b 都是旧值。</p>
+  <p>由对称性，f 排在 a 之前的顺序恰好一半，<span class="tex">3/6</span>；b 也一样。同一个目标 PE 也救不了它：quiet 在最后，只保证三者最终都到，不管它们之间的先后。</p>
+
+  <h2>实验二：两个目标 PE，中间一个 fence</h2>
+  <p>这是规范例 43 的程序：<code>put d@1; put d@2; fence; put t@1; put t@2</code>（实验台末尾补一个 quiet）。同一个对称变量 d 在 PE1、PE2 上各有一份，t 也是。PE2 上的消费者等 t@2 后读本地的 d@2。fence 在这里给出哪几条 <span class="tex">\color{#000003}{\prec}</span> 边？PE2 放行时，PE1 一定已经收到了什么？</p>
+  <div class="loadrow"><button class="chip" data-load="2">在实验台载入实验二</button></div>
+  <p>fence 给出两条互不相干的链：</p>
+  <div class="tex display">d@1 \mathrel{\color{#000003}{\prec}} t@1,\qquad d@2 \mathrel{\color{#000003}{\prec}} t@2</div>
+  <p>合法顺序有 <span class="tex">4!/(2\cdot 2) = 6</span> 种。PE2 上的消费者等 t@2 后读本地的 d@2，一定新。实验台第 3 步送 d@2；第 4 步 <span class="tex">\mathrm{Next} = \{d@1,\ t@2\}</span>，先送 t@2，PE2 的消费者已经放行，PE1 那条链却一个都没到；第 5 步在途的是 d@1、t@1，能送达的只有 d@1。6 种顺序里只有 d@2、t@2、d@1、t@1 这 1 种让 PE2 放行时 PE1 一个都没收到。</p>
+  <p>fence 不是“前面的都到了”，而是“对每个目标 PE，前面的先于后面的”。PE2 看到 t@2 时，PE0 发往 PE1 的数据可能一个都没到。旗标和数据一旦不在同一个 PE，fence 就什么也不保证。</p>
+
+  <h2>实验三：把 fence 换成 quiet</h2>
+  <p>把 fence 换成 quiet：<code>put a@1; put c@2; quiet; put f@1; put g@2</code>，PE1 等 f 之后读 a。和 fence 相比，quiet 多给出哪些边？PE0 什么时候才能发出 f？</p>
+  <div class="loadrow"><button class="chip" data-load="3">在实验台载入实验三</button></div>
+  <p>quiet 前面的每个写都排在后面每个写之前，不看目标 PE：除了 <span class="tex">a \prec f</span>，还有 <span class="tex">c@2 \prec f@1</span>、<span class="tex">a@1 \prec g@2</span> 这种跨 PE 的边，是 fence 给不出的。合法顺序是两段各自任意：<span class="tex">2! \times 2! = 4</span> 种。</p>
+  <p>实验台里 quiet 是一步独立的事件：第 3、4 步 c、a 送达，第 5 步 quiet 才返回，第 6 步 PE0 才发出 f 和 g。第 7 步 <span class="tex">\mathrm{Next} = \{f, g\}</span>，quiet 之后的写之间又回到了没有约束的状态。f 送达时，PE1 读到的 a 是新的，PE2 上的 c 也早已送达。</p>
+  <p>代价也在这里：quiet 要等所有在途的写送达，PE0 在第 3 到第 5 步之间什么也发不出去。按规范，fence 只排序、不等待，所以能用 fence 的地方不用 quiet（NVSHMEM 的 IBGDA 实现里，默认 fence 实际会等 QP 上的操作完成）。规范里 barrier 也会等所有未完成的操作完成，所以紧接着 barrier 时通常不必再单独 quiet。</p>
+  <details class="more"><summary>NVSHMEM 里 quiet 变成了什么</summary><div class="body">
+    <p><code>nvshmemi_quiet</code>（<code>nvshmemi_common_device.cuh</code>）分两条路径。所有对端都能用 load/store 直达时，它的核心是一次 <code>__threadfence_system()</code>（之前还有一次不论路径都做的 TMA 排空）。CUDA 编程指南对它的规定是：调用线程在它之前的写，被本设备、主机和对端 GPU 上的线程观察到时，都先于它之后的写。<code>__threadfence_system()</code> 在 PTX 上就是系统范围栅栏（<code>membar.sys</code>，sm_70 起与 <code>fence.sc.sys</code> 同义）。走网络时，它调用 <code>nvshmemi_transfer_quiet(use_membar=true)</code>，旁边的源码注释写着“Require membar.sys”：IBGDA 下等待 QP 上的完成，再补一次 <code>__threadfence_system()</code>；proxy 模式下由 GPU 通知主机线程并等待它确认。</p>
+  </div></details>
+
+  <h2>实验四：put_signal 前面还有一个普通 put</h2>
+  <p><code>nvshmem_putmem_signal(dest, src, n, sig, val, op, pe)</code> 把“数据 put + 旗标原子写”合成一次调用，并保证这块数据先于旗标送达（实验台里写作 <code>psig 数据@PE 旗标</code>）。实验台程序 <code>put a@1; psig b@1 f; quiet</code>，PE1 等 f 后读 a、b：哪个一定是新值？</p>
+  <div class="loadrow"><button class="chip" data-load="4">在实验台载入实验四</button></div>
+  <p>规范的说法是：signal 的更新完成，表示<b>它对应的 dest 数据</b>已经送达。</p>
+  <div class="tex display">\color{#000001}{b} \mathrel{\color{#000003}{\prec}} \color{#000002}{f}\ \ \text{（signal 规则）},\qquad \color{#000001}{a} \not\mathrel{\color{#000003}{\prec}} \color{#000002}{f}</div>
+  <p>合法顺序 <span class="tex">3!/2 = 3</span> 种，其中 b、f、a 这 1 种让消费者读到旧的 a。实验台第 3 步送 b，第 4 步 <span class="tex">\mathrm{Next} = \{a, f\}</span>，先送 f。规范在注释里专门举了这个例子：一个普通 put 后面跟一个 put-with-signal，signal 完成并不意味着前一个 put 的数据已送达。要把 a 也带上，在 psig 前加一个 fence（a 与 f 同在 PE1），或者把 a 合进这次 psig 的数据里。</p>
+  <p>它在 API 上省掉的是手写的旗标写和为它加的那次 fence；但它的排序只覆盖本次调用的数据，不像 fence 那样覆盖之前发往同一 PE 的所有 put。实现里这次排序并没有消失，只是挪进了库里。</p>
+  <details class="more"><summary>实现：两条路径各自怎样保证 d ≺ s</summary><div class="body">
+    <p><b>NVLink / P2P 路径</b>（<code>nvshmemii_put_signal</code>，<code>nvshmemi_common_device.cuh</code>）：线程组先把数据拷到对端映射地址，组内同步，然后由一个线程执行 <code>__threadfence_system()</code>，再做 signal 的原子操作。这就是“数据、fence、旗标”的手写版本，只是由库代劳。</p>
+    <p><b>IBGDA 路径</b>（<code>nvshmemi_ibgda_put_signal_thread_impl</code>，<code>ibgda_device.cuh</code>）：在同一条 QP 上先写 RDMA write WQE、再写原子操作 WQE（数据小时两者一起提交；数据大时先经 <code>ibgda_rma_thread</code> 把数据 WQE 提交出去，再提交原子 WQE）；阻塞版随后 <code>ibgda_quiet(qp)</code>。两个 WQE 之间没有额外的 fence 标志（原子 WQE 的控制段标志只取 CQ_UPDATE 或 0），d ≺ s 靠的是同一条 RC QP 上操作按序执行。这一点是从代码推断的，源码没有注释说明。</p>
+  </div></details>
+
+  <h2>规范之下：fence 在 GPU 上是什么</h2>
+  <p>实验台只用了规范的保证。NVSHMEM 的设备端 <code>nvshmemi_fence</code> 实际做的事比规范要求的更强，而且随传输路径不同：</p>
+  <ul class="plain">
+    <li>无论哪条路径，最后都执行一次 <code>__threadfence_system()</code>。NVLink 直达的 put 就是普通的存储指令，这一条系统范围的内存栅栏让 fence 之前的存储先于之后的存储对对端可见，而且不区分目标 PE，比规范要求的“按 PE 排序”更强。</li>
+    <li>IBGDA 路径上，默认参数（不指定单条 QP）时 <code>nvshmemi_ibgda_qp_fence</code> 直接调用 QP 的 quiet，等之前的操作完成，用“完成”代替“排序”；只指定一条非默认 QP 时它什么都不做，交给这条 QP 自身的顺序。</li>
+    <li>proxy 路径（GPU 把通信请求交给主机上的一个 proxy 线程去发）上，如果所有传输都没有提供主机端 fence 操作（<code>init.cu</code> 据此设置 <code>proxy_ops_are_ordered</code>），设备端 fence 通常不向 proxy 发请求（<code>transfer_device.cuh.in</code>，另有两个运行时条件）；<code>proxy_device.cuh</code> 里 <code>proxy_fence</code> 上方的注释说 fence 对 IB RC（InfiniBand 的可靠连接传输）是空操作，不过函数体本身仍会占一个通道槽位，这句注释看起来是旧的。</li>
+  </ul>
+  <p>所以在今天的 NVSHMEM 上，实验二里 t@2 先于 d@1 送达的顺序未必真能观察到。但程序依赖的应该是规范的保证：换一个传输、换一个版本，额外的那部分随时可能消失。</p>
+  <details class="more"><summary>为什么网络上 fence 可以是空操作</summary><div class="body">
+    <p>一般的理解是，InfiniBand 的 RC（reliable connection）QP 上的操作按发出的顺序在对端执行，这正是 fence 在“同一目标 PE”上要求的顺序；<code>proxy_device.cuh</code> 那句“fence 对 IB RC 是空操作”的注释依据的也是这一点。只要发往同一个 PE 的操作都走同一条 QP，按 PE 排序就自动成立。发往不同 PE 的操作走不同的 QP，规范本来就不要求它们有序。“按目标 PE 排序”恰好对应网络连接天然能给的顺序；在这样的网络上，fence 可以只排序、不必等待完成。RC 的顺序语义本身属于“高性能网络与互联”课程。</p>
+  </div></details>
+
+  <h2>小结</h2>
+  <p class="takeaway">put 返回 ≠ 送达。fence：同一目标 PE 上，前面的先于后面的送达；quiet：前面的全部送达才返回，跨 PE 排序；put-with-signal：signal 只担保它自己的数据。消费者看到旗标后读 v 一定新，当且仅当 v ≺ f。</p>
+  <p>四个实验各对应一条性质：没有排序原语时 <span class="tex">3! = 6</span> 种顺序全合法；fence 的约束按目标 PE 分开，跨 PE 的旗标不受保护；quiet 不看 PE，代价是等待；put-with-signal 不管它之前的普通 put。</p>
+
+  <h2>接下来</h2>
+  <p>本课的旗标是 0/1 两态，只写一次、只有一个消费者，一个旗标对应一块数据。“DeepEP 低延迟模式：槽位与计数信号”里，每个专家（MoE，即 mixture of experts 模型里的一个专家子网络）要从每个 rank（每个 GPU 进程）收到数量不定的 token（要送给专家计算的一行激活），旗标改成了计数：发送方先用 nbi put（非阻塞 put：发起即返回，要等 quiet 才算完成）把 token 写进固定槽位，再用一次原子加把“发了几个”送过去，接收方据此知道该读几个槽。</p>
+  <details class="more"><summary>为什么计数要编码成 −n−1</summary><div class="body">
+    <p>DeepEP v1.2.1 的 <code>internode_ll.cu</code> 里，发送方写的是 <code>-num_tokens_sent - 1</code>，接收方轮询到非零值 x 后还原 <span class="tex">n = -x - 1</span>。原因是接收缓冲初值为 0，0 被用作“还没到”，而 n = 0（这个 rank 一个 token 也没发）是合法的计数。映射</p>
+    <div class="tex display">n \mapsto -n-1,\qquad n \ge 0 \;\Longrightarrow\; -n-1 \le -1 \ne 0</div>
+    <p>是单射且永远不为 0，于是“没到”和“到了、数量为 0”能区分开。值得注意的是，网络路径上这次原子加和之前的 token put 之间没有显式的 fence 或 put_signal，它们用的是同一个 QP 下标；按本课的规范语义，这需要靠同一条 QP 的顺序来保证，这是从代码推断的设计意图。</p>
+  </div></details>
+  <p>“HCCL：Thread 与 Notify 编排的任务流”里，昇腾上的同类握手由 Notify 的 Record / Wait 完成。</p>
+
+  <!-- generated by courses/build_nav.py from the course manifest; do not hand-edit -->
+  <nav class="dag" aria-label="课程图"><!--DAGNAV--><div class="row"><span class="lbl">前置</span><a href="https://claude.ai/artifact/8xosnYH1itv8AKxsrBcWTr">NVSHMEM 对称堆：一个指针，所有 PE</a></div><div class="row"><span class="lbl">后续</span><a href="https://claude.ai/artifact/6DJLm4KkBToBSZGb3mvBbs">DeepEP 低延迟模式：槽位与计数信号</a></div><div class="row"><span class="lbl">课程图</span><a href="https://claude.ai/artifact/B9k9pchXJe79NvPswMgE77">分布式通信课程</a></div><!--/DAGNAV--></nav>
+</div>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
+<script id="logic">
+// ---- pure logic: no DOM. Extract this block and run it with node. ----
+// Model of the OpenSHMEM / NVSHMEM delivery guarantees (spec minimum, not a particular transport):
+// PE0 issues puts to PE1..PE3. Issuing is instant (all ops up to the next quiet go out at once);
+// each put becomes one in-flight write; a write "lands" when it is delivered into target memory.
+//   fence : earlier writes to PE p land before later writes to the same PE p
+//   quiet : PE0 blocks until every earlier write has landed
+//   psig  : put-with-signal = data write, then signal write; the signal lands only after its data
+const MAXW = 7;
+const PRESETS = [
+  {name:'默认：fence + quiet', src:'put a@1; put b@1; put c@2; fence; put f@1; quiet | wait f@1: a@1 b@1 | order b@1 a@1 f@1 c@2'},
+  {name:'实验一：没有 fence', src:'put a@1; put b@1; put f@1; quiet | wait f@1: a@1 b@1'},
+  {name:'实验二：两个目标 PE', src:'put d@1; put d@2; fence; put t@1; put t@2; quiet | wait t@2: d@2'},
+  {name:'实验三：quiet', src:'put a@1; put c@2; quiet; put f@1; put g@2 | wait f@1: a@1'},
+  {name:'实验四：put_signal', src:'put a@1; psig b@1 f; quiet | wait f@1: a@1 b@1'},
+];
+
+const LOC = /^([A-Za-z_]\w{0,5})@([0-9]+)$/;
+function parseLoc(tok, what){
+  const m = LOC.exec(tok);
+  if(!m) throw new Error(what + ' “' + tok + '” 格式不对：写成 变量@目标PE，例如 a@1');
+  const pe = +m[2];
+  if(pe < 1 || pe > 3) throw new Error(what + ' “' + tok + '” 的目标 PE 是 ' + pe + '：发送方是 PE0，目标只能写 1、2、3');
+  return {name:m[1], pe, id:m[1] + '@' + pe};
+}
+
+function parseInput(src){
+  const parts = String(src).split('|').map(s => s.trim());
+  if(parts.length > 3) throw new Error('最多三段，用 | 分开：程序 | wait 旗标: 要读的变量 | order 送达顺序');
+  const prog = parts[0];
+  if(!prog) throw new Error('第一段是 PE0 的程序，例如 put a@1; fence; put f@1');
+  const ops = [], writes = [], byId = {};
+  const addW = (loc, kind, op, data) => {
+    if(byId[loc.id]) throw new Error('位置 ' + loc.id + ' 被写了两次：本实验台里每个位置只写一次，换个变量名');
+    const w = {id:loc.id, name:loc.name, pe:loc.pe, kind, op, idx:writes.length, data:(data === undefined ? null : data)};
+    writes.push(w); byId[loc.id] = w; return w;
+  };
+  for(const raw of prog.split(';').map(s => s.trim()).filter(Boolean)){
+    const t = raw.split(/\s+/), kw = t[0].toLowerCase();
+    if(kw === 'fence' || kw === 'quiet'){
+      if(t.length !== 1) throw new Error('“' + raw + '”：' + kw + ' 不带参数');
+      ops.push({kind:kw}); continue;
+    }
+    if(kw === 'put'){
+      if(t.length !== 2) throw new Error('“' + raw + '”：put 只带一个位置，例如 put a@1');
+      const op = {kind:'put', w:[]}; ops.push(op);
+      op.w.push(addW(parseLoc(t[1], 'put 的位置'), 'data', ops.length - 1).idx); continue;
+    }
+    if(kw === 'psig'){
+      if(t.length !== 3) throw new Error('“' + raw + '”：psig 写成 psig 数据@PE 旗标，例如 psig b@1 f');
+      const d = parseLoc(t[1], 'psig 的数据位置');
+      if(!/^[A-Za-z_]\w{0,5}$/.test(t[2])) throw new Error('“' + raw + '”：旗标只写变量名（与数据在同一个 PE 上），例如 f');
+      const op = {kind:'psig', w:[]}; ops.push(op);
+      const dw = addW(d, 'data', ops.length - 1);
+      const sw = addW({name:t[2], pe:d.pe, id:t[2] + '@' + d.pe}, 'sig', ops.length - 1, dw.idx);
+      op.w.push(dw.idx, sw.idx); continue;
+    }
+    throw new Error('不认识的操作 “' + t[0] + '”：只有 put、psig、fence、quiet');
+  }
+  if(!writes.length) throw new Error('程序里至少要有一个 put 或 psig');
+  if(writes.length > MAXW) throw new Error('写操作太多：最多 ' + MAXW + ' 个（psig 算两个），你写了 ' + writes.length + ' 个');
+  let wait = null, order = null;
+  for(const p of parts.slice(1)){
+    let m;
+    if((m = /^wait\s+(\S+)\s*:\s*(.*)$/i.exec(p))){
+      if(wait) throw new Error('只能有一个 wait 段');
+      const f = parseLoc(m[1], 'wait 的旗标');
+      if(!byId[f.id]) throw new Error('wait 的旗标 ' + f.id + ' 程序里没有写过：消费者会永远等下去');
+      const reads = m[2].split(/[\s,]+/).filter(Boolean).map(tok => {
+        const l = parseLoc(tok, 'wait 后面要读的变量');
+        if(!byId[l.id]) throw new Error('要读的 ' + l.id + ' 程序里没有写过，读到的必然是旧值，去掉它');
+        if(l.id === f.id) throw new Error('要读的变量不能是旗标 ' + f.id + ' 本身');
+        if(l.pe !== f.pe) throw new Error('消费者在 PE' + f.pe + '，只读自己内存里的变量：' + l.id + ' 在 PE' + l.pe + ' 上（NVSHMEM 只保证写在它的目标 PE 上可见）');
+        return byId[l.id].idx;
+      });
+      if(!reads.length) throw new Error('wait 段冒号后至少写一个要读的变量，例如 wait f@1: a@1');
+      if(new Set(reads).size !== reads.length) throw new Error('wait 段里有重复的变量');
+      wait = {flag:byId[f.id].idx, pe:f.pe, reads};
+    } else if((m = /^order\s+(.*)$/i.exec(p))){
+      if(order) throw new Error('只能有一个 order 段');
+      order = m[1].split(/[\s,]+/).filter(Boolean).map(tok => {
+        const w = byId[tok] || (LOC.test(tok) ? null : writes.find(x => x.name === tok));
+        if(!w) throw new Error('order 里的 “' + tok + '” 不是程序写过的位置');
+        if(!byId[tok] && writes.filter(x => x.name === tok).length > 1) throw new Error('order 里的 “' + tok + '” 有歧义：写成 ' + tok + '@PE');
+        return w.idx;
+      });
+      if(new Set(order).size !== order.length) throw new Error('order 里同一个位置出现了两次');
+    } else throw new Error('不认识的段 “' + p + '”：只有 wait 旗标: 变量… 和 order 位置…');
+  }
+  // segment (number of quiets before) and epoch (number of fences before) of each write
+  let seg = 0, ep = 0;
+  for(const op of ops){
+    if(op.kind === 'quiet') seg++;
+    else if(op.kind === 'fence') ep++;
+    else for(const i of op.w){ writes[i].seg = seg; writes[i].epoch = ep; }
+  }
+  const segs = ops.reduce((a, op, i) => { if(op.kind === 'quiet') a.push(i); return a; }, []);
+  return {src:String(src), ops, writes, wait, order, nseg:seg + 1, quiets:segs};
+}
+
+// ---- simulator rule (incremental): may write w land now? ----
+// blockers(w) = writes that must land before w, by the three rules; only undelivered ones matter.
+function why(u, w){   // does u have to land before w?  returns the reason or null
+  if(u === w) return null;
+  if(u.seg < w.seg) return 'quiet';
+  if(w.kind === 'sig' && w.data === u.idx) return 'signal';
+  if(u.seg === w.seg && u.pe === w.pe && u.epoch < w.epoch) return 'fence';
+  return null;
+}
+function blockers(P, w, landed){
+  return P.writes.filter(u => !landed.has(u.idx) && why(u, w)).map(u => ({idx:u.idx, why:why(u, w)}));
+}
+function legalNow(P, issuedSeg, landed){
+  return P.writes.filter(w => w.seg <= issuedSeg && !landed.has(w.idx) && !blockers(P, w, landed).length).map(w => w.idx);
+}
+// consumer: reading v after seeing flag f is guaranteed fresh iff v must land before f
+function guaranteed(P){
+  if(!P.wait) return [];
+  const f = P.writes[P.wait.flag];
+  return P.wait.reads.filter(r => why(P.writes[r], f));
+}
+
+// trace: states[k] = state before event k; states[k].ev = the event that moves k -> k+1
+function trace(P){
+  const states = [];
+  let st = {issuedSeg:-1, landed:[], consumer: P.wait ? 'idle' : 'none', reads:null, sender:'start', quietDone:-1};
+  const snap = ev => states.push({...st, landed:st.landed.slice(), ev});
+  const push = (ev, next) => { snap(ev); st = {...st, ...next}; };
+  if(P.wait) push({t:'ask', answer:guaranteed(P)}, {consumer:'waiting'});
+  let order = (P.order || []).slice();
+  for(let s = 0; s < P.nseg; s++){
+    const segOps = [];
+    for(let i = (s === 0 ? 0 : P.quiets[s - 1] + 1); i < P.ops.length; i++){ segOps.push(i); if(P.ops[i].kind === 'quiet') break; }
+    if(!segOps.length){ st = {...st, sender:'end'}; break; }   // program ended with quiet: nothing left to issue
+    push({t:'issue', seg:s, ops:segOps}, {issuedSeg:s, sender: s < P.quiets.length ? 'quiet' : 'end'});
+    for(;;){
+      const landed = new Set(st.landed), legal = legalNow(P, st.issuedSeg, landed);
+      if(!legal.length) break;
+      let pick;
+      if(order.length){
+        const want = order[0];
+        if(!legal.includes(want)){
+          const w = P.writes[want];
+          if(landed.has(want)) throw new Error('order 有误');
+          if(w.seg > st.issuedSeg) throw new Error('order 里 ' + w.id + ' 排得太早：它在 quiet 之后才发出，前面的写还没全部送达');
+          const b = blockers(P, w, landed).map(x => P.writes[x.idx].id + '（' + ({fence:'同一目标 PE，中间有 fence', quiet:'中间有 quiet', signal:'它是这次 psig 的数据'})[x.why] + '）');
+          throw new Error('order 里 ' + w.id + ' 不能现在送达，它必须等 ' + b.join('、'));
+        }
+        pick = want; order.shift();
+      } else {
+        // adversarial default: the flag as early as allowed, otherwise the latest write in program order
+        pick = (P.wait && legal.includes(P.wait.flag)) ? P.wait.flag : Math.max(...legal);
+      }
+      const next = {landed:st.landed.concat([pick])};
+      let reads = null;
+      if(P.wait && pick === P.wait.flag){
+        const L = new Set(next.landed);
+        reads = P.wait.reads.map(r => ({idx:r, fresh:L.has(r)}));
+        next.consumer = 'done'; next.reads = reads;
+      }
+      const ask = inflight(P, st).length >= 2;   // gate on raw state (writes in flight), never on the answer
+      push({t:'deliver', w:pick, legal, ask, reads}, next);
+    }
+    if(s < P.quiets.length) push({t:'quietdone', seg:s}, {quietDone:s, sender:'start'});
+  }
+  if(order.length) throw new Error('order 里多出了 ' + order.map(i => P.writes[i].id).join('、'));
+  states.push({...st, landed:st.landed.slice(), ev:null, done:true});
+  return {states, P};
+}
+
+// writes issued but not yet landed in state s, in program order, each with what it still waits for
+function inflight(P, s){
+  const landed = new Set(s.landed);
+  return P.writes.filter(w => w.seg <= s.issuedSeg && !landed.has(w.idx)).map(w => ({idx:w.idx, blockers:blockers(P, w, landed)}));
+}
+const WHY = {fence:'同一目标 PE，中间有 fence', quiet:'中间有 quiet', signal:'它是这次 psig 的数据'};
+
+// ---- independent oracle: brute-force all delivery orders, filtered by the spec's pairwise definitions ----
+// Written straight from the program text: positions of fence/quiet ops between two writes' ops.
+function oracleConstraints(P){
+  const C = [];   // [i, j] : write i must be delivered before write j
+  const W = P.writes;
+  for(const a of W) for(const b of W){
+    if(a.op > b.op || (a.op === b.op && !(a.kind === 'data' && b.kind === 'sig'))) continue;
+    if(a.idx === b.idx) continue;
+    if(a.op === b.op){ C.push([a.idx, b.idx]); continue; }                   // psig: data before its signal
+    const between = P.ops.slice(a.op + 1, b.op).map(o => o.kind);
+    if(between.includes('quiet')) C.push([a.idx, b.idx]);                      // quiet: everything before, before everything after
+    else if(between.includes('fence') && a.pe === b.pe) C.push([a.idx, b.idx]); // fence: per destination PE
+  }
+  return C;
+}
+function perms(n){
+  const out = [], a = [...Array(n).keys()];
+  (function rec(k){ if(k === n){ out.push(a.slice()); return; }
+    for(let i = k; i < n; i++){ [a[k], a[i]] = [a[i], a[k]]; rec(k + 1); [a[k], a[i]] = [a[i], a[k]]; } })(0);
+  return out;
+}
+function oracle(P){
+  const C = oracleConstraints(P);
+  const legal = perms(P.writes.length).filter(p => { const pos = []; p.forEach((w, i) => pos[w] = i); return C.every(([i, j]) => pos[i] < pos[j]); });
+  const nextAfter = prefix => { const s = new Set(); for(const p of legal) if(prefix.every((w, i) => p[i] === w)) s.add(p[prefix.length]); return [...s].sort((x, y) => x - y); };
+  let guar = [], staleCount = {};
+  if(P.wait){
+    const f = P.wait.flag;
+    for(const r of P.wait.reads){
+      const stale = legal.filter(p => p.indexOf(r) > p.indexOf(f)).length;
+      staleCount[r] = stale; if(!stale) guar.push(r);
+    }
+  }
+  return {C, legal, nextAfter, guar, staleCount};
+}
+
+function compare(P, label){
+  const T = trace(P), O = oracle(P), eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  if(!O.legal.length) throw new Error(label + ': oracle has no legal order');
+  let asks = 0;
+  for(let k = 0; k < T.states.length - 1; k++){
+    const s = T.states[k], ev = s.ev, where = label + ' 第 ' + k + ' 步';
+    if(ev.t === 'ask'){
+      if(!eq(ev.answer.slice().sort((x, y) => x - y), O.guar.slice().sort((x, y) => x - y))) throw new Error(where + ': guarantee ' + ev.answer + ' vs oracle ' + O.guar);
+      asks++;
+    }
+    if(ev.t === 'deliver'){
+      const exp = O.nextAfter(s.landed);
+      if(!eq(ev.legal.slice().sort((x, y) => x - y), exp)) throw new Error(where + ': legal ' + ev.legal + ' vs oracle ' + exp);
+      // in flight, from program text: writes before the first quiet whose earlier writes have not all landed, minus landed
+      const L = new Set(s.landed); let limit = P.ops.length;
+      for(let j = 0; j < P.ops.length; j++) if(P.ops[j].kind === 'quiet' && P.writes.some(w => w.op < j && !L.has(w.idx))){ limit = j; break; }
+      const nfly = P.writes.filter(w => w.op < limit && !L.has(w.idx)).length;
+      if(ev.ask !== (nfly >= 2)) throw new Error(where + ': ask flag');
+      asks += ev.ask ? 1 : 0;
+    }
+    if(ev.t === 'quietdone' && s.landed.length !== P.writes.filter(w => w.seg <= ev.seg).length) throw new Error(where + ': quiet returned early');
+  }
+  const fin = T.states[T.states.length - 1];
+  if(fin.landed.length !== P.writes.length) throw new Error(label + ': not all writes landed');
+  const order = fin.landed;
+  if(!O.legal.some(p => eq(p, order))) throw new Error(label + ': trace order ' + order + ' is not a legal order');
+  if(P.wait){
+    const f = P.wait.flag, ev = T.states.find(s => s.ev && s.ev.t === 'deliver' && s.ev.w === f).ev;
+    for(const r of ev.reads) if(r.fresh !== (order.indexOf(r.idx) < order.indexOf(f))) throw new Error(label + ': read mismatch');
+    for(const g of O.guar) if(!ev.reads.find(r => r.idx === g).fresh) throw new Error(label + ': guaranteed read was stale');
+  }
+  return {T, O, asks};
+}
+
+function mulberry32(a){ return function(){ a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+
+function randomSrc(rnd){
+  const n = 2 + Math.floor(rnd() * 5), parts = [], locs = [];
+  let nw = 0, v = 0;
+  while(nw < n){
+    const r = rnd();
+    if(r < 0.15 && parts.length && parts[parts.length - 1] !== 'fence') { parts.push('fence'); continue; }
+    if(r < 0.25 && parts.length && parts[parts.length - 1] !== 'quiet') { parts.push('quiet'); continue; }
+    const pe = 1 + Math.floor(rnd() * 3);
+    if(r < 0.4 && nw + 2 <= MAXW){ const d = 'v' + (v++), f = 's' + (v++); parts.push('psig ' + d + '@' + pe + ' ' + f); locs.push(d + '@' + pe, f + '@' + pe); nw += 2; }
+    else { const d = 'v' + (v++); parts.push('put ' + d + '@' + pe); locs.push(d + '@' + pe); nw++; }
+  }
+  if(rnd() < 0.5) parts.push('quiet');
+  let src = parts.join('; ');
+  if(locs.length >= 2 && rnd() < 0.85){
+    const fi = Math.floor(rnd() * locs.length), fpe = locs[fi].split('@')[1], reads = locs.filter((l, i) => i !== fi && l.split('@')[1] === fpe && rnd() < 0.8);
+    if(reads.length) src += ' | wait ' + locs[fi] + ': ' + reads.join(' ');
+  }
+  return src;
+}
+function randomLegalOrder(P, rnd){
+  const O = oracle(P); return O.legal[Math.floor(rnd() * O.legal.length)].map(i => P.writes[i].id);
+}
+
+function selfTest(){
+  const lines = [];
+  PRESETS.forEach(p => {
+    const P = parseInput(p.src), r = compare(P, p.name), O = r.O;
+    const stale = P.wait ? P.wait.reads.map(i => P.writes[i].id + ' 旧值 ' + O.staleCount[i] + '/' + O.legal.length).join(', ') : '';
+    lines.push(p.name + ': ' + P.writes.length + ' 个写, ' + (r.T.states.length - 1) + ' 步, 合法送达顺序 ' + O.legal.length + ', 预测 ' + r.asks + ', 保证新值 [' + O.guar.map(i => P.writes[i].id).join(' ') + '], ' + stale);
+  });
+  const rnd = mulberry32(20261111);
+  let n = 0, withOrder = 0;
+  for(let t = 0; t < 2500; t++){
+    let src = randomSrc(rnd), P = parseInput(src);
+    if(rnd() < 0.5){ src += ' | order ' + randomLegalOrder(P, rnd).join(' '); P = parseInput(src); withOrder++; }
+    compare(P, 'random#' + t + ' ' + src); n++;
+  }
+  // illegal orders must be rejected by the trace, and the oracle must agree they are illegal
+  let rejected = 0;
+  for(let t = 0; t < 600; t++){
+    const P0 = parseInput(randomSrc(rnd)), ids = P0.writes.map(w => w.id);
+    for(let i = ids.length - 1; i > 0; i--){ const j = Math.floor(rnd() * (i + 1)); [ids[i], ids[j]] = [ids[j], ids[i]]; }
+    const P = parseInput(P0.src + ' | order ' + ids.join(' ')), O = oracle(P);
+    const legalOracle = O.legal.some(p => p.every((w, i) => P.writes[w].id === ids[i]));
+    let ok = true; try{ trace(P); }catch(e){ ok = false; }
+    if(ok !== legalOracle) throw new Error('order acceptance disagrees with oracle: ' + P.src);
+    if(!ok) rejected++;
+  }
+  const bad = ['', 'put a@0', 'put a@1; put a@1', 'get a@1', 'put a@1 | wait f@1: a@1', 'put a@1; put f@1 | wait f@1:', 'put a@1; fence; put f@1 | order f@1 a@1', 'psig b@1', 'put a@1; fence x', 'put v1@1; put v2@1; put v3@1; put v4@1; put v5@1; put v6@1; put v7@1; put v8@1'];
+  for(const b of bad){ let threw = false; try{ trace(parseInput(b)); }catch(e){ threw = true; } if(!threw) throw new Error('accepted bad input: ' + b); }
+  lines.push('SELFTEST PASS: ' + PRESETS.length + ' presets + ' + n + ' random programs (' + withOrder + ' with random legal order) agree with brute-force oracle; ' + rejected + ' random illegal orders rejected consistently; ' + bad.length + ' bad inputs rejected');
+  return lines;
+}
+if(typeof window === 'undefined' && typeof module !== 'undefined'){
+  for(const l of selfTest()) console.log(l);
+}
+</script>
+<script>
+const $=s=>document.querySelector(s);
+const TEXCOL={'#000001':'var(--blue)','#000002':'var(--yellow)','#000003':'var(--teal)','#000004':'var(--red)'};
+function renderTex(){
+  document.querySelectorAll('.tex').forEach(el=>{
+    const tex=el.dataset.src||el.textContent; el.dataset.src=tex;
+    if(window.katex){ try{ katex.render(tex,el,{output:'mathml',colorIsTextColor:true,displayMode:el.classList.contains('display'),throwOnError:false});
+      el.querySelectorAll('[mathcolor]').forEach(n=>{const c=TEXCOL[n.getAttribute('mathcolor').toLowerCase()]; if(c){n.removeAttribute('mathcolor'); n.style.color=c;}}); return; }catch(e){} }
+    el.textContent=tex;
+  });
+}
+$('#openAll').addEventListener('click',()=>document.querySelectorAll('details.more').forEach(d=>d.open=true));
+$('#closeAll').addEventListener('click',()=>document.querySelectorAll('details.more').forEach(d=>d.open=false));
+
+let T,P,k=0,score={ok:0,n:0},flash=null,sel=new Set(),seen=new Set(),timer=null;   // seen: question steps already passed (scored at most once)
+const presetBox=$('#presets'), choiceBox=$('#choices');
+PRESETS.forEach((p,j)=>{const b=document.createElement('button');b.className='chip';b.type='button';b.textContent=p.name;b.dataset.p=j;b.addEventListener('click',()=>load(p.src));presetBox.append(b)});
+document.querySelectorAll('[data-load]').forEach(b=>b.addEventListener('click',()=>{load(PRESETS[+b.dataset.load].src);$('#lab').scrollIntoView({behavior:'smooth',block:'start'})}));
+$('#custom').addEventListener('submit',e=>{e.preventDefault();load($('#customInput').value)});
+
+function load(src){
+  let tr; try{ tr=trace(parseInput(src)); }catch(err){ const e=$('#err'); e.textContent=err.message; e.hidden=false; return; }
+  stopPlay(); $('#err').hidden=true; $('#customInput').value=src; T=tr; P=tr.P; k=0; score={ok:0,n:0}; flash=null; sel=new Set(); seen=new Set();
+  presetBox.querySelectorAll('.chip').forEach(b=>b.setAttribute('aria-pressed',String(PRESETS[+b.dataset.p].src===src)));
+  render();
+}
+const last=()=>T.states.length-1;
+const esc=t=>String(t).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+const W=i=>P.writes[i];
+const role=i=>W(i).kind==='sig'||(P.wait&&P.wait.flag===i)?'sig':'data';
+const tag=(i,extra)=>`<span class="wtag ${role(i)}${extra?' '+extra:''}" data-tag="${i}">${esc(W(i).id)}</span>`;
+// the question asked about event k (null = nothing to predict)
+function question(kk){
+  const ev=T.states[kk].ev; if(!ev) return null;
+  if(ev.t==='ask') return {kind:'ask', options:P.wait.reads.slice(), answer:ev.answer};
+  if(ev.t==='deliver'&&ev.ask) return {kind:'deliver', options:inflight(P,T.states[kk]).map(x=>x.idx), answer:ev.legal};
+  return null;
+}
+// a question is pending only after the previous answer's reveal has been dismissed
+const qNext=()=>$('#predict').checked&&k<last()&&!!question(k);
+const pending=()=>qNext()&&!flash;
+function opText(op){
+  if(op.kind==='fence'||op.kind==='quiet') return op.kind;
+  if(op.kind==='put') return 'put '+tag(op.w[0]);
+  return 'psig '+tag(op.w[0])+' '+tag(op.w[1]);
+}
+function evText(ev){
+  if(!ev) return '';
+  if(ev.t==='ask') return `PE${P.wait.pe} 开始 signal_wait_until(${W(P.wait.flag).id})，看到它之后读 ${P.wait.reads.map(i=>W(i).id).join('、')}`;
+  if(ev.t==='issue') return ev.ops.length?`PE0 发出第 ${ev.seg+1} 段：${ev.ops.map(i=>P.ops[i].kind==='put'||P.ops[i].kind==='psig'?P.ops[i].w.map(j=>W(j).id).join('+'):P.ops[i].kind).join('，')}`:'';
+  if(ev.t==='deliver') return `${W(ev.w).id} 送达 PE${W(ev.w).pe}`+(ev.reads?`；PE${P.wait.pe} 看到旗标，读到 `+ev.reads.map(r=>W(r.idx).id+' = '+(r.fresh?'新':'旧')).join('，'):'');
+  if(ev.t==='quietdone') return '在途的写全部送达，quiet 返回';
+  return '';
+}
+function whoText(ev){
+  if(ev.t==='ask') return `消费者 PE${P.wait.pe} 等 <b>${esc(W(P.wait.flag).id)}</b>，之后读 ${P.wait.reads.map(i=>esc(W(i).id)).join('、')}。`;
+  if(ev.t==='deliver') return '网络把一个在途的写送进目标内存。';
+  if(ev.t==='issue') return 'PE0 发出操作，直到下一个 quiet 或程序结束。';
+  if(ev.t==='quietdone') return 'quiet 等待在途的写。';
+  return '';
+}
+
+function render(){
+  const s=T.states[k], prev=k>0?T.states[k-1]:null, pend=pending(), q=pend?question(k):null;
+  $('#lab').classList.toggle('predicting',pend);
+  const landed=new Set(s.landed), fly=new Set(inflight(P,s).map(x=>x.idx));
+  const canNow=qNext()?new Set():new Set(legalNow(P,s.issuedSeg,landed));
+  const lastEv=prev?prev.ev:null, hit=lastEv&&lastEv.t==='deliver'?lastEv.w:null;
+  // ---- program of PE0
+  let issuedOps=-1; for(let j=0;j<P.ops.length;j++){ const seg=P.ops.slice(0,j).filter(o=>o.kind==='quiet').length; if(seg<=s.issuedSeg) issuedOps=j; }
+  let prog='';
+  P.ops.forEach((op,j)=>{
+    const ws=op.w||[], issued=j<=issuedOps;
+    const badge=ws.length?ws.map(i=>landed.has(i)?'<span class="badge done">已送达</span>':fly.has(i)?'<span class="badge fly">在途</span>':'<span class="badge">未发出</span>').join(' '):(issued?'':'<span class="badge">未发出</span>');
+    const waiting=op.kind==='quiet'&&s.sender==='quiet'&&P.quiets[s.issuedSeg]===j;
+    prog+=`<div class="op${ws.length?'':' ord'}${waiting?' wait':''}" data-op="${j}">${opText(op)} ${badge}</div>`;
+  });
+  const sender=s.sender==='start'?(s.issuedSeg<0?'PE0 尚未开始':'quiet 已返回'):s.sender==='quiet'?'PE0 停在 quiet，等在途的写':'PE0 的程序已发完';
+  // ---- network
+  const net=[...fly].map(i=>tag(i,canNow.has(i)?'can':'')).join('')||'<span class="empty">没有在途的写</span>';
+  // ---- memories
+  const pes=[...new Set(P.writes.map(w=>w.pe))].sort();
+  const readsShown=s.reads;
+  const staleSet=new Set((readsShown||[]).filter(r=>!r.fresh).map(r=>r.idx));
+  let mem='';
+  for(const pe of pes){
+    const cells=P.writes.filter(w=>w.pe===pe).map(w=>`<span class="cell ${role(w.idx)}${landed.has(w.idx)?' new':''}${hit===w.idx?' hit':''}${staleSet.has(w.idx)&&!landed.has(w.idx)?' stale':''}" data-m="${w.idx}">${esc(w.name)}<span class="v">${landed.has(w.idx)?'新':'旧'}</span></span>`).join('');
+    let cons='';
+    if(P.wait&&P.wait.pe===pe){
+      if(s.consumer==='idle') cons='消费者还没开始';
+      else if(s.consumer==='waiting') cons=`等待 ${esc(W(P.wait.flag).id)}…`;
+      else cons='看到旗标，读到 '+s.reads.map(r=>`${esc(W(r.idx).id)} = <span class="${r.fresh?'fresh':'old'}">${r.fresh?'新':'旧'}</span>`).join('，');
+      cons=`<div class="consumer">${cons}</div>`;
+    }
+    mem+=`<div class="pe"><div class="nm">PE${pe} 的对称内存</div><div class="cells">${cells}</div>${cons}</div>`;
+  }
+  $('#view').innerHTML=`<div class="board"><div><p class="sub">PE0 的程序</p><div class="prog">${prog}</div><div class="sender">${sender}</div></div>`+
+    `<div><p class="sub">在途的写${qNext()?'':' · 实线框 = 现在可送达'}</p><div class="net">${net}</div></div>`+
+    `<div><p class="sub">目标 PE</p><div class="mem">${mem}</div></div></div>`;
+  // ---- choices
+  choiceBox.innerHTML='';
+  const mk=(html,cls,fn)=>{const b=document.createElement('button');b.type='button';b.className='choice'+(cls?' '+cls:'');b.innerHTML=html;if(fn)b.addEventListener('click',fn);b.tabIndex=fn?0:-1;choiceBox.append(b);return b;};
+  if(q){
+    q.options.forEach(i=>mk(`<span class="box"></span>${esc(W(i).id)}`,'tog'+(sel.has(i)?' on':''),()=>{sel.has(i)?sel.delete(i):sel.add(i);render();}));
+    mk(sel.size?`确认（选了 ${sel.size} 个）`:'确认（一个都不选）','confirm',confirmGuess);
+  } else if(flash){
+    flash.q.options.forEach(i=>{ const inA=flash.q.answer.includes(i), inS=flash.sel.has(i);
+      mk(`<span class="box"></span>${esc(W(i).id)}`,'tog'+(inS?' on':'')+(inS&&inA?' good':'')+(inS&&!inA?' bad':'')+(!inS&&inA?' missed':'')); });
+  }
+  const evNext=k<last()?s.ev:null;
+  $('#choicesTitle').textContent=q?(q.kind==='ask'?'看到旗标后，哪些一定是新值？':'下一个送达的，可以是哪些？'):flash?(flash.ok?'预测正确':'答案（绿 = 应选）'):(pend||!lastEv||($('#predict').checked&&evNext)?'下一步':'刚才那一步');
+  $('#who').innerHTML=q?(whoText(s.ev)+(q.kind==='deliver'?' 选出<b>所有</b>合法候选。':' 选出所有在任何合法顺序下都读到新值的变量。')):
+    (flash?esc(evText(lastEv)):($('#predict').checked&&evNext?esc(whoText(evNext).replace(/<[^>]+>/g,''))+(evNext.t==='deliver'?' 只剩一个在途的写。':''):(lastEv?esc(evText(lastEv)):'尚未开始')));
+  // ---- calc: why, for the event just taken (never for the pending one)
+  let calc='';
+  if(pend){}
+  else if(lastEv&&lastEv.t==='deliver'){
+    calc+=`<div class="row"><b>第 ${k} 步</b>：在途的写里能送达的</div>`;
+    inflight(P,prev).forEach(x=>{ calc+=`<div class="row"><span class="m">${esc(W(x.idx).id)}</span>`+(x.blockers.length?`<span class="no">等 ${x.blockers.map(b=>esc(W(b.idx).id)+'（'+WHY[b.why]+'）').join('、')}</span>`:`<span class="yes">可以</span>`)+`</div>`; });
+  } else if(lastEv&&lastEv.t==='ask'){
+    const f=W(P.wait.flag);
+    calc+=`<div class="row"><b>第 ${k} 步</b>：是否 v <span class="ordc">≺</span> ${esc(f.id)}</div>`;
+    P.wait.reads.forEach(i=>{ const r=why(W(i),f); calc+=`<div class="row"><span class="m">${esc(W(i).id)}</span>`+(r?`<span class="yes">≺ ${esc(f.id)}：${WHY[r==='signal'?'signal':r].replace('它是这次 psig 的数据','是这次 psig 自己的数据')}</span>`:`<span class="no">与 ${esc(f.id)} 之间没有约束，可能旧</span>`)+`</div>`; });
+  } else if(lastEv) calc=`<div class="row"><b>第 ${k} 步</b>：${esc(evText(lastEv))}</div>`;
+  $('#calc').innerHTML=calc;
+  $('#bBack').disabled=k===0; $('#bNext').disabled=k>=last(); $('#bEnd').disabled=k>=last();
+  $('#bNext').textContent=q?'跳过，直接看答案 →':(flash&&qNext()?'继续 →':'下一步 →');
+  const st=$('#status'), where=`已执行 ${k}/${last()} 步`;
+  if(flash) st.innerHTML=(flash.ok===null?'已跳过':flash.ok?'<span class="good">✓ 对了</span>':'<span class="bad">✗ 不对</span>')+' · '+esc(flash.q.kind==='ask'?'一定新：'+(flash.q.answer.map(i=>W(i).id).join('、')||'没有'):'合法候选：'+flash.q.answer.map(i=>W(i).id).join('、'))+' · '+where;
+  else st.textContent=k>=last()?'结束 · '+where:where;
+  $('#score').textContent=score.n?`预测 ${score.ok}/${score.n}`:'';
+  requestAnimationFrame(drawWire);
+}
+function confirmGuess(){
+  if(!pending()) return;
+  const q=question(k), ans=new Set(q.answer), ok=sel.size===ans.size&&[...sel].every(i=>ans.has(i));
+  if(!seen.has(k)){ score.n++; if(ok) score.ok++; }
+  seen.add(k);
+  flash={q,sel:new Set(sel),ok}; sel=new Set(); k++; render();
+}
+function drawWire(){
+  const svg=$('#wire'); svg.innerHTML='';
+  if(k===0) return;
+  const ev=T.states[k-1].ev; if(!ev||ev.t!=='deliver') return;
+  const box=$('#lab').getBoundingClientRect();
+  const from=document.querySelector(`.prog [data-tag="${ev.w}"]`), to=document.querySelector(`[data-m="${ev.w}"]`);
+  if(!from||!to) return;
+  const a=from.getBoundingClientRect(), b=to.getBoundingClientRect();
+  const sideBySide=b.left>a.right;
+  const x1=sideBySide?a.right-box.left:a.left+a.width/2-box.left, y1=sideBySide?a.top+a.height/2-box.top:a.bottom-box.top;
+  const x2=sideBySide?b.left-box.left:b.left+b.width/2-box.left, y2=sideBySide?b.top+b.height/2-box.top:b.top-box.top;
+  const d=sideBySide?`M${x1},${y1} C${(x1+x2)/2},${y1} ${(x1+x2)/2},${y2} ${x2},${y2}`:`M${x1},${y1} C${x1},${(y1+y2)/2} ${x2},${(y1+y2)/2} ${x2},${y2}`;
+  svg.innerHTML=`<path d="${d}"/><circle cx="${x2}" cy="${y2}" r="3"/>`;
+}
+function stopPlay(){ if(timer){ clearTimeout(timer); timer=null; } }
+// with 先预测 on, steps that ask nothing play by themselves, one every 900 ms, up to the next question
+function autoPlay(){
+  stopPlay();
+  if(!$('#predict').checked||flash||k>=last()||question(k)) return;
+  timer=setTimeout(()=>{ timer=null; k++; render(); autoPlay(); },900);
+}
+function step(d){
+  stopPlay();
+  if(d>0&&flash&&qNext()){ flash=null; render(); return; }
+  if(d>0&&pending()){ const q=question(k); seen.add(k); flash={q,sel:new Set(),ok:null}; sel=new Set(); k++; render(); return; }   // skip: reveal, no score
+  if(d>0&&k<last()&&question(k)) seen.add(k);
+  flash=null; sel=new Set(); k=Math.max(0,Math.min(last(),k+d)); render();
+  if(d>0) autoPlay();
+}
+$('#bNext').addEventListener('click',()=>step(1));
+$('#bBack').addEventListener('click',()=>step(-1));
+$('#bReset').addEventListener('click',()=>{stopPlay();k=0;flash=null;sel=new Set();score={ok:0,n:0};seen=new Set();render()});
+$('#bEnd').addEventListener('click',()=>{stopPlay();for(let j=k;j<last();j++) if(question(j)) seen.add(j);flash=null;sel=new Set();k=last();render()});
+$('#predict').addEventListener('change',()=>{stopPlay();flash=null;sel=new Set();render()});
+document.addEventListener('keydown',e=>{ if(e.target.closest('input,textarea'))return; if(e.key==='ArrowRight')step(1); if(e.key==='ArrowLeft')step(-1); });
+window.addEventListener('resize',()=>requestAnimationFrame(drawWire));
+document.querySelectorAll('details').forEach(d=>d.addEventListener('toggle',()=>requestAnimationFrame(drawWire)));
+renderTex();
+load(PRESETS[0].src);
+</script>

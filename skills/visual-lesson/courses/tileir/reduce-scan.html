@@ -1,0 +1,725 @@
+<meta charset="utf-8">
+<title>Reduce 与 Scan</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Noto+Sans+SC:wght@400;500;700&family=Noto+Serif+SC:wght@600;900&display=swap">
+<style>
+/* Layout: one reading column (≤720px) interleaved with a wide "stage" (≤1080px); sticky top bar */
+/* Semantic colors: blue = input elements x, teal = partial results / outputs, yellow = the node being combined now,
+   red = rounding loss, green = correct */
+:root{
+  --bg:#f3f5f6; --panel:#ffffff; --stage:#e9eef1; --ink:#1a1e23; --muted:#5a6570; --line:#d3dae0;
+  --blue:#1b7aa0; --yellow:#a07400; --teal:#0d7c66; --red:#c0392b; --green:#3b8226; --brown:#985a1c;
+  --f-body:"Noto Sans SC", -apple-system, "PingFang SC", system-ui, sans-serif;
+  --f-head:"Noto Serif SC", "Songti SC", serif;
+  --f-mono:"JetBrains Mono", ui-monospace, Menlo, monospace;
+}
+@media (prefers-color-scheme: dark){ :root:not([data-theme="light"]){
+  --bg:#101317; --panel:#171b21; --stage:#0b0e11; --ink:#e7e5e0; --muted:#97a1ab; --line:#29303a;
+  --blue:#58c4dd; --yellow:#f0d25a; --teal:#5cd0b3; --red:#fc6255; --green:#83c167; --brown:#d1955b; color-scheme:dark } }
+:root[data-theme="dark"]{
+  --bg:#101317; --panel:#171b21; --stage:#0b0e11; --ink:#e7e5e0; --muted:#97a1ab; --line:#29303a;
+  --blue:#58c4dd; --yellow:#f0d25a; --teal:#5cd0b3; --red:#fc6255; --green:#83c167; --brown:#d1955b; color-scheme:dark }
+
+body{background:var(--bg);color:var(--ink);font-family:var(--f-body);font-size:16px;line-height:1.75;
+  padding-left:max(16px, env(safe-area-inset-left, 0px));padding-right:max(16px, env(safe-area-inset-right, 0px))}
+body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top, 0px);z-index:10;background:var(--bg)}
+.top{position:sticky;top:env(safe-area-inset-top, 0px);z-index:5;background:var(--bg);border-bottom:1px solid var(--line);
+  display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;justify-content:space-between;padding-block:10px;max-width:1080px;margin:0 auto}
+.crumb{font-size:13px;color:var(--muted);letter-spacing:.04em}
+.crumb b{color:var(--ink);font-weight:500}
+main{max-width:1080px;margin:0 auto;padding-block:8px 80px}
+.col{max-width:720px;margin:0 auto}
+.kicker{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--blue);margin:40px 0 4px}
+h1{font-family:var(--f-head);font-weight:900;font-size:clamp(30px,5vw,44px);line-height:1.2;margin:0 0 12px;text-wrap:balance}
+h2{font-family:var(--f-head);font-weight:600;font-size:22px;margin:48px 0 8px;text-wrap:balance}
+h3{font-size:12px;font-weight:500;letter-spacing:.1em;color:var(--muted);margin:0 0 8px}
+p{margin:10px 0}
+.lede{font-size:18px;color:var(--muted)}
+code,.mono{font-family:var(--f-mono);font-size:.9em}
+.tex.display{display:block;overflow-x:auto;padding:6px 0;margin:6px 0;font-size:1.12em}
+math{font-family:"STIX Two Math","Cambria Math","Latin Modern Math",math}
+.k-blue{color:var(--blue)} .k-yellow{color:var(--yellow)} .k-teal{color:var(--teal)} .k-red{color:var(--red)}
+.takeaway{border-top:2px solid var(--ink);border-bottom:1px solid var(--line);padding:10px 0;margin:24px 0;font-weight:500}
+pre.code{font-family:var(--f-mono);font-size:13px;line-height:1.6;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 12px;overflow-x:auto}
+ul.plain{padding-left:1.2em;margin:8px 0} ul.plain li{margin:4px 0}
+.loadrow{margin:12px 0 4px}
+
+details.more{margin:10px 0;border-left:1px solid var(--line);padding-left:14px}
+details.more>summary{cursor:pointer;list-style:none;color:var(--blue);font-weight:500;font-size:15px;padding:2px 0;display:flex;gap:8px;align-items:baseline}
+details.more>summary::-webkit-details-marker{display:none}
+details.more>summary::before{content:"+";font-family:var(--f-mono);color:var(--muted);width:1ch;flex:none}
+details.more[open]>summary::before{content:"−"}
+details.more>summary:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+details.more>.body{padding:2px 0 6px}
+details.more>.body>p:first-child{margin-top:4px}
+details.more details.more>summary{font-size:14.5px}
+.treebtns{display:flex;gap:6px}
+
+.stage{background:var(--stage);border:1px solid var(--line);border-radius:14px;padding:18px;margin:24px 0;position:relative}
+.stage-head{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:14px}
+.chip{font:inherit;font-size:13px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:4px 10px;cursor:pointer}
+.chip[aria-pressed="true"]{border-color:var(--blue);color:var(--blue)}
+.chip:focus-visible,.btn:focus-visible,.choice:focus-visible,input:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+#presets{display:flex;flex-wrap:wrap;gap:6px}
+#custom{display:flex;gap:6px;flex:1 1 260px;min-width:0}
+#custom input{flex:1;min-width:0;font-family:var(--f-mono);font-size:13px;padding:4px 8px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--ink)}
+.err{color:var(--red);font-size:13px;margin:0 0 10px}
+.pane{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px;min-width:0}
+.lab{display:grid;grid-template-columns:minmax(0,1fr) 290px;gap:14px;align-items:start}
+@media (max-width:760px){.lab{grid-template-columns:minmax(0,1fr)}}
+.stack{display:grid;gap:12px}
+.scroll{overflow-x:auto}
+.choices{display:grid;gap:6px}
+.choice{font:inherit;font-size:13.5px;text-align:left;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:5px 10px;cursor:default}
+.predicting .choice{cursor:pointer}
+.predicting .choice:hover{border-color:var(--yellow)}
+.choice.good{border-color:var(--green);box-shadow:0 0 0 2px var(--green)}
+.choice.bad{border-color:var(--red);box-shadow:0 0 0 2px var(--red)}
+.choice code{font-size:12.5px}
+.controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:16px}
+.btn{font:inherit;font-size:14px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:5px 12px;cursor:pointer}
+.btn.primary{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.btn:disabled{opacity:.4;cursor:default}
+.toggle{display:flex;gap:6px;align-items:center;font-size:14px;margin-left:4px}
+.status{flex:1 1 220px;font-size:14px;color:var(--muted);min-width:0}
+.status .good,.side .good{color:var(--green)} .status .bad,.side .bad{color:var(--red)}
+.score{font-family:var(--f-mono);font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
+
+/* IR listing */
+.listing{font-family:var(--f-mono);font-size:12.5px;line-height:1.55;white-space:pre;width:max-content;min-width:100%}
+.listing .hid{color:var(--yellow)}
+.listing .cm{color:var(--muted)}
+/* tiles */
+.tgrid{display:inline-grid;gap:3px;padding:3px}
+.tc{min-width:34px;height:28px;padding:0 4px;border:1px solid var(--line);border-radius:6px;display:grid;place-items:center;font-family:var(--f-mono);font-size:12px;background:var(--panel);white-space:nowrap}
+.tc.in{color:var(--blue)}
+.tc.out{color:var(--teal)}
+.tc.focus{border-color:var(--yellow)}
+.tc.cover{background:color-mix(in oklab, var(--yellow) 20%, var(--panel))}
+.tc.unk{color:var(--muted)}
+.tc.idx{color:var(--muted);border-style:dashed}
+.trow{display:flex;gap:14px;flex-wrap:wrap;align-items:flex-start}
+.tlab{font-size:11.5px;color:var(--muted);font-family:var(--f-mono);margin:2px 0}
+/* trees */
+.tree{display:block}
+.tree .edge{stroke:var(--line);stroke-width:1.5;fill:none}
+.tree .edge.on{stroke:var(--teal)}
+.tree .edge.now{stroke:var(--yellow);stroke-width:2}
+.tree rect{fill:var(--panel);stroke:var(--line);stroke-width:1}
+.tree .leaf rect{stroke:var(--blue)}
+.tree .leaf text{fill:var(--blue)}
+.tree .ident rect{stroke:var(--muted);stroke-dasharray:3 2}
+.tree .ident text{fill:var(--muted)}
+.tree .node.on rect{stroke:var(--teal);stroke-width:1.5}
+.tree .node.on text{fill:var(--teal)}
+.tree .node.off rect{stroke-dasharray:3 3}
+.tree .node.off text{fill:var(--muted)}
+.tree .node.now rect{stroke:var(--yellow);stroke-width:2.5}
+.tree .node.now text{fill:var(--yellow)}
+.tree .node.lossy.on rect{stroke:var(--red)}
+.tree text{font-family:var(--f-mono);font-size:12px;text-anchor:middle;dominant-baseline:central}
+.tree .sub{font-size:10px;fill:var(--muted)}
+.tname{font-size:12px;color:var(--muted);margin:6px 0 0}
+.side{font-size:14px;display:grid;gap:10px}
+.side .sec{border-top:1px solid var(--line);padding-top:8px}
+.side .sec:first-child{border-top:0;padding-top:0}
+.side code{font-size:12px;overflow-wrap:anywhere}
+
+.prereq{font-size:13px;color:var(--muted);margin:-2px 0 0}
+.prereq:empty{display:none}
+.prereq a,.dag a{color:var(--blue)}
+.dag{margin-top:56px;border-top:1px solid var(--line);padding-top:14px;display:grid;gap:6px;font-size:13px;color:var(--muted)}
+.dag .row{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline}
+.dag .lbl{min-width:3.5em}
+.dag .none{opacity:.7}
+@media (prefers-reduced-motion: reduce){*{animation:none!important;transition:none!important}}
+p code,li code,.body code{overflow-wrap:anywhere}
+</style>
+
+<div class="top">
+  <div class="crumb">Tile IR 课程 · <b>Reduce 与 Scan</b></div>
+  <div class="treebtns"><button class="chip" id="openAll">全部展开</button><button class="chip" id="closeAll">全部收起</button></div>
+</div>
+
+<main>
+<div class="col">
+  <p class="kicker">CUDA Tile IR · Operations</p>
+  <h1>Reduce 与 Scan：组合区域、identity 与求值顺序</h1>
+  <p class="lede">一次 <code>reduce</code> 沿某一维把一行元素用一个组合函数 f 合成一个值，<code>scan</code> 则保留每一个前缀。规范只给出 f 和 identity，不规定按什么顺序组合。这一课在不同的组合树上一步步计算，看顺序什么时候无关紧要，什么时候会改变 f32 的结果。</p>
+  <p class="prereq"><!--PREREQ--><!--/PREREQ--></p>
+
+  <h2>问题：一行 8 个数，先加哪两个？</h2>
+  <p>本课用到的值都是 <b>tile</b>（Tile IR 另有 view、token 等其他种类的值）：不可变的 N 维标量数组，它的 rank、shape 和元素类型都写在类型里。<code>tile&lt;4x8xf32&gt;</code> 是 4 行 8 列的 f32 矩阵，rank 0 的 <code>tile&lt;f32&gt;</code> 就是一个标量。一个 kernel 处理的是整块 tile，而不是单个元素。</p>
+  <p>求一个 <code>tile&lt;4x8xf32&gt;</code> 每一行的和，是 softmax、LayerNorm 这类 kernel 里最常见的一步。写成串行循环，每行要做 7 次彼此依赖的加法：</p>
+  <div class="tex display">\color{#000003}{s} = ((((((\color{#000001}{x_0} + \color{#000001}{x_1}) + \color{#000001}{x_2}) + \color{#000001}{x_3}) + \color{#000001}{x_4}) + \color{#000001}{x_5}) + \color{#000001}{x_6}) + \color{#000001}{x_7}</div>
+  <p>两两相加的树则只有 3 层：先 4 对，再 2 对，再 1 对。并行硬件显然想要后者：</p>
+  <div class="tex display">\color{#000003}{s} = \big((\color{#000001}{x_0}+\color{#000001}{x_1}) + (\color{#000001}{x_2}+\color{#000001}{x_3})\big) + \big((\color{#000001}{x_4}+\color{#000001}{x_5}) + (\color{#000001}{x_6}+\color{#000001}{x_7})\big)</div>
+  <p>对实数，两种写法相等，因为加法满足结合律和交换律。但 f32 加法每一步都要舍入，结合律并不精确成立。于是 IR 的设计者必须表态：程序里写的“求和”到底指哪一种括号方式？</p>
+  <p>Tile IR 的回答是：不指定。<code>reduce</code> 和 <code>scan</code> 只携带一个组合函数和一个 identity，具体的组合顺序交给实现选择。reduce 和 scan 作为整个数组上的运算符，早在 Iverson 的 APL 里就有（<code>/</code> 与 <code>\</code>）；Blelloch 在 1989 年的论文 <i>Scans as Primitive Parallel Operations</i> 和 1990 年的 <i>Prefix Sums and Their Applications</i> 里把 scan 当作并行算法的基本原语，前提是组合函数满足结合律。</p>
+
+  <h2>reduce：组合区域与 identity</h2>
+  <p>规范 Operations 一章里的例子，把一个 <code>tile&lt;8xf32&gt;</code> 沿 dim 0 求和：</p>
+<pre class="code">%0 = reduce %input dim=0 identities=[0.000000e+0 : f32] : tile&lt;8xf32&gt; -&gt; tile&lt;f32&gt;
+  (%lhs: tile&lt;f32&gt;, %rhs: tile&lt;f32&gt;) {
+    %add_result = addf %lhs, %rhs : tile&lt;f32&gt;
+    yield %add_result : tile&lt;f32&gt;
+  }</pre>
+  <p>它由三部分组成：</p>
+  <ul class="plain">
+    <li><b>dim</b>：沿哪一维归约。所有输入 tile 形状相同；输出在其余各维与输入一致，被归约的那一维<b>去掉</b>。所以 1 维输入得到 rank-0 的 tile。</li>
+    <li><b>组合区域</b>（region，花括号里的一段 IR，写法类似一个匿名函数）：它就是组合函数 f。块参数是 rank-0 的标量 tile，元素类型与输入一致；<code>yield</code> 交出组合结果。</li>
+    <li><b>identities</b>：每个输入一个常量，元素类型与输入一致，记作 e。哪个值正确取决于 f：求和取 0，求 min 取 +inf。</li>
+  </ul>
+  <p>记 f 为 <span class="tex">\oplus</span>。沿 dim=1 归约一个 R×C 的 tile，就是对每一行</p>
+  <div class="tex display">\color{#000003}{y_i} = \color{#000001}{x_{i,0}} \oplus \color{#000001}{x_{i,1}} \oplus \cdots \oplus \color{#000001}{x_{i,C-1}},\qquad \texttt{tile}\langle R{\times}C\rangle \xrightarrow{\ \text{dim}=1\ } \texttt{tile}\langle R\rangle,\qquad e \oplus x = x \oplus e = x</div>
+  <p>这个式子没有括号，也没有规定元素的先后。规范的说法是：reduce 假定组合函数满足结合律和交换律，因此实现可以选择任何合法的求值策略，包括并行策略；确切的求值顺序是<b>实现定义的</b>（implementation-defined），但同一个 kernel 在同一个设备上多次运行，结果是确定的。规范还写明，正因为满足结合律和交换律，f 的每个参数都可能是输入元素、identity，或者已经组合出的部分结果。</p>
+  <details class="more"><summary>组合区域里不能有内存副作用</summary><div class="body">
+    <p>规范规定 reduce 的区域里只允许没有内存作用的操作。reduce 自身是否有作用，完全取决于区域里的操作。</p>
+    <p>理由可以从“顺序由实现定义”推出（推断）：f 被调用几次、以什么顺序、在哪些部分结果上调用，程序都看不到。如果 f 能写内存，这些看不到的选择就会变成可观察的行为。</p>
+  </div></details>
+  <details class="more"><summary>一共有多少棵不同的组合树</summary><div class="body">
+    <p>这里数的是<b>组合树</b>：n 个元素恰好用 n−1 次 f 合成一个值，不插入 identity；f(a,b) 与 f(b,a) 算同一棵树；互不依赖的调用谁先执行也不区分。只用结合律、元素保持次序时，树的个数是括号方式数 Catalan 数 <span class="tex">C_{n-1}</span>；再允许交换，就是叶子带标号、左右子树不分次序的满二叉树个数 <span class="tex">T_n</span>：</p>
+    <div class="tex display">C_{n-1} = \frac{1}{n}\binom{2n-2}{n-1},\qquad T_n = (2n-3)!! = 1\cdot 3\cdot 5\cdots(2n-3)</div>
+    <p>n = 8 时 <span class="tex">C_7 = 429</span>，<span class="tex">T_8 = 13!! = 135135</span>。如果把 f(a,b) 和 f(b,a) 也算作不同，每棵有序树的叶子可以任意排列，个数是 <span class="tex">8!\cdot C_7 = 17297280</span>；允许插入 identity 的话，树的个数没有上界。递推 <span class="tex">T_{n+1} = (2n-1)\,T_n</span> 来自：第 n+1 个叶子可以挂到已有树 2n−1 条边（含根上方）中的任意一条上。</p>
+    <p>结合律和交换律保证这 135135 棵树在实数上给出同一个值，所以规范可以不指定选哪一棵。</p>
+  </div></details>
+  <details class="more"><summary>为什么允许实现自选顺序</summary><div class="body">
+    <p>规范的注解是：结合律和交换律允许编译器重组 f 的调用，在 GPU 上实现高效的并行归约。量化地看，左折叠是一条依赖链，长度 n−1；两两树的深度只有 <span class="tex">\lceil \log_2 n \rceil</span>。n = 8 时是 7 对 3。</p>
+    <p>不指定顺序，同一份 IR 就能按 tile 大小和目标架构换成不同的树；作为代价，程序不能依赖任何一棵特定的树。规范给出的补偿是确定性：同一个 kernel 在同一个设备上重复运行，结果相同。reduce 和 scan 两节没有承诺不同设备之间结果相同；跨设备的行为属于 Stability 一章，本课没有核对。</p>
+  </div></details>
+
+  <h2>scan：保留每一个前缀</h2>
+  <p><code>scan</code> 用同样的组合区域和 identity，计算沿 dim 的<b>包含式</b>前缀，输出形状与输入相同。规范用递推式定义每一个结果：</p>
+  <div class="tex display">\color{#000003}{r[0]} = f(e,\ \color{#000001}{X[0]}),\qquad \color{#000003}{r[j]} = f(\color{#000003}{r[j-1]},\ \color{#000001}{X[j]})</div>
+  <p>也就是 <span class="tex">\color{#000003}{r[j]} = \mathrm{fold}(f, e, (\color{#000001}{X[0]},\ldots,\color{#000001}{X[j]}))</span>。<code>reverse=true</code> 时前缀按下标递减的方向取，设该维长度为 N：</p>
+  <div class="tex display">\color{#000003}{r_{\text{rev}}[j]} = \mathrm{fold}\big(f,\ e,\ (\color{#000001}{X[N-1]},\ldots,\color{#000001}{X[j]})\big)</div>
+  <p>规范的例子是沿 dim 1 的前缀积：</p>
+<pre class="code">%result = scan %input dim=1 reverse=false identities=[1.0 : f32] : tile&lt;8x16xf32&gt; -&gt; tile&lt;8x16xf32&gt;
+(%lhs: tile&lt;f32&gt;, %rhs: tile&lt;f32&gt;) {
+  %prod = mulf %lhs, %rhs rounding&lt;nearest_even&gt;: tile&lt;f32&gt;
+  yield %prod : tile&lt;f32&gt;
+}</pre>
+  <p>递推式是结果的<b>定义</b>，不是执行顺序。scan 的求值顺序同样由实现定义、在同一设备上确定；f 的参数可以是输入元素、identity，或者部分结果。</p>
+  <details class="more"><summary>scan 目前只支持单个 tile 输入</summary><div class="body">
+    <p>scan 的签名和 reduce 一样是变长的：多个 operands、每个一个 identity、组合区域取 2N 个块参数。但规范在 scan 一节有一条警告：scan 目前被限制为只支持单个 tile 输入。</p>
+    <p>所以像“带下标的前缀最大值”这样需要两个操作数一起前进的 scan，目前不能直接写成一条 scan（推断）。reduce 没有这条限制，下面的 argmax 实验就用到多操作数 reduce。</p>
+  </div></details>
+
+  <h2>实验台</h2>
+  <p>默认例子是一个 4×8 的 f32 tile 沿 dim=1 求和，元素都是小整数。实验台为第 0 行画出一棵两两组合的树：叶子是输入元素，每个内部结点是一次 f 的调用。要回答的问题是：输出是什么类型，树上每个结点的值是多少。其余各行按同一棵树一并算出。</p>
+  <p>实验台是本课的模型：它选定几棵具体的组合树（左折叠、两两树、交错分组），而规范只说顺序由实现定义，并不规定真实实现用哪一棵。f32 加法按 IEEE 754 的就近舍入（ties to even）计算，规范的 addf 带一个可选的 rounding 属性，例子里没写时实际用的舍入方式本课不作断言。IR 清单里，规范例子之外的部分标注为示意。</p>
+</div>
+
+<section class="stage" id="lab" aria-label="Reduce 与 Scan 实验台">
+  <div class="stage-head">
+    <div role="group" aria-label="预设" id="presets"></div>
+    <form id="custom"><input id="customInput" aria-label="自定义：运算 选项 : 数据" spellcheck="false"><button class="chip" type="submit">载入</button></form>
+  </div>
+  <p class="err" id="err" hidden></p>
+  <div class="lab">
+    <div class="stack">
+      <div class="pane"><h3 id="irTitle">IR</h3><div class="scroll"><div class="listing" id="listing"></div></div></div>
+      <div class="pane"><h3>输入 X（蓝）· 黄框 = 画树的那一行 · 黄底 = 当前结点覆盖的元素</h3><div class="scroll" id="input"></div></div>
+      <div class="pane"><h3>组合树（本课模型）· 虚线框 identity · 黄 = 下一次调用 f · 青 = 部分结果 · 红框 = 发生了舍入</h3><div class="scroll" id="trees"></div></div>
+      <div class="pane"><h3>输出（青）</h3><div class="scroll" id="output"></div></div>
+    </div>
+    <div class="pane side" id="side"></div>
+  </div>
+  <div class="controls">
+    <button class="btn" id="bReset" title="重置">⟲</button>
+    <button class="btn" id="bBack" title="上一步 (←)">← 上一步</button>
+    <button class="btn primary" id="bNext" title="下一步 (→)">下一步 →</button>
+    <button class="btn" id="bEnd">到结尾</button>
+    <label class="toggle"><input type="checkbox" id="predict" checked> 先预测</label>
+    <span class="status" id="status" aria-live="polite"></span>
+    <span class="score" id="score"></span>
+  </div>
+</section>
+
+<div class="col">
+  <p>默认例子的结论：输出是 <code>tile&lt;4xf32&gt;</code>，第 0 行 <span class="tex">3,1,4,1,5,9,2,6</span> 在两两树上先得到 4、5、14、8，再得到 9、22，根是 31。元素都是小整数，每一步加法都精确，所以换成左折叠或任何一棵树，结果都是 31。</p>
+
+  <h2>实验一：dim=0 与 dim=1</h2>
+  <p>同一个 4×8 tile 改为沿 dim=0 归约。输出是什么类型？第 0 列的树长什么样？</p>
+  <div class="loadrow"><button class="chip" data-load="1">在实验台载入实验一</button></div>
+  <p>被归约的是行这一维，去掉它剩下 8 列，输出是 <code>tile&lt;8xf32&gt;</code>，每个元素是一列的和。第 0 列只有 4 个元素 3、5、2、3，两两树只有两层：先得 8 和 5，根是 13。归约哪一维决定的是“哪些元素进同一棵树”，树的个数等于输出的元素个数：</p>
+  <div class="tex display">\texttt{tile}\langle 4{\times}8\rangle \xrightarrow{\ \text{dim}=0\ } \texttt{tile}\langle 8\rangle\ (\text{8 棵 4 叶树}),\qquad \texttt{tile}\langle 4{\times}8\rangle \xrightarrow{\ \text{dim}=1\ } \texttt{tile}\langle 4\rangle\ (\text{4 棵 8 叶树})</div>
+
+  <h2>实验二：f32 舍入让顺序变得可见</h2>
+  <p>本课构造的例子：<code>tile&lt;4xf32&gt;</code> 的元素是 <span class="tex">[10^8,\ 1,\ -10^8,\ 1]</span>，实数和是 2。实验台在三棵树上各算一遍：从 identity 开始的左折叠（4 次调用 f，第一次是 <span class="tex">e \oplus x_0</span>）、两两树，以及交错分组 <span class="tex">(x_0 \oplus x_2) \oplus (x_1 \oplus x_3)</span>。问题：三个结果是否相同？</p>
+  <p>预测之前需要知道 f32 在 <span class="tex">10^8</span> 附近的精度。f32 的有效数字有 24 位（23 位尾数加隐含的 1），落在 <span class="tex">[2^e, 2^{e+1})</span> 里的数相邻间距是 <span class="tex">2^{e-23}</span>：</p>
+  <div class="tex display">2^{26} = 67108864 \le 10^8 &lt; 2^{27}\ \Longrightarrow\ \text{间距} = 2^{26-23} = 8</div>
+  <p>也就是说，这一带的 f32 只能表示 8 的倍数，<span class="tex">10^8</span> 本身恰好可以表示。</p>
+  <div class="loadrow"><button class="chip" data-load="2">在实验台载入实验二</button></div>
+  <p>三个结果互不相同。只有交错分组碰巧每一步都精确，得到实数和 2，但它和另两棵一样，只是实现可以选择的一种顺序：</p>
+  <ul class="plain">
+    <li><b>左折叠</b>：<span class="tex">0 \oplus 10^8 = 10^8</span>；<span class="tex">10^8 + 1 = 100000001</span> 舍入到最近的 8 的倍数，<span class="k-red">回到</span> <span class="tex">10^8</span>，这个 1 丢了；再加 <span class="tex">-10^8</span> 得 0，加 1 得 <b class="k-teal">1</b>。</li>
+    <li><b>两两树</b>：<span class="tex">10^8+1 \to 10^8</span>，<span class="tex">-10^8+1 = -99999999 \to -10^8</span>，两个 1 都丢了，根是 <b class="k-teal">0</b>。</li>
+    <li><b>交错分组</b>：先让两个大数相消得 0，再算 1+1=2，根是 <b class="k-teal">2</b>，每一步都精确。</li>
+  </ul>
+  <p>这三棵树都是实现可以合法选择的顺序（第三棵用到了交换律，叶子次序变了）。规范假定 f 满足结合律和交换律，而 f32 的 addf 并不精确满足，规范自己的例子却正是 addf 求和。对这种情形，reduce 一节只给出两条保证：顺序由实现定义；同一设备上重复运行结果相同。它没有说会得到哪一个值。所以对浮点 reduce，程序只能依赖“误差在某种舍入分析的范围内”，不能依赖逐位相同的结果（推断）。</p>
+  <details class="more"><summary>为什么 −99999999 舍入到 −10<sup>8</sup></summary><div class="body">
+    <p>负数的间距与它的绝对值相同。<span class="tex">99999999</span> 两侧可表示的 8 的倍数是 <span class="tex">99999992</span> 和 <span class="tex">10^8</span>，距离分别是 7 和 1，就近舍入取 <span class="tex">10^8</span>。同理 <span class="tex">100000001</span> 两侧是 <span class="tex">10^8</span> 和 <span class="tex">100000008</span>，距离 1 和 7。</p>
+    <p>实验台用 JavaScript 的 <code>Math.fround</code> 模拟：先用 f64 精确算出两个 f32 之和，再就近舍入到 f32。两个 f32 的和在 f64 里总是精确的，所以这等于一次正确舍入的 f32 加法。</p>
+  </div></details>
+
+  <h2>实验三：多操作数 reduce（argmax）</h2>
+  <p>reduce 可以同时归约多个形状相同的 tile。求一行的最大值<b>和它的下标</b>，就把值 tile 和一个 <code>iota</code> 生成的下标 tile <span class="tex">[0,1,\ldots,7]</span> 一起交给 reduce。本课构造的值是 <span class="tex">[3,7,2,7,5,1,7,4]</span>，最大值 7 出现了三次。问题：结果有几个、各是什么类型？组合区域有几个块参数，按什么顺序排列？每个结点保留哪一对 (值, 下标)？</p>
+  <div class="loadrow"><button class="chip" data-load="3">在实验台载入实验三</button></div>
+  <p>N 个输入就有 N 个输出，每个都去掉被归约的维：这里是一个 <code>tile&lt;f32&gt;</code> 和一个 <code>tile&lt;i32&gt;</code>。组合区域接收 <span class="tex">2N = 4</span> 个块参数，规范规定它们按操作数分组：</p>
+  <div class="tex display">[\,\color{#000001}{v}_{\text{lhs}},\ \color{#000001}{v}_{\text{rhs}},\ \color{#000003}{i}_{\text{lhs}},\ \color{#000003}{i}_{\text{rhs}}\,] = [\text{op}_0\text{\_lhs},\ \text{op}_0\text{\_rhs},\ \text{op}_1\text{\_lhs},\ \text{op}_1\text{\_rhs}]</div>
+  <p>区域对每个操作数交出一个组合值。本课的组合函数是</p>
+  <div class="tex display">(v_a, i_a) \oplus (v_b, i_b) = \begin{cases} (v_a, i_a) &amp; v_a &gt; v_b \ \text{或}\ (v_a = v_b \wedge i_a &lt; i_b)\\ (v_b, i_b) &amp; \text{否则}\end{cases},\qquad e = (-\infty,\ 2^{31}-1)</div>
+  <p>值相等时取较小的下标。两两树上的结果是 <span class="tex">(7, 1)</span>，第一次出现的最大值；在 <span class="tex">(7,1)\oplus(7,3)</span> 和根结点 <span class="tex">(7,1)\oplus(7,6)</span> 两处，正是这条平局规则在起作用。</p>
+  <details class="more"><summary>平局规则为什么不能写成“保留左边”</summary><div class="body">
+    <p>“值相等时保留 lhs”不满足交换律：<span class="tex">(7,1)\oplus(7,3)=(7,1)</span>，而 <span class="tex">(7,3)\oplus(7,1)=(7,3)</span>。实现可以按任意顺序把部分结果放进 lhs 或 rhs，于是下标会随实现的选择而变。“取较小下标”等于在全序 <span class="tex">(v\uparrow,\ i\downarrow)</span> 上取最大，结合律和交换律都成立；identity 的下标取 <span class="tex">2^{31}-1</span>，任何真实下标都比它小，<span class="tex">e\oplus x = x</span> 对值为 <span class="tex">-\infty</span> 的元素也成立。</p>
+    <p>值里如果有 NaN，全序就不存在了。用 <code>cmpf</code> 的 ordered 比较，NaN 参与的比较都为假，组合结果又会依赖参数顺序（推断）。</p>
+  </div></details>
+  <details class="more"><summary>2N 个块参数的顺序</summary><div class="body">
+    <p>规范的原文规则：区域必须接收 2N 个参数，按操作数顺序绑定为 <code>[op_0_lhs, op_0_rhs, op_1_lhs, op_1_rhs, ...]</code>，每一对 <code>(op_i_lhs, op_i_rhs)</code> 对应第 i 个输入 tile；identities 的第 i 个对应 operands 的第 i 个。块参数都是 rank-0 tile，元素类型与对应的输入一致。</p>
+    <p>注意它不是 <code>[lhs 的所有操作数, rhs 的所有操作数]</code>。按后者的习惯写 argmax，<code>%v_rhs</code> 实际会绑定到 lhs 的下标上，类型检查也会失败（f32 对 i32）。</p>
+    <p>规范的两个 reduce 例子都只有一个操作数；实验台里多操作数 reduce 的写法（多个结果的语法、区域的写法）是按上面的规则写的示意。</p>
+  </div></details>
+
+  <h2>实验四：scan 与 reverse=true</h2>
+  <p>一个 2×8 的 f32 tile 沿 dim=1 做前缀和。问题：输出是什么类型？第 0 行的每个 <span class="tex">r[j]</span> 是多少？实验台按定义的递推画出一条链，每个内部结点都是一个输出元素。</p>
+  <div class="loadrow"><button class="chip" data-load="4">在实验台载入实验四（正向）</button></div>
+  <p>输出与输入同形，<code>tile&lt;2x8xf32&gt;</code>。第 0 行 <span class="tex">[2,7,1,8,2,8,1,8]</span> 的前缀和是 <span class="tex">[2,9,10,18,20,28,29,37]</span>：最后一个元素就是 reduce 的结果，前面每一个都是 reduce 树里被丢掉的中间值。</p>
+  <p>同一个 tile 改成 <code>reverse=true</code>。这次 <span class="tex">r[0]</span> 等于什么？</p>
+  <div class="loadrow"><button class="chip" data-load="5">在实验台载入实验四（reverse）</button></div>
+  <p>链从下标 7 开始往回走，<span class="tex">r[7] = e \oplus X[7] = 8</span>，<span class="tex">r[0]</span> 最后算出，是整行之和 37。结果是 <span class="tex">[37,35,28,27,19,17,9,8]</span>，即后缀和。</p>
+
+  <h2>小结</h2>
+  <p class="takeaway">reduce 和 scan 只规定组合函数 f 和 identity，不规定组合树。f 满足结合律和交换律时，任何树都给出同一个值；f32 加法不精确满足，不同的合法树就可能给出不同的值，规范只保证同一设备上结果确定。</p>
+  <div class="tex display">\text{reduce}: \text{去掉第 dim 维},\qquad \text{scan}: r[j] = \mathrm{fold}(f, e, X[0..j]),\qquad \text{区域}: 2N \text{ 个块参数 } [\text{op}_0^{l}, \text{op}_0^{r}, \text{op}_1^{l}, \ldots]</div>
+  <p>四个实验分别对应：dim 决定哪些元素进同一棵树（实验一）、舍入让顺序变得可见（实验二）、多操作数与 2N 块参数（实验三）、前缀与方向（实验四）。</p>
+
+  <h2>接下来</h2>
+  <p>本课的 reduce 和 scan 作用在已经算出来的 tile 值上。tile 怎样从全局内存里读进来，见 Tensor View 与 Partition View。一条 reduce 只归约它的输入 tile；要归约的数据如果跨越多次加载（例如 K 维很长的点积），就要用循环把部分结果带过每一次迭代，见 循环携带值与分块 GEMM。多个 tile block 各自的部分结果要合并，就涉及块与块之间的通信，见 Happens-Before 与跨块同步。</p>
+
+  <!-- generated by courses/build_nav.py from the course manifest; do not hand-edit -->
+  <nav class="dag" aria-label="课程图"><!--DAGNAV--><div class="row"><span class="lbl">前置</span><span class="none">无，可以直接开始</span></div><div class="row"><span class="lbl">后续</span><span class="none">暂无</span></div><div class="row"><span class="lbl">课程图</span><a href="https://claude.ai/artifact/P6bRuZv252BbRi3M7QFpPj">Tile IR 课程</a></div><!--/DAGNAV--></nav>
+</div>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
+<script id="logic">
+// ---- pure logic: no DOM. reduce / scan as explicit combine trees, f32 modeled with Math.fround ----
+const F32=Math.fround, IMAX=2147483647;
+const OPS={
+  sum:{id:0, f:(a,b)=>F32(a+b)},
+  argmax:{id:[-Infinity,IMAX], f:(a,b)=>(a[0]>b[0]||(a[0]===b[0]&&a[1]<b[1]))?a:b},
+};
+OPS.scan=OPS.sum;
+function fmt(v){
+  if(Array.isArray(v)) return `(${fmt(v[0])}, ${v[1]===IMAX?'MAX':v[1]})`;
+  if(v===Infinity) return '+∞'; if(v===-Infinity) return '−∞';
+  if(Object.is(v,-0)) return '−0';
+  const s=String(v); return s.startsWith('-')?'−'+s.slice(1):s;
+}
+const same=(a,b)=>Array.isArray(a)?(a[0]===b[0]&&a[1]===b[1]):Object.is(a,b)||a===b;
+
+function parseInput(src){
+  const m=/^\s*(sum|argmax|scan)\b([^:]*):(.*)$/i.exec(src);
+  if(!m) throw new Error('格式是“运算 选项 : 数据”，例如 sum dim=1 order=pair : 3,1,4,1 / 5,9,2,6；运算可选 sum、argmax、scan');
+  const op=m[1].toLowerCase(); let opts=m[2];
+  const cfg={op,dim:null,order:op==='scan'?'left':'pair',rev:false};
+  opts=opts.replace(/dim\s*=\s*(\d+)/i,(_,d)=>{cfg.dim=+d;return ' '});
+  opts=opts.replace(/order\s*=\s*(pair|left|all)/i,(_,o)=>{cfg.order=o.toLowerCase();return ' '});
+  opts=opts.replace(/\brev(erse)?\b/i,()=>{cfg.rev=true;return ' '});
+  if(opts.trim()) throw new Error(`看不懂的选项：“${opts.trim()}”；可选 dim=N、order=pair|left|all、rev`);
+  const rows=m[3].split('/').map(r=>r.trim()).filter(Boolean).map(r=>r.split(/[\s,]+/).filter(Boolean).map(t=>{
+    const v=/^[-−]?inf$/i.test(t)?(t[0]==='-'||t[0]==='−'?-Infinity:Infinity):Number(t);
+    if(Number.isNaN(v)) throw new Error(`“${t}”不是数；NaN 也不接受（它让组合函数失去结合律）`); return F32(v); }));
+  if(!rows.length) throw new Error('冒号后面要有数据，行之间用 / 分隔');
+  if(rows.some(r=>r.length!==rows[0].length)) throw new Error('每一行的元素个数必须相同（tile 是矩形的）');
+  const rank=rows.length===1?1:2; cfg.rank=rank; cfg.rows=rows;
+  cfg.shape=rank===1?[rows[0].length]:[rows.length,rows[0].length];
+  cfg.shape.forEach((d,i)=>{ if(d&(d-1)) throw new Error(`形状 ${cfg.shape.join('×')} 的第 ${i} 维长度是 ${d}，不是 2 的幂；Tile IR 规定 tile 的每一维都必须是 2 的幂（types §6.7.7：只支持 2 的幂的形状维度）`); });
+  if(cfg.dim===null) cfg.dim=rank-1;
+  if(cfg.dim>=rank) throw new Error(`rank ${rank} 的 tile 只有 dim 0${rank>1?'、1':''}`);
+  const n=cfg.shape[cfg.dim];
+  if(n<2||n>8) throw new Error(`被归约的那一维长度是 ${n}；实验台只画 2 到 8 个叶子`);
+  if(rows.length>8) throw new Error('最多 8 行');
+  if(op==='argmax'&&rank!==1) throw new Error('argmax 只演示 1 维输入：值 tile 加一个 iota 下标 tile');
+  if(op==='argmax'&&n<3) throw new Error('argmax 至少要 3 个元素');
+  if(op!=='scan'&&cfg.rev) throw new Error('rev 只用于 scan');
+  if(op==='scan'&&cfg.order!=='left') throw new Error('scan 只画规范定义里的递推链，不接受 order');
+  if(cfg.order==='all'&&rank!==1) throw new Error('order=all（三棵树对比）只用于 1 维输入');
+  return cfg;
+}
+function cfgText(c){
+  const o=[c.op]; if(c.rank>1||c.dim) o.push('dim='+c.dim); if(c.op!=='scan'&&c.order!=='pair') o.push('order='+c.order); if(c.rev) o.push('rev');
+  return o.join(' ')+' : '+c.rows.map(r=>r.map(v=>v===-Infinity?'-inf':v===Infinity?'inf':String(v)).join(', ')).join(' / ');
+}
+function linesOf(c){ // the 1-D lines that each become one tree
+  if(c.rank===1) return [c.rows[0]];
+  return c.dim===1?c.rows.map(r=>r.slice()):c.rows[0].map((_,j)=>c.rows.map(r=>r[j]));
+}
+function leafVal(c,x,i){ return c.op==='argmax'?[x,i]:x; }
+// tree kinds: left (identity first), leftrev (scan reverse), pair (adjacent pairs level by level), other (evens then odds, pairwise)
+function buildTree(kind,c,line){
+  const n=line.length, op=OPS[c.op], L=[], N=[];
+  const leaf=(i)=>{ L.push({idx:i,val:i<0?op.id:leafVal(c,line[i],i)}); return {t:'L',i:L.length-1}; };
+  const val=r=>r.t==='L'?L[r.i].val:N[r.i].val;
+  const cover=r=>r.t==='L'?(L[r.i].idx<0?[]:[L[r.i].idx]):N[r.i].cover;
+  const mk=(a,b,out)=>{ const va=val(a),vb=val(b), v=op.f(va,vb);
+    const exact=c.op==='argmax'?v:va+vb;
+    N.push({a,b,val:v,cover:[...cover(a),...cover(b)],hasId:(a.t==='L'&&L[a.i].idx<0)||(b.t==='L'&&L[b.i].idx<0),lossy:c.op!=='argmax'&&exact!==v,exact,out}); return {t:'N',i:N.length-1}; };
+  if(kind==='left'){ let acc=leaf(-1); const ls=line.map((_,i)=>leaf(i)); ls.forEach((l,i)=>{acc=mk(acc,l,i)}); }
+  else if(kind==='leftrev'){ const ls=line.map((_,i)=>leaf(i)); let acc=leaf(-1); for(let i=n-1;i>=0;i--) acc=mk(acc,ls[i],i); }
+  else { const order=kind==='pair'?line.map((_,i)=>i):[...line.map((_,i)=>i).filter(i=>i%2===0),...line.map((_,i)=>i).filter(i=>i%2===1)];
+    let lvl=order.map(i=>leaf(i));
+    while(lvl.length>1){ const nx=[]; for(let i=0;i<lvl.length;i+=2) nx.push(i+1<lvl.length?mk(lvl[i],lvl[i+1]):lvl[i]); lvl=nx; } }
+  // drawing coordinates: leaves at their position in L; node x = mean of children; height = 1 + max child height
+  L.forEach((l,p)=>{l.x=p;l.h=0});
+  N.forEach(nd=>{ const A=nd.a.t==='L'?L[nd.a.i]:N[nd.a.i], B=nd.b.t==='L'?L[nd.b.i]:N[nd.b.i]; nd.x=(A.x+B.x)/2; nd.h=1+Math.max(A.h,B.h); });
+  return {kind,leaves:L,nodes:N,root:N.length?N[N.length-1].val:L[0].val};
+}
+const TREENAME={left:'左折叠（从 identity 开始）',leftrev:'reverse 递推链（从尾部开始）',pair:'两两树',other:'交错分组：偶数下标与奇数下标分开'};
+function tileType(shape,el){ return shape.length?`tile<${shape.join('x')}x${el}>`:`tile<${el}>`; }
+function outShape(c){ return c.op==='scan'?c.shape.slice():c.shape.filter((_,d)=>d!==c.dim); }
+
+function nodeChoices(c,tree,ni,line){
+  const nd=tree.nodes[ni], v=nd.val, val=r=>r.t==='L'?tree.leaves[r.i].val:tree.nodes[r.i].val;
+  const A=val(nd.a), B=val(nd.b); let cands=[];
+  if(c.op==='argmax'){
+    nd.cover.forEach(j=>{ if(line[j]===v[0]&&j!==v[1]) cands.push([v[0],j]); });
+    cands.push(A,B,[A[0],B[1]],[B[0],A[1]],...nd.cover.map(j=>[line[j],j]),...line.map((_,j)=>[v[0],j]));
+  } else {
+    // distractors: the meaningful ones first, then v±d; the answer's rank among the sorted choices varies from node to node
+    const pool=[], add=x=>{ if(isFinite(x)&&!same(x,v)&&!pool.some(y=>same(x,y))) pool.push(x); };
+    if(nd.lossy){ add(nd.exact); const sp=Math.pow(2,Math.floor(Math.log2(Math.abs(v)))-23); add(nd.exact>v?v+sp:v-sp); }
+    add(nd.cover.reduce((s,j)=>s+line[j],0));
+    const nxt=tree.nodes[ni+1]; if(nxt){ const r=nxt.b.t==='L'?tree.leaves[nxt.b.i].val:null; if(r!==null) add(v+r); }
+    add(A); add(B); for(let d=1;d<=3;d++){ add(v-d); add(v+d); }
+    const want=(ni*5+(Math.abs(Math.trunc(v))%7))%4, pick=nd.lossy?[nd.exact]:[];
+    for(const x of pool){ if(pick.length>=3) break; if(pick.some(y=>same(x,y))) continue;
+      const nb=pick.filter(y=>y<v).length; if(x<v?nb<want:pick.length-nb<3-want) pick.push(x); }
+    for(const x of pool){ if(pick.length>=3) break; if(!pick.some(y=>same(x,y))) pick.push(x); }
+    cands=pick;
+  }
+  const out=[v]; for(const x of cands){ if(out.length>=4) break; if(Array.isArray(x)?(x[1]===IMAX||!isFinite(x[0])):!isFinite(x)) continue; if(!out.some(y=>same(x,y))) out.push(x); }
+  out.sort((p,q)=>Array.isArray(p)?(p[0]-q[0]||p[1]-q[1]):p-q);
+  return {choices:out.map(x=>({id:fmt(x),label:fmt(x)})),ans:fmt(v)};
+}
+function shapeQuestion(c){
+  const el=c.op==='argmax'?'f32':'f32', s=c.shape, o=outShape(c), C=[];
+  if(c.rank===1) C.push(tileType([],el),tileType([1],el),tileType(s,el),tileType([2],el));
+  else { C.push(tileType([s[0]],el),tileType([s[1]],el),tileType(s,el),tileType(c.dim===1?[s[0],1]:[1,s[1]],el)); }
+  const U=[...new Set(C)];
+  return {kind:'shape',ask:true,q:`${c.op} 沿 dim=${c.dim} 的结果是什么类型？`,choices:U.map(x=>({id:x,label:x})),ans:tileType(o,el)};
+}
+function trace(c){
+  const lines=linesOf(c), kinds=c.op==='scan'?[c.rev?'leftrev':'left']:c.order==='all'?['left','pair','other']:[c.order];
+  const trees=kinds.map(k=>buildTree(k,c,lines[0]));
+  const steps=[];
+  if(c.op==='argmax'){
+    const r2=[{id:'one',label:'一个 tile<f32>：最大值'},{id:'two',label:'tile<f32> 和 tile<i32> 各一个'},{id:'vec',label:'一个 tile<2xf32>：值与下标打包'},{id:'full',label:`tile<${c.shape[0]}xf32> 和 tile<${c.shape[0]}xi32>`}];
+    steps.push({kind:'results',ask:true,q:'这条 reduce 有两个输入 tile。它有几个结果，各是什么类型？',choices:r2,ans:'two'});
+    const a4=[{id:'2',label:'2 个：(lhs, rhs)，每个是 (值, 下标) 二元组'},{id:'opmajor',label:'4 个：[v_lhs, v_rhs, i_lhs, i_rhs]'},{id:'sidemajor',label:'4 个：[v_lhs, i_lhs, v_rhs, i_rhs]'},{id:'8',label:'8 个：每个下标一个'}];
+    steps.push({kind:'args',ask:true,q:'组合区域有几个块参数，按什么顺序绑定？',choices:a4,ans:'opmajor'});
+  } else if(c.op==='scan'&&c.rev){
+    const n=lines[0].length;
+    steps.push({kind:'revq',ask:true,q:`reverse=true 时，第 0 行的 r[0] 等于什么？`,choices:[{id:'x0',label:'X[0]'},{id:'xl',label:`X[${n-1}]`},{id:'all',label:'整行之和'},{id:'e',label:'identity e'}],ans:'all'});
+  } else if(c.order==='all'){
+    steps.push({kind:'same',ask:true,q:'在 f32 下，这三棵树的结果',choices:[{id:'3',label:'三个相同'},{id:'2',label:'恰有两个相同'},{id:'0',label:'三个互不相同'}],
+      ans:(()=>{const r=trees.map(t=>t.root); const eq=(i,j)=>same(r[i],r[j]); const k=(eq(0,1)?1:0)+(eq(0,2)?1:0)+(eq(1,2)?1:0); return k===3?'3':k===1?'2':'0';})()});
+  } else steps.push(shapeQuestion(c));
+  const seen=new Set();
+  trees.forEach((t,ti)=>t.nodes.forEach((nd,ni)=>{
+    const ch=nodeChoices(c,t,ni,lines[0]), v=r=>r.t==='L'?t.leaves[r.i].val:t.nodes[r.i].val;
+    const key=[fmt(v(nd.a)),fmt(v(nd.b))].sort().join('|'), rep=seen.has(key); seen.add(key);
+    steps.push({kind:'node',ask:!nd.hasId&&!rep,repeat:rep,tree:ti,node:ni,q:null,...ch,key});
+  }));
+  if(lines.length>1) steps.push({kind:'fill',ask:false,tree:0});
+  const out=lines.map(l=>trees.map(k=>{ const t=buildTree(k.kind,c,l); return c.op==='scan'?scanOut(t,l.length):t.root; }));
+  return {cfg:c,lines,trees,steps,out};
+}
+function scanOut(t,n){ const r=new Array(n); t.nodes.forEach(nd=>{r[nd.out]=nd.val}); return r; }
+
+// ---- oracle: independent evaluations of each grouping ----
+const oLeft=(xs,f,e)=>xs.reduce((a,x)=>f(a,x),e);
+function oPair(xs,f){ let a=xs.slice(); while(a.length>1){ const b=[]; for(let i=0;i<a.length;i+=2) b.push(i+1<a.length?f(a[i],a[i+1]):a[i]); a=b; } return a[0]; }
+const oOther=(xs,f)=>oPair([...xs.filter((_,i)=>i%2===0),...xs.filter((_,i)=>i%2===1)],f);
+function oScan(xs,f,e,rev){ const n=xs.length; return xs.map((_,j)=>rev?oLeft(xs.slice(j).reverse(),f,e):oLeft(xs.slice(0,j+1),f,e)); }
+function oArgmax(xs){ let b=0; for(let i=1;i<xs.length;i++) if(xs[i]>xs[b]) b=i; return [xs[b],b]; }
+function randTree(xs,f,rnd){ let a=xs.slice(); while(a.length>1){ const i=Math.floor(rnd()*a.length); let j=Math.floor(rnd()*(a.length-1)); if(j>=i) j++; const v=rnd()<.5?f(a[i],a[j]):f(a[j],a[i]); a=a.filter((_,k)=>k!==i&&k!==j); a.push(v); } return a[0]; }
+function lcg(seed){ let s=(seed*2654435761>>>0)||1; return ()=>{ s=(Math.imul(s,1664525)+1013904223)>>>0; return s/4294967296; }; }
+
+const PRESET_SRC=[
+  'sum dim=1 : 3,1,4,1,5,9,2,6 / 5,3,5,8,9,7,9,3 / 2,3,8,4,6,2,6,4 / 3,3,8,3,2,7,9,5',
+  'sum dim=0 : 3,1,4,1,5,9,2,6 / 5,3,5,8,9,7,9,3 / 2,3,8,4,6,2,6,4 / 3,3,8,3,2,7,9,5',
+  'sum order=all : 1e8, 1, -1e8, 1',
+  'argmax : 3, 7, 2, 7, 5, 1, 7, 4',
+  'scan dim=1 : 2,7,1,8,2,8,1,8 / 1,4,1,4,2,1,3,5',
+  'scan dim=1 rev : 2,7,1,8,2,8,1,8 / 1,4,1,4,2,1,3,5',
+];
+function selfTest(){
+  const fails=[], ok=(c,m)=>{ if(!c) fails.push(m); };
+  const check=(c,label)=>{
+    const T=trace(c), f=OPS[c.op].f, e=OPS[c.op].id;
+    T.lines.forEach((l,li)=>{
+      const xs=l.map((x,i)=>leafVal(c,x,i));
+      T.trees.forEach((t,ti)=>{
+        const got=T.out[li][ti];
+        let want;
+        if(c.op==='scan') want=oScan(xs,f,e,c.rev);
+        else want=t.kind==='left'?oLeft(xs,f,e):t.kind==='pair'?oPair(xs,f):oOther(xs,f);
+        ok(Array.isArray(want)&&c.op==='scan'?want.every((w,j)=>same(w,got[j])):same(want,got),`${label} line ${li} tree ${t.kind}: ${fmt(got)} vs ${fmt(want)}`);
+        if(c.op==='argmax') ok(same(got,oArgmax(l)),`${label} argmax naive`);
+      });
+    });
+    const keys=T.steps.filter(s=>s.kind==='node'&&s.ask).map(s=>s.key); ok(new Set(keys).size===keys.length,`${label} repeated operand pair asked`);
+    T.steps.forEach((s,i)=>{ if(!s.ask) return; const ids=s.choices.map(x=>x.id);
+      ok(ids.includes(s.ans),`${label} step ${i} answer in choices`); ok(new Set(ids).size===ids.length&&ids.length>=3,`${label} step ${i} distinct choices ${ids}`); });
+    return T;
+  };
+  const P=PRESET_SRC.map((s,i)=>check(parseInput(s),'preset '+i));
+  const rnd=lcg(7);
+  for(let it=0;it<300;it++){
+    const n=[2,4,8][Math.floor(rnd()*3)], R=[1,2,4][Math.floor(rnd()*3)]; // tile dims must be powers of two
+    const ints=Array.from({length:R},()=>Array.from({length:n},()=>Math.floor(rnd()*19)-9));
+    const flts=Array.from({length:R},()=>Array.from({length:n},()=>F32((rnd()-.5)*Math.pow(10,Math.floor(rnd()*16)-4))));
+    const txt=rows=>rows.map(r=>r.join(',')).join(' / ');
+    const d=R>1?Math.floor(rnd()*2):0, dn=R>1?` dim=${d}`:'';
+    if(R>1&&(d===0?R:n)<2) continue;
+    for(const ord of ['pair','left']){ check(parseInput(`sum${dn} order=${ord} : ${txt(ints)}`),'rand int '+it);
+      const T=check(parseInput(`sum${dn} order=${ord} : ${txt(flts)}`),'rand f32 '+it); }
+    // integer sums: every grouping, including random ones, equals the exact sum
+    const xs=ints[0]; const exact=xs.reduce((a,b)=>a+b,0);
+    ok(randTree(xs,OPS.sum.f,rnd)===exact&&oPair(xs,OPS.sum.f)===exact,'int sums order-free');
+    check(parseInput(`scan${dn} : ${txt(ints)}`),'rand scan '+it); check(parseInput(`scan${dn} rev : ${txt(flts)}`),'rand scan rev '+it);
+    if(n>=3){ const am=Array.from({length:n},()=>Math.floor(rnd()*4)); check(parseInput(`argmax : ${am.join(',')}`),'rand argmax '+it);
+      const pv=am.map((v,i)=>[v,i]); ok(same(randTree(pv,OPS.argmax.f,rnd),oArgmax(am)),'argmax any grouping'); }
+    const u=[Math.floor(rnd()*3),Math.floor(rnd()*9)], w=[Math.floor(rnd()*3),Math.floor(rnd()*9)];
+    ok(same(OPS.argmax.f(u,w),OPS.argmax.f(w,u)),'argmax commutative');
+  }
+  // numbers quoted in the prose
+  ok(cfgText(parseInput(PRESET_SRC[0]))&&P[0].steps[0].ans==='tile<4xf32>','default shape');
+  ok(P[0].trees[0].nodes.map(x=>x.val).join()==='4,5,14,8,9,22,31','default row-0 pairwise nodes');
+  ok(P[0].out.map(o=>o[0]).join()==='31,49,35,40','default row sums');
+  ok(P[0].trees[0].nodes.length===7&&Math.ceil(Math.log2(8))===3,'7 combines, depth 3');
+  ok(oLeft([3,1,4,1,5,9,2,6],OPS.sum.f,0)===31,'left fold also 31');
+  ok(P[1].steps[0].ans==='tile<8xf32>'&&P[1].trees[0].nodes.map(x=>x.val).join()==='8,5,13','dim=0 col 0');
+  ok(P[2].trees.map(t=>t.root).join()==='1,0,2'&&P[2].steps[0].ans==='0','f32 three groupings 1,0,2');
+  ok(F32(1e8)===1e8&&F32(1e8+1)===1e8&&F32(-1e8+1)===-1e8&&Math.pow(2,26)===67108864&&Math.pow(2,26)<=1e8&&1e8<Math.pow(2,27),'f32 spacing facts');
+  ok(F32(1e8+8)===1e8+8&&F32(99999992)===99999992,'neighbours 100000008 / 99999992 representable');
+  ok(P[2].trees[0].nodes.map(x=>x.val).join()==='100000000,100000000,0,1','left fold steps');
+  ok(P[2].trees[1].nodes.map(x=>x.val).join()==='100000000,-100000000,0','pairwise steps');
+  ok(P[2].trees[2].nodes.map(x=>x.val).join()==='0,2,2','interleaved steps');
+  ok(P[3].steps[0].ans==='two'&&P[3].steps[1].ans==='opmajor'&&same(P[3].trees[0].root,[7,1]),'argmax answers');
+  ok(P[3].trees[0].nodes.map(x=>fmt(x.val)).join(';')==='(7, 1);(7, 3);(5, 4);(7, 6);(7, 1);(7, 6);(7, 1)','argmax nodes');
+  ok(same(OPS.argmax.f([7,3],[7,1]),[7,1])&&same(OPS.argmax.f([-Infinity,IMAX],[-Infinity,4]),[-Infinity,4]),'tie and identity');
+  ok(P[4].steps[0].ans==='tile<2x8xf32>'&&P[4].out[0][0].join()==='2,9,10,18,20,28,29,37','scan row 0');
+  ok(P[5].out[0][0].join()==='37,35,28,27,19,17,9,8'&&P[5].out[0][0][0]===37&&P[5].out[0][0][7]===8&&P[5].steps[0].ans==='all'&&P[5].steps[0].choices.some(o=>o.label==='X[7]'),'scan reverse row 0');
+  { // Tile IR: every tile dimension must be a power of two (types §6.7.7)
+    const rej=src=>{ try{ parseInput(src); return ''; }catch(e){ return e.message; } };
+    ok(/2 的幂/.test(rej('scan dim=1 : 2,7,1,8,2,8 / 1,4,1,4,2,1'))&&/6/.test(rej('scan dim=1 : 2,7,1,8,2,8 / 1,4,1,4,2,1')),'reject 2x6');
+    ok(/2 的幂/.test(rej('sum dim=0 : 1,2 / 3,4 / 5,6'))&&/2 的幂/.test(rej('argmax : 3,1,4,1,5'))&&rej('sum : 1,2,3,4')==='','reject 3x2 and 5, accept 4');
+    for(const s of PRESET_SRC){ const c=parseInput(s), T=trace(c); ok([...c.shape,...outShape(c)].every(d=>d>0&&(d&(d-1))===0),`preset pow2 shape ${s}`); }
+  }
+  const cat=n=>{ let c=1; for(let k=0;k<n;k++) c=c*2*(2*k+1)/(k+2); return c; };
+  const dfact=m=>{ let p=1; for(let k=m;k>1;k-=2) p*=k; return p; };
+  ok(cat(7)===429&&dfact(13)===135135,'Catalan / double factorial');
+  { // brute-force T_n for small n: count unordered labeled full binary trees
+    const cnt=n=>{ const T=[0,1]; for(let m=2;m<=n;m++) T[m]=(2*m-3)*T[m-1]; return T[n]; };
+    const brute=n=>{ const memo=new Map(); const go=mask=>{ if(memo.has(mask)) return memo.get(mask); const bits=[]; for(let i=0;i<n;i++) if(mask>>i&1) bits.push(i);
+      if(bits.length===1) return 1; let s=0; const low=bits[0], rest=mask&~(1<<low);
+      for(let sub=rest;;sub=(sub-1)&rest){ const A=sub|(1<<low), B=mask&~A; if(B) s+=go(A)*go(B); if(sub===0) break; } memo.set(mask,s); return s; }; return go((1<<n)-1); };
+    ok(brute(5)===cnt(5)&&brute(6)===cnt(6)&&brute(8)===135135,'T_n recurrence vs brute force');
+  }
+  { // the sorted choice list must not give the answer away by its position
+    for(const i of [0,4,5]){ const pos=P[i].steps.filter(s=>s.kind==='node'&&s.ask).map(s=>s.choices.findIndex(o=>o.id===s.ans));
+      ok(new Set(pos).size>=3,`preset ${i} answer rank varies: ${pos}`); }
+    const lossy=P[2].steps.filter(s=>s.kind==='node'&&s.ask&&P[2].trees[s.tree].nodes[s.node].lossy);
+    ok(lossy.length&&lossy.every(s=>s.choices.some(o=>o.id===fmt(P[2].trees[s.tree].nodes[s.node].exact))),'lossy nodes offer the unrounded sum');
+  }
+  return fails;
+}
+if(typeof module!=='undefined'&&!globalThis.document){ const f=selfTest(); console.log(f.length?'FAIL\n'+f.slice(0,20).join('\n'):'self-test ok: presets + 300 random rounds against the oracle, all quoted numbers checked');
+  for(const s of PRESET_SRC){ const T=trace(parseInput(s)); console.log(s,'| steps',T.steps.length,'asks',T.steps.filter(x=>x.ask).length,'| roots',T.trees.map(t=>fmt(t.root)).join(' ')); } }
+</script>
+<script>
+const $=s=>document.querySelector(s);
+const TEXCOL={'#000001':'var(--blue)','#000002':'var(--yellow)','#000003':'var(--teal)','#000004':'var(--red)'};
+function renderTex(){
+  document.querySelectorAll('.tex').forEach(el=>{
+    const tex=el.dataset.src||el.textContent; el.dataset.src=tex;
+    if(window.katex){ try{ katex.render(tex,el,{output:'mathml',colorIsTextColor:true,displayMode:el.classList.contains('display'),throwOnError:false});
+      el.querySelectorAll('[mathcolor]').forEach(n=>{const c=TEXCOL[n.getAttribute('mathcolor').toLowerCase()]; if(c){n.removeAttribute('mathcolor'); n.style.color=c;}}); return; }catch(e){} }
+    el.textContent=tex;
+  });
+}
+$('#openAll').addEventListener('click',()=>document.querySelectorAll('details.more').forEach(d=>d.open=true));
+$('#closeAll').addEventListener('click',()=>document.querySelectorAll('details.more').forEach(d=>d.open=false));
+
+const PRESETS=[{name:'默认 4×8 dim=1',src:PRESET_SRC[0]},{name:'dim=0',src:PRESET_SRC[1]},{name:'f32 舍入',src:PRESET_SRC[2]},{name:'argmax',src:PRESET_SRC[3]},{name:'scan',src:PRESET_SRC[4]},{name:'scan reverse',src:PRESET_SRC[5]}];
+let T,k=0,score={ok:0,n:0},flash=null,streak=0,sTree=-1;
+const presetBox=$('#presets');
+PRESETS.forEach((p,j)=>{const b=document.createElement('button');b.className='chip';b.textContent=p.name;b.dataset.p=j;b.addEventListener('click',()=>load(p.src));presetBox.append(b)});
+document.querySelectorAll('[data-load]').forEach(b=>b.addEventListener('click',()=>{load(PRESETS[+b.dataset.load].src);$('#lab').scrollIntoView({behavior:'smooth',block:'start'})}));
+$('#custom').addEventListener('submit',e=>{e.preventDefault();load($('#customInput').value)});
+
+function load(src){
+  let c; try{ c=parseInput(src); }catch(err){ const e=$('#err'); e.textContent=err.message; e.hidden=false; return; }
+  $('#err').hidden=true; T=trace(c); $('#customInput').value=cfgText(c);
+  k=0; score={ok:0,n:0}; flash=null; streak=0; sTree=-1;
+  presetBox.querySelectorAll('.chip').forEach(b=>b.setAttribute('aria-pressed',String(cfgText(parseInput(PRESETS[+b.dataset.p].src))===cfgText(c))));
+  render();
+}
+const last=()=>T.steps.length;
+const esc=s=>String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+const STREAK=3;
+const predicting=()=>{ if(!$('#predict').checked||k>=last()) return false; const s=T.steps[k]; if(!s.ask) return false;
+  if(s.kind==='node'&&streak>=STREAK&&sTree===s.tree) return false; return true; };
+const done=kind=>T.steps.some((s,i)=>i<k&&s.kind===kind);
+function revealed(ti){ return T.steps.filter((s,i)=>i<k&&s.kind==='node'&&s.tree===ti).length; }
+
+function listing(){
+  const c=T.cfg, ty=tileType(c.shape,'f32'), showOut=c.op==='argmax'?done('results'):c.order==='all'||done('shape')||c.rev;
+  const H=s=>`<span class="hid">${s}</span>`, CM=s=>`<span class="cm">${esc(s)}</span>`;
+  if(c.op==='argmax'){
+    $('#irTitle').textContent='IR · 多操作数 reduce（示意，非规范原文：规范例子只有单操作数；多结果写法、−inf 的十六进制常量、andi/ori/select 的写法都未经核对）';
+    const n=c.shape[0], args=done('args');
+    return [
+      `%idx = iota : tile&lt;${n}xi32&gt;`,
+      `${showOut?'%vmax, %imax':H('%?')} = reduce %vals, %idx dim=0 identities=[0xFF800000 : f32, 2147483647 : i32]  ${CM('// −inf, 2^31−1')}`,
+      `    : tile&lt;${n}xf32&gt;, tile&lt;${n}xi32&gt; -&gt; ${showOut?'tile&lt;f32&gt;, tile&lt;i32&gt;':H('?')}`,
+      ...(args?[`  (%v_lhs: tile&lt;f32&gt;, %v_rhs: tile&lt;f32&gt;, %i_lhs: tile&lt;i32&gt;, %i_rhs: tile&lt;i32&gt;) {`,
+      `    %gt  = cmpf greater_than ordered %v_lhs, %v_rhs : tile&lt;f32&gt; -&gt; tile&lt;i1&gt;`,
+      `    %eq  = cmpf equal ordered %v_lhs, %v_rhs : tile&lt;f32&gt; -&gt; tile&lt;i1&gt;`,
+      `    %lt  = cmpi less_than %i_lhs, %i_rhs, signed : tile&lt;i32&gt; -&gt; tile&lt;i1&gt;`,
+      `    %tie = andi %eq, %lt : tile&lt;i1&gt;`,
+      `    %pick = ori %gt, %tie : tile&lt;i1&gt;`,
+      `    %v = select %pick, %v_lhs, %v_rhs : tile&lt;i1&gt;, tile&lt;f32&gt;`,
+      `    %i = select %pick, %i_lhs, %i_rhs : tile&lt;i1&gt;, tile&lt;i32&gt;`,
+      `    yield %v, %i : tile&lt;f32&gt;, tile&lt;i32&gt;`]:[`  (${H('? 个块参数，顺序待定')}) {`,`    ${H('… 区域体：比较值、平局取较小下标、yield …')}`]),`  }`].join('\n');
+  }
+  const outTy=showOut?esc(tileType(outShape(c),'f32')):H('?');
+  $('#irTitle').textContent=c.op==='scan'?'IR · scan（按规范例子改写：addf、identity 0）':'IR · reduce（规范例子的形式）· 分组不出现在 IR 里，由实现选择';
+  const head=c.op==='scan'?`%0 = scan %x dim=${c.dim} reverse=${c.rev} identities=[0.000000e+0 : f32] : ${esc(ty)} -&gt; ${outTy}`
+                         :`%0 = reduce %x dim=${c.dim} identities=[0.000000e+0 : f32] : ${esc(ty)} -&gt; ${outTy}`;
+  return [head,`  (%lhs: tile&lt;f32&gt;, %rhs: tile&lt;f32&gt;) {`,`    %add_result = addf %lhs, %rhs : tile&lt;f32&gt;`,`    yield %add_result : tile&lt;f32&gt;`,`  }`].join('\n');
+}
+function curNode(){ if(k>=last()) return null; const s=T.steps[k]; return s.kind==='node'?s:null; }
+function inputHtml(){
+  const c=T.cfg, cur=curNode(), cov=cur?new Set(T.trees[cur.tree].nodes[cur.node].cover):new Set();
+  const R=c.rows.length, C=c.rows[0].length;
+  let h=`<div class="tlab">${esc(tileType(c.shape,'f32'))}${c.op==='argmax'?' · 下标 tile = iota':''}</div><div class="tgrid" style="grid-template-columns:repeat(${C},auto)">`;
+  for(let i=0;i<R;i++) for(let j=0;j<C;j++){
+    const inFocus=c.rank===1||(c.dim===1?i===0:j===0), pos=c.rank===1||c.dim===1?j:i;
+    h+=`<div class="tc in${inFocus?' focus':''}${inFocus&&cov.has(pos)?' cover':''}">${esc(fmt(c.rows[i][j]))}</div>`;
+  }
+  h+='</div>';
+  if(c.op==='argmax'){ h+=`<div class="tgrid" style="grid-template-columns:repeat(${C},auto)">`+c.rows[0].map((_,j)=>`<div class="tc idx${cov.has(j)?' cover':''}">${j}</div>`).join('')+'</div>'; }
+  return h;
+}
+function treeSvg(t,ti){
+  const nRev=revealed(ti), cur=curNode(), nowI=cur&&cur.tree===ti?cur.node:-1;
+  const labs=[...t.leaves.map(l=>l.idx<0?'e='+fmt(l.val):fmt(l.val)),...t.nodes.map(nd=>fmt(nd.val))];
+  const W=Math.max(58,Math.max(...labs.map(s=>s.length))*7.6+16), BW=W-8, BH=24, DY=44;
+  const H=Math.max(...t.nodes.map(n=>n.h),0), width=t.leaves.length*W, height=(H+1)*DY+14;
+  const X=x=>x*W+W/2, Y=h=>height-14-BH/2-h*DY;
+  let e='',b='';
+  const pos=r=>r.t==='L'?t.leaves[r.i]:t.nodes[r.i];
+  t.nodes.forEach((nd,i)=>{ const cls=i<nRev?'on':i===nowI?'now':''; for(const r of [nd.a,nd.b]){ const p=pos(r); e+=`<path class="edge ${cls}" d="M${X(nd.x)} ${Y(nd.h)+BH/2} L${X(p.x)} ${Y(p.h)-BH/2}"/>`; } });
+  t.leaves.forEach(l=>{ const lab=l.idx<0?'e='+fmt(l.val):fmt(l.val);
+    b+=`<g class="${l.idx<0?'ident':'leaf'}"><rect x="${X(l.x)-BW/2}" y="${Y(0)-BH/2}" width="${BW}" height="${BH}" rx="5"/><text x="${X(l.x)}" y="${Y(0)}">${esc(lab)}</text>`+
+      (l.idx>=0?`<text class="sub" x="${X(l.x)}" y="${Y(0)+BH/2+8}">x${l.idx}</text>`:'')+'</g>'; });
+  t.nodes.forEach((nd,i)=>{ const on=i<nRev, cls=on?'on':i===nowI?'now':'off';
+    b+=`<g class="node ${cls}${nd.lossy?' lossy':''}"><rect x="${X(nd.x)-BW/2}" y="${Y(nd.h)-BH/2}" width="${BW}" height="${BH}" rx="${T.cfg.op==='scan'?3:12}"/><text x="${X(nd.x)}" y="${Y(nd.h)}">${on?esc(fmt(nd.val)):'?'}</text>`+
+      (T.cfg.op==='scan'&&(on||i===nowI)?`<text class="sub" x="${X(nd.x)+BW/2+2}" y="${Y(nd.h)-BH/2-5}" style="text-anchor:end">r[${nd.out}]</text>`:'')+'</g>'; });
+  return `<p class="tname">${esc(TREENAME[t.kind])}</p><svg class="tree" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" role="img" aria-label="${esc(TREENAME[t.kind])}">${e}${b}</svg>`;
+}
+function outputHtml(){
+  const c=T.cfg, filled=done('fill');
+  if(c.op==='argmax'&&!done('results')) return '<div class="tlab">结果的个数与类型待预测</div>';
+  if(c.op==='argmax'){ const r=T.trees[0], fin=revealed(0)===r.nodes.length;
+    return `<div class="trow"><div><div class="tlab">%vmax : ${done('results')?'tile&lt;f32&gt;':'?'}</div><div class="tc out${fin?'':' unk'}">${fin?fmt(r.root[0]):'?'}</div></div><div><div class="tlab">%imax : ${done('results')?'tile&lt;i32&gt;':'?'}</div><div class="tc out${fin?'':' unk'}">${fin?r.root[1]:'?'}</div></div></div>`; }
+  if(c.order==='all'&&c.op!=='scan'){
+    return '<div class="trow">'+T.trees.map((t,ti)=>{ const fin=revealed(ti)===t.nodes.length; return `<div><div class="tlab">${esc(TREENAME[t.kind].split('（')[0].split('：')[0])} → tile&lt;f32&gt;</div><div class="tc out${fin?'':' unk'}">${fin?esc(fmt(t.root)):'?'}</div></div>`; }).join('')+'</div>';
+  }
+  const shapeKnown=c.rev||done('shape');
+  if(!shapeKnown) return '<div class="tlab">类型待预测</div>';
+  const os=outShape(c), t=T.trees[0], nRev=revealed(0);
+  if(c.op==='scan'){
+    const R=c.rows.length, C=c.rows[0].length; let h=`<div class="tlab">${esc(tileType(os,'f32'))}</div><div class="tgrid" style="grid-template-columns:repeat(${C},auto)">`;
+    const known=new Map(); t.nodes.slice(0,nRev).forEach(nd=>known.set(nd.out,nd.val));
+    for(let i=0;i<R;i++) for(let j=0;j<C;j++){ const li=c.dim===1?i:j, p=c.dim===1?j:i;
+      let v=null; if(li===0&&known.has(p)) v=known.get(p); else if(li>0&&filled) v=T.out[li][0][p];
+      h+=`<div class="tc out${li===0?' focus':''}${v===null?' unk':''}">${v===null?'?':esc(fmt(v))}</div>`; }
+    return h+'</div>';
+  }
+  const fin=nRev===t.nodes.length, L=T.lines.length;
+  return `<div class="tlab">${esc(tileType(os,'f32'))}</div><div class="tgrid" style="grid-template-columns:repeat(${Math.max(1,L)},auto)">`+
+    T.out.map((o,li)=>{ const v=li===0?(fin?o[0]:null):(filled?o[0]:null); return `<div class="tc out${li===0&&L>1?' focus':''}${v===null?' unk':''}">${v===null?'?':esc(fmt(v))}</div>`; }).join('')+'</div>';
+}
+function stepText(s){
+  if(s.kind==='node'){ const t=T.trees[s.tree], nd=t.nodes[s.node], v=r=>r.t==='L'?t.leaves[r.i].val:t.nodes[r.i].val;
+    let x=`f(${fmt(v(nd.a))}, ${fmt(v(nd.b))}) = <b class="k-teal">${esc(fmt(nd.val))}</b>`;
+    if(nd.lossy) x+=` <span class="k-red">（精确值 ${esc(fmt(nd.exact))}，舍入到 f32）</span>`;
+    if(T.cfg.op==='scan') x+=` = r[${nd.out}]`; if(nd.hasId) x+=' · identity 不改变值'; if(s.repeat) x+=' · 同一对参数前面已经算过';
+    return x; }
+  if(s.kind==='fill') return `其余 ${T.lines.length-1} 条${T.cfg.dim===1?'行':'列'}按同一棵树算出`;
+  const a=s.choices.find(o=>o.id===s.ans); return '答案：'+esc(a.label);
+}
+function questionText(s){
+  if(s.kind==='node'){ const t=T.trees[s.tree], nd=t.nodes[s.node], v=r=>r.t==='L'?t.leaves[r.i].val:t.nodes[r.i].val;
+    return `${esc(TREENAME[t.kind])}：f(${esc(fmt(v(nd.a)))}, ${esc(fmt(v(nd.b)))}) = ?`; }
+  if(s.kind==='fill') return stepText(s);
+  return esc(s.q);
+}
+function render(){
+  const c=T.cfg, pred=predicting(), s=k<last()?T.steps[k]:null, prev=k>0?T.steps[k-1]:null;
+  $('#lab').classList.toggle('predicting',pred);
+  $('#listing').innerHTML=listing();
+  $('#input').innerHTML=inputHtml();
+  $('#trees').innerHTML=T.trees.map(treeSvg).join('');
+  $('#output').innerHTML=outputHtml();
+  let h='';
+  if(s){
+    h+=`<div class="sec"><h3>${pred?'预测':'下一步'}</h3><div>${questionText(s)}</div>`;
+    if(s.ask&&pred) h+='<div class="choices" style="margin-top:8px">'+s.choices.map(o=>`<button type="button" class="choice" data-c="${esc(o.id)}">${esc(o.label)}</button>`).join('')+'</div>';
+    h+='</div>';
+  } else {
+    let fin='全部组合完成。';
+    if(c.order==='all'&&c.op!=='scan') fin+=` 三棵树的结果：${T.trees.map(t=>esc(fmt(t.root))).join('、')}。它们都是实现可以合法选择的顺序。`;
+    if(c.op==='argmax') fin+=` 结果 (${fmt(T.trees[0].root[0])}, ${T.trees[0].root[1]})：最大值第一次出现的位置。`;
+    h+=`<div class="sec"><h3>结束</h3>${fin}</div>`;
+  }
+  if(prev){
+    h+=`<div class="sec"><h3>刚才</h3>`;
+    if(flash&&prev.ask) h+=flash.ok?'<span class="good">✓</span> ':`<span class="bad">✗ 你选了 ${esc(flash.guess)}</span><br>`;
+    h+=stepText(prev)+'</div>';
+  }
+  if(prev&&prev.ask&&flash){ /* show the full choice list of the answered question, marked */
+    h+='<div class="sec"><div class="choices">'+prev.choices.map(o=>{ let cl='choice'; if(o.id===prev.ans) cl+=' good'; else if(o.id===flash.gid) cl+=' bad'; return `<button type="button" class="${cl}" tabindex="-1">${esc(o.label)}</button>`; }).join('')+'</div></div>';
+  }
+  $('#side').innerHTML=h;
+  $('#bBack').disabled=k===0; $('#bNext').disabled=k>=last(); $('#bEnd').disabled=k>=last();
+  $('#bNext').textContent=pred?'直接揭晓 →':'下一步 →';
+  const where=`第 ${k}/${last()} 步`, st=$('#status');
+  if($('#predict').checked&&s&&s.kind==='node'&&s.ask&&!pred) st.textContent=`${where} · 已连续答对 ${STREAK} 个结点，这棵树其余结点不再提问、逐步揭晓`;
+  else st.textContent=where;
+  $('#score').textContent=score.n?`预测 ${score.ok}/${score.n}`:'';
+}
+$('#side').addEventListener('click',e=>{
+  const b=e.target.closest('[data-c]'); if(!b||!predicting()) return;
+  const s=T.steps[k], id=b.dataset.c, ok=id===s.ans;
+  if(s.kind==='node'&&sTree!==s.tree){ sTree=s.tree; streak=0; }
+  score.n++; if(ok){score.ok++; if(s.kind==='node') streak++;} else streak=0;
+  flash={ok,gid:id,guess:s.choices.find(o=>o.id===id).label}; k++; render();
+});
+function step(d){ flash=null; k=Math.max(0,Math.min(last(),k+d)); render(); }
+$('#bNext').addEventListener('click',()=>step(1));
+$('#bBack').addEventListener('click',()=>step(-1));
+$('#bReset').addEventListener('click',()=>{k=0;flash=null;streak=0;sTree=-1;score={ok:0,n:0};render()});
+$('#bEnd').addEventListener('click',()=>{flash=null;k=last();render()});
+$('#predict').addEventListener('change',()=>{flash=null;render()});
+document.addEventListener('keydown',e=>{ if(e.target.closest('input,textarea'))return; if(e.key==='ArrowRight')step(1); if(e.key==='ArrowLeft')step(-1); });
+renderTex();
+load(PRESET_SRC[0]);
+</script>

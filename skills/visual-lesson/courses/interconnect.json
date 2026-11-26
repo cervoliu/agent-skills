@@ -1,0 +1,472 @@
+{
+  "course": "interconnect",
+  "title": "高性能网络与互联课程",
+  "dir": "interconnect",
+  "map": {
+    "file": "index.html",
+    "url": "https://claude.ai/artifact/189ok5G174EYoZ7TNtBHQY"
+  },
+  "lessons": [
+    {
+      "id": "verbs-queues",
+      "file": "verbs-queues.html",
+      "title": "Verbs 数据通路：队列与门铃",
+      "prereqs": [],
+      "url": "https://claude.ai/artifact/Esdej6yBdUs1L2EBPhQYLj",
+      "status": "done",
+      "design": {
+        "mechanism": "应用与网卡通过共享内存里的环形队列交接工作：ibv_post_send 把 WR 写成 WQE 放进 SQ 环（推进生产者下标 pi），写 doorbell 告诉网卡新的 pi；网卡按消费者下标从主存 DMA 读 WQE、读数据、发包，完成后只为 signaled 的 WQE 往 CQ 写 CQE；应用 ibv_poll_cq 消费 CQE，SQ 槽只有在应用 poll 到覆盖它的 signaled CQE 后才算释放（selective signaling 下，未 signaled 的槽随后面第一个 signaled CQE 一起回收）。SQ 满时 post_send 返回 ENOMEM。",
+        "state": "深度 8 的 SQ 环（每槽状态：空闲 / 已写 WQE 未敲门铃 / 网卡可见 / 已执行未回收），应用侧 pi 与已回收下标，网卡看到的 doorbell 值与网卡消费下标，CQ 环中的 CQE（wr_id），以及一条按时间排列的 PCIe 事务记录（MMIO 写 doorbell、DMA 读 WQE、DMA 读数据、DMA 写 CQE）。",
+        "prediction": "先答一道整段问题（4 个选项），到脚本结束才揭晓：默认问整个脚本几个 WR post 失败；实验一两个预设问第一次 poll 收回几个槽 × 结束时空闲槽；实验二问网卡共执行几个 WQE × 空闲槽；实验三问 MMIO 写次数 × DMA 读 WQE 次数；实验四问共收回几个槽 × 空闲槽；自定义脚本问一个要用规则才能算的结束计数。之后只对有信息量的步骤计分，每步 4 个选项：post 步（写进几个 × 从哪个槽起的 2×2 去掉一格，外加“全部失败”），只在按 ci 误算空闲槽会答错、部分失败或回绕时问；网卡执行步（执行几个 WQE × 写几条 CQE 的 2×2）；poll 步（这条 CQE 回收几个槽），只在一条 CQE 覆盖多个槽时问。门铃步、空 poll、与已问步骤同型的步骤（实验预设不重问默认脚本问过的）自动播放。默认脚本计分第 4、5、6、8 步。",
+        "default_example": "8: pppPpp D pP N C pppPp D N C C C：SQ 深度 8，每 4 个 WR signal 一次（WR3、WR7、WR11）。写 WR0–5、敲门铃、再写 WR6–7（不敲门铃）、网卡执行、poll 一次，接着一次写 WR8–12，然后敲门铃、网卡执行、连续 poll 三次。",
+        "experiments": [
+          "实验一：signal 的频率——同样 4 个 WR，全部 signaled（8: PPPP D N C C C C）对照只 signal 最后一个（8: pppP D N C）；第一次 poll 各收回几个槽，网卡各写几条 CQE、应用各 poll 几次？",
+          "实验二：忘记 poll——8: pppP pppP D N p：写 8 个 WQE、敲一次门铃、网卡执行一次，不 poll 就写第 9 个；网卡执行了哪些，第 9 个能写进去吗？",
+          "实验三：门铃合并——8: pD pD N pD PD N C 每写一个 WQE 敲一次门铃，对照 8: pppP D N C 写完 4 个才敲一次；网卡每次执行哪几个，两种写法各几次 MMIO 写、几次 DMA 读 WQE？",
+          "实验四：最后一个 WR 没有 signal——4: pPpp D N C C ppp：深度 4，只有 WR1 signaled，敲门铃、网卡执行、poll 两次，再写 WR4–6；一共收回几个槽，WR4–6 能写进几个？"
+        ],
+        "deep_nodes": [
+          "内核旁路：控制面（创建 QP、注册内存）走内核，数据面（post/poll）完全在用户态",
+          "为什么 MMIO 写贵：uncached / write-combining，跨 PCIe 的 posted 写",
+          "写 WQE 与敲门铃之间为什么需要内存屏障（否则网卡可能读到半写的 WQE）",
+          "doorbell record 与 UAR 寄存器（mlx5 的做法，作为模型说明）",
+          "inline 数据与 BlueFlame：把 WQE 直接随门铃写入，省一次 DMA 读",
+          "CQ 溢出与 CQ 深度的取法"
+        ],
+        "doc_checks": [
+          "rdma-core man ibv_post_send：IBV_SEND_SIGNALED、sq_sig_all、返回 ENOMEM 的条件",
+          "man ibv_poll_cq：返回值语义、wr_id",
+          "mlx5 doorbell record + UAR 的描述（无法查到规范时标为模型）"
+        ],
+        "oracle": "独立的槽位记账：free = depth − (posted − reclaimed)，reclaimed 只在 poll 到 signaled CQE 时推进到该 WQE 下标 + 1；CQE 序列必须等于已被 doorbell 覆盖的 signaled WR 的 wr_id 按序；网卡取到的 WQE 下标永远 < doorbell 值。对所有预设和随机脚本比较。"
+      },
+      "blurb": "WQE、SQ/CQ 环与门铃：应用怎样把工作交给网卡又怎样收回"
+    },
+    {
+      "id": "mr-keys",
+      "file": "mr-keys.html",
+      "title": "内存注册：lkey、rkey 与地址翻译",
+      "prereqs": [
+        "verbs-queues"
+      ],
+      "url": "https://claude.ai/artifact/35wswfBdYCQa1oPGtqD55g",
+      "status": "done",
+      "design": {
+        "mechanism": "ibv_reg_mr 把一段虚拟内存 pin 住，并在网卡里建一条记录：key → (起始 VA, 长度, 访问权限, PD, 页表 MTT)。网卡处理一个携带 (VA, len, rkey) 的远端请求时依次：用 key 查表（无效 key）→ 检查 QP 与 MR 同属一个 PD → 检查权限位（REMOTE_WRITE/READ）→ 检查 [VA, VA+len) ⊆ [base, base+length)（越界）→ 按页边界切分，用 (VA − base_page) / page_size 查 MTT 得到物理页，拆成若干物理 DMA 段。",
+        "state": "一张固定的 MR 表（4 个 MR：MR#1 起点不按页对齐、物理页不连续；MR#2 只开 REMOTE_READ；MR#3 在 PD B、三位全开；MR#4 与 MR#1 同长同页内偏移但用 2 MB 页），两个 QP（QP1→PD A，QP2→PD B），当前请求 (QP, op, VA, len, rkey)，检查流水线四道闸门的通过/失败，虚拟页 → MTT 物理页的映射图与拆出的 DMA 段。",
+        "prediction": "没有整段问题，也没有自动播放：脚本里每个请求都要预测。每步固定 7 个选项：四个“被拒：无效 key / PD 不符 / 权限不足 / 越界”全在，另加 3 个“通过，n 段：…”（正确的段列表或按误解算出的段列表，例如从 base 而不是页首数页、不合并相邻物理页、按 4 KB 切大页），每个都恰好覆盖 len 字节。",
+        "default_example": "4 个请求，全由 QP1 发出：W 0x7000_2F00 6000 B（MR#1 的 rkey 0x0107）；R 0x7100_0800 6000 B（MR#2）；W 0x7100_0800 64 B（MR#2）；W 0x7000_2F00 6000 B，key 为 0x0102（下标对上 MR#1，低 8 位不同）。",
+        "experiments": [
+          "实验一：MR 的最后一个字节——QP1 拿 MR#1 的 rkey 发 4 个写：0x7000_2F00 起 7113 B、0x7000_3F00 起 3016 B、0x7000_4AC7 起 1 B、0x7000_1700 起 512 B，各会怎样？",
+          "实验二：三个权限位——QP1 对 MR#1（LW|RW）READ 64 B；QP2 从 MR#3 的 0x7200_1F00 READ 512 B；QP2 往 MR#3 最后一页 0x7200_3000 WRITE 4096 B，各过得了哪道闸门？",
+          "实验三：换一个 QP 来访问——QP2 拿 MR#1 的正确 rkey 重发开头那次 WRITE；QP2 写 MR#3（页内 0x800 起 8192 B）；QP1 拿同一把 key 写同一段。",
+          "实验四：2 MB 大页——从起点把 MR#1（4 KB 页）和 MR#4（2 MB 页）各写满 13000 B，两者各拆成几段？"
+        ],
+        "deep_nodes": [
+          "为什么必须 pin：页面换出或迁移后网卡手里的物理地址会失效；ODP（On-Demand Paging）是例外及其代价",
+          "lkey 与 rkey 的分工：lkey 保护本地 SGE，rkey 交给对端",
+          "注册的代价与内存池：为什么通信库预先注册大块缓冲",
+          "Memory Window：在已注册 MR 上快速发放与撤销 rkey",
+          "网卡侧翻译缓存（MTT/MPT cache）未命中与页大小的关系（标注为模型）"
+        ],
+        "doc_checks": [
+          "man ibv_reg_mr：访问标志及“REMOTE_WRITE 需要 LOCAL_WRITE”的约束",
+          "ibv_reg_dmabuf_mr 与 ODP 的说明",
+          "远端访问错误的完成状态 IBV_WC_REM_ACCESS_ERR"
+        ],
+        "oracle": "独立实现：四道检查按序求值；成功时用逐字节扫描（每个字节算物理地址，再把连续段合并）得到段列表，与按页边界切分的结果对比；随机请求测试。"
+      },
+      "blurb": "网卡如何用 key 找到、校验并翻译远端给的虚拟地址"
+    },
+    {
+      "id": "send-recv-write",
+      "file": "send-recv-write.html",
+      "title": "单边与双边：SEND/RECV 与 RDMA WRITE/READ",
+      "prereqs": [
+        "mr-keys"
+      ],
+      "url": "https://claude.ai/artifact/KfDunSumaG9FEak3R6Msxi",
+      "status": "done",
+      "design": {
+        "mechanism": "响应端的行为由操作码决定：SEND 按序消耗 RQ 队头的 RECV WQE，把数据按该 RECV 的 SGE 列表依次散布，产生接收 CQE；RQ 为空则回 RNR NAK；消息长于 RECV 总长度是错误。RDMA WRITE 用请求里的 (VA, rkey) 直接写内存，不消耗 RECV、不产生响应端 CQE；WRITE_WITH_IMM 数据同样按 rkey 写，但额外消耗一个 RECV 并产生带 imm 的 CQE（数据不进 RECV 缓冲）；RDMA READ 由响应端网卡读内存回传，响应端 CPU 不感知。",
+        "state": "请求端按序发出的操作串（SEND / WRITE / WRITE_WITH_IMM / READ，中间插响应端补 post RECV）；响应端 RQ（RECV 卡片，每个 1–2 个 SGE）、注册内存 W 的字节条、响应端 CQ；请求端 CQ 与本地缓冲 M；被 RNR 的等待操作和排在它后面的操作；出错后的 flush CQE。",
+        "prediction": "先答一道整段问题，到脚本结束才判分：默认问操作 4 的数据最后落在哪里（4 选 1）；实验一问前两个操作里有几个第一次到达就执行（填数）；实验二问第二次 WRITE_WITH_IMM 的数据何时写进 W（3 选 1）；实验三问通知 CQE 出现时 W 中已落地的字节（4 选 1）；实验四、五和自定义脚本问结束时响应端 CQE 条数（填数）。之后逐个操作预测，槽位固定：结果（执行 / RNR NAK / 暂不执行 / 长度错误，4 选 1）；选“执行”时再选数据去向（3 选 1）、是否消耗队头 RECV（2 选 1）、是否有响应端 CQE（2 选 1）；SEND 跨多个 SGE 时还要填各 SGE 的字节数。RNR 之后重放的 WRITE / READ、同一个 RNR 后面第二个及以后的排队操作，以及预设标为已问过的步骤，自动播放。",
+        "default_example": "RQ 64+64, 256 | S100 W64@0 I32@64 S40 W16@128 R64：RQ 预先放 #A（64 B+64 B 两个 SGE）和 #B（256 B）；请求端依次发 SEND 100 B、WRITE 64 B 到 W[0,64)、WRITE_WITH_IMM 32 B 到 W[64,96)、SEND 40 B、WRITE 16 B 到 W[128,144)，之后响应端补 post 一个 64 B 的 RECV #C。",
+        "experiments": [
+          "实验一：消息语义与内存语义——RQ 起初为空，先 WRITE 64 B 到 W[0,64)，再 SEND 64 B，最后响应端 post 一个 64 B 的 RECV。",
+          "实验二：WRITE_WITH_IMM 遇到空 RQ——RQ 只有一个 64 B 的 RECV，连发两次 WRITE_WITH_IMM 32 B 到 W，之后再 post 一个 64 B 的 RECV。",
+          "实验三：先 WRITE 数据，再 SEND 通知——RQ 起初为空，WRITE 200 B 到 W，SEND 8 B 当通知，再 WRITE 16 B 到 W[200,216)，最后 post 一个 8 B 的 RECV。",
+          "实验四：RDMA READ——RQ 为空，先 WRITE 32 B 到 W[0,32)，再 READ W[0,128) 到请求端缓冲 M。",
+          "实验五：消息比 RECV 长——RQ 为 #A（64+64）、#B（256），SEND 200 B，后面跟一个 WRITE 8 B。"
+        ],
+        "deep_nodes": [
+          "为什么同一 RC QP 上 WRITE 先于后续 SEND 可见（按序执行）以及跨 QP 没有这个保证",
+          "SRQ：多个 QP 共享一个接收队列",
+          "READ 与原子操作的未完成数上限（max_rd_atomic），READ 为什么延迟更高",
+          "单边语义与 PGAS：通信课程里 NVSHMEM 的 put/get 就映射到 WRITE/READ"
+        ],
+        "doc_checks": [
+          "man ibv_post_send：IBV_WR_SEND / RDMA_WRITE / RDMA_WRITE_WITH_IMM / RDMA_READ 的语义",
+          "WRITE_WITH_IMM 消耗接收 WQE 的说法（IB 规范 / rdma-core 文档）",
+          "RNR NAK 与 rnr_retry"
+        ],
+        "oracle": "独立的响应端模拟器（字节数组，加上按序排空的请求端 SQ），在每个检查点比较 RQ、W/M 的字节内容和两端 CQ；每一步的答案再由前后状态差独立反推，与判分键比对。"
+      },
+      "blurb": "同样搬 100 字节，消息语义和内存语义各在对端留下什么痕迹"
+    },
+    {
+      "id": "rc-transport",
+      "file": "rc-transport.html",
+      "title": "可靠连接：PSN 与 Go-back-N 重传",
+      "prereqs": [
+        "verbs-queues"
+      ],
+      "url": "https://claude.ai/artifact/Ghz88wguH8PgqmpW68u4em",
+      "status": "done",
+      "design": {
+        "mechanism": "RC 请求端给每个包分配递增的 24 位 PSN；响应端只维护一个期望值 ePSN：PSN = ePSN 时接受、直接按偏移放置数据并推进；PSN < ePSN 是重复包，丢弃并重新确认；PSN > ePSN 说明前面丢了，发一次 NAK(序列错误, ePSN) 并丢弃后续所有包直到等到 ePSN。ACK 是累计的；请求端收到 NAK(e) 从 e 开始全部重发（go-back-N），收不到任何回应则超时后从最老未确认 PSN 重发。UC 没有 ACK，丢包使整条消息被丢弃；UD 每条消息只能是一个包。",
+        "state": "请求端：PSN 格（已发 / 已确认 / 发送次数角标，AckReq 标记），una；链路上的数据包与 ACK/NAK（丢失的打叉）；响应端：ePSN、是否处于“已 NAK、丢弃中”状态、已放置的数据段。按回合推进：一批包到达响应端 → 回应到达请求端 → （必要时）超时。",
+        "prediction": "RC 场景先答一道整段问题：这条消息一共发送几个数据包（含首发和所有重发），4 选 1，干扰项按误解算出（选择性重传、超时从头或从上一个 NAK 重发、超时只重发 una 等）；UC 场景没有。之后按步预测，每步 3–4 个选项：一批包到达响应端时，选放置哪些包、回什么（ACK / NAK / 不回）；回应到达请求端时，选确认到哪里、接着重发哪段 / 等超时 / 完成；UC 场景选请求端何时写 CQE、写什么。超时步只在默认场景问（第 5 步）；与已问步骤同型的步骤、各预设列出的步骤自动播放。默认场景 7 步全部计分。",
+        "default_example": "RC 100 8 c4: 103 a107：起始 PSN 100，8 个包（32 KB RDMA WRITE，MTU 4096），每 4 个包带一次 AckReq；PSN 103 首发丢失，第一个 ACK(107) 在返回途中丢失。",
+        "experiments": [
+          "实验一：丢在哪里，代价就有多大——8 个包的消息只丢一个非尾包，分别丢 101 和丢 106，各一共要发送几个包？",
+          "实验二：ACK 丢了——RC 100 8 c4: a103，数据全部到达，ACK(103) 在返回途中丢失，请求端还要重发吗？",
+          "实验三：丢的是最后一个包——RC 100 8 c4: 107，尾包丢失，响应端会回 NAK 吗？再换成 c1 比较总发送数。",
+          "实验四：重发的包又丢了——RC 100 8 c4: 103*2，103 首发和第一次重发都丢；对照 103 105*2，丢的是缺口之后的重发包。",
+          "实验五：同样的丢包放到 UC 上——UC 100 8: 103，响应端怎么处理后面的包，请求端最后报告什么？"
+        ],
+        "deep_nodes": [
+          "为什么选 go-back-N：响应端不需要重排缓冲，数据按 PSN 直接 DMA 到最终地址",
+          "超时公式 4.096 µs × 2^timeout 与 retry_cnt；RNR 重试与传输重试的区别",
+          "24 位 PSN 回绕与比较窗口",
+          "UD：一条消息一个包、需要 QKey 与地址句柄、可以一对多；为什么大规模集群曾经偏爱 UD/DC（标注）",
+          "选择性重传：部分新网卡支持，作为对比提及（未核实的不写型号）"
+        ],
+        "doc_checks": [
+          "man ibv_modify_qp：timeout 的 4.096 µs × 2^timeout 公式、retry_cnt / rnr_retry 位宽",
+          "PSN 24 位（IBTA 规范 BTH 字段）",
+          "UD 消息长度不超过路径 MTU"
+        ],
+        "oracle": "独立的离散事件模拟器（不同写法：按时间片推进）对每个事件重算 ePSN、NAK 与重发集合；检查最终所有包按序交付一次、总发送包数等于公式 n + Σ(重发)。"
+      },
+      "blurb": "响应端只记一个 ePSN：丢了一个包，请求端从哪里重发？"
+    },
+    {
+      "id": "ib-credit",
+      "file": "ib-credit.html",
+      "title": "InfiniBand 链路层：基于信用的流控",
+      "prereqs": [],
+      "url": "https://claude.ai/artifact/9zxFwVtWVnEo3hXZ9nY4zi",
+      "status": "done",
+      "design": {
+        "mechanism": "每条虚拟通道（VL）上，接收端以 64 字节块为单位计数：ABR = 自链路初始化以来收到的块数，周期性地发流控包通告 FCCL = ABR + 空闲缓冲块数；发送端记 FCTBS = 已发块数，只有发完下一个包后 FCTBS 不超过 FCCL 才允许发。缓冲永远不会溢出，所以链路层不丢包；代价是信用往返时延决定链路需要多大缓冲。",
+        "state": "发送端：待发包队列（每包块数）、FCTBS、最近收到的 FCCL 与信用 FCCL−FCTBS；链路：在途的数据包与流控包（固定单向时延）；接收端：缓冲格（64B 块）、ABR、下游排空；计数器数轴（累计块数）与随时间的缓冲占用 / 发送端信用曲线。多 VL 时每个 VL 各一套。",
+        "prediction": "实验预设先问一道整段问题（3–4 个选项）：缓冲 8 块时最后一个包在哪个 tick 发出；缓冲 24 块时第 25–28 块信用来自哪个 tick 的流控包；下游停住时发送端一共停发几个 tick；两个 VL 时 VL0 的最后一个包在哪个 tick 发出；丢流控包时最后一个包在哪个 tick 发出。默认例子没有整段问题。之后最多抽 2 道“队头包最早在哪个 tick 发出”（3–4 个选项，从不问“就是现在”）和最多 3 道“这个流控包里 FCCL 是多少”（3–4 个选项，同一种情形只问一次）；多 VL 运行再加 1 道“这个 tick 链路发什么”（每个有包的 VL 一项，外加“不发”）。选项按误解生成，其余 tick 自动播放。",
+        "default_example": "buf=16 d=3 drain=2 fc=3 | 4 4 16 16：接收缓冲 16 块，单向时延 3 tick，链路每 tick 4 块，流控包每 3 tick 一个，下游每 tick 只取 2 块；队列里依次是 4、4、16、16 块的四个包。计分的是 tick 2、13 两道“最早何时发出”和 tick 6、18 两道 FCCL。",
+        "experiments": [
+          "实验一：缓冲小于带宽时延积——d=3、每 tick 4 块、每 tick 一个流控包、下游足够快，八个 4 块的包。缓冲 8 块时最后一个包在哪个 tick 发出？缓冲换成 24 块时，第 25–28 块信用来自哪个 tick 的流控包？",
+          "实验二：下游停住——缓冲 16 块，d=2，流控包每 2 tick 一个，八个 4 块的包，下游在 tick 3–14 完全停住。这期间发送端一共停发几个 tick？",
+          "实验三：两个 VL，各算各的——两个 VL 共用一条链路，各有 16 块缓冲，各排七个 4 块的包；VL0 下游不动，VL1 下游每 tick 取 4 块。VL0 的最后一个包在哪个 tick 发出？VL0 被堵住后，链路还能不能为 VL1 发包？",
+          "实验四：流控包丢失——缓冲 16 块，d=2，下游每 tick 取 2 块，八个 4 块的包，tick 4 和 tick 6 的流控包丢失。发送端会不会永久少掉信用？最后一个包在哪个 tick 发出？"
+        ],
+        "deep_nodes": [
+          "模 4096 的 12 位计数器与比较窗口（模型中用不回绕的整数，节点里给出真实比较式）",
+          "管理 VL15 不受流控；VL 仲裁表",
+          "信用环与死锁：环形缓冲依赖会让所有人都等信用（引出 Fat-tree 路由一课）",
+          "与 PCIe 的信用流控是同一思想（按课名提及“PCIe 事务：TLP、Posted 与 Non-Posted”，不构成依赖边）"
+        ],
+        "doc_checks": [
+          "64 字节信用单位、ABR/FCCL/FCTBS 的定义与 12 位模运算（IBTA 规范；可用 IEEE 802.1 2014 年 Crupnicoff 的 IB credits tutorial 作二手核对）",
+          "数据 VL 数 1/2/4/8/15，VL15 无流控"
+        ],
+        "oracle": "独立按 tick 的模拟器（纯数组，不含出题逻辑）：每道计分题的答案（FCCL 值、最早发送 tick、整段问题）都与它比对；同时检查不变量：接收缓冲占用 ≤ 容量（零丢包）、任意时刻 FCTBS ≤ 发送端最近看到的 FCCL、交付块数守恒；实验一的吞吐与 min(1, 缓冲/(2d·速率)) 比较。"
+      },
+      "blurb": "接收端先通告空位，发送端只在有信用时发包：一张从不丢包的链路"
+    },
+    {
+      "id": "fat-tree-routing",
+      "file": "fat-tree-routing.html",
+      "title": "Fat-tree 与确定性路由：LFT 与 D-mod-k",
+      "prereqs": [
+        "ib-credit"
+      ],
+      "url": "https://claude.ai/artifact/2q2e5rJGEMfdSNhW99W4Te",
+      "status": "done",
+      "design": {
+        "mechanism": "子网管理器（SM）给每个端口分配 LID，并为每台交换机算出线性转发表 LFT：DLID → 出端口。在两级 fat-tree 中，leaf 对非本地目的地按 DLID mod k 选上行端口（D-mod-k），spine 到目的 leaf 只有唯一下行端口；包先上到共同祖先再下来。一组并发流的完成时间由负载最重的链路决定：负载 = 经过该链路的流数。D-mod-k 下 spine s 到某个 leaf 的下行链路只服务该 leaf 里 LID ≡ s (mod k) 的那一台主机，所以对任何置换下行负载都 ≤ 1；冲突只发生在 leaf 上行链路：同一 leaf 的多个源发往 LID 同余的、位于其它 leaf 的目的地。",
+        "state": "16 台主机、4 台 leaf（各 4 下行 4 上行）、4 台 spine 的两级 fat-tree；每条链路上的流数，当前包所在位置；LFT 中已查过的表项，以及刚走完那条流的逐跳查表。rail 模式下画出节点内的 NVLink 中转，fail 模式下画出断开的线缆。",
+        "prediction": "第 1 步先问整组流的整段问题（4 个选项）：默认、shift、rail、断线问最重的链路上有几条流；转置问 16 根上行链路里有几根被用到。之后只抽有信息量的几条流（默认 4 条，其余预设 1–2 条），问包进入第一台 leaf 时从哪个端口出去（4 个选项，干扰项来自按源取模、按目的 leaf 编号、挑最空上行、旧 LFT 等误解）；PXN 流问由哪块 GPU 的网卡发进网络（4 个选项）。其余的流自动播放，一步可能走完几条流。",
+        "default_example": "8 条流组成的部分置换 1→8、0→4、2→12、3→1、9→5、6→14、13→10、7→3（host h 在 leaf ⌊h/4⌋，LFT 为 D-mod-k）。先问最大负载；计分的是 1→8、0→4、3→1、9→5 这 4 条，其余自动播放。",
+        "experiments": [
+          "实验一：shift 置换——all-to-all 的一轮 h→(h+5) mod 16，共 16 条流。全部走完后，最重的一根链路上有几条流？",
+          "实验二：矩阵转置——主机 4L+i 发往 4i+L，去掉对角元剩 12 条流。全部走完后，16 根上行链路里有几根被用到？",
+          "实验三：rail-optimized 拓扑与 PXN——host h 是 node h mod 4 的 GPU ⌊h/4⌋，leaf L 即 rail L，流为 2→1、0→5、3→9、5⇒14（PXN）。最重的链路上有几条流？5⇒14 由哪块 GPU 的网卡发进网络？",
+          "实验四：一根线缆断了——leaf0–spine0 断开，SM 在仍连通的 spine 中按 d 取模重算 LFT，流为 0→4、1→8、2→12、5→0、9→3。这些流在重算后的 LFT 下怎么走？最重的链路上有几条流？"
+        ],
+        "deep_nodes": [
+          "为什么 fat-tree 有全双分带宽：每台 leaf 上行端口数 = 下行端口数；k 口交换机两级最多连 k²/2 台主机",
+          "up*/down* 路由不形成信用环，所以在无损网络里不会死锁（引用信用流控）",
+          "LMC：一个端口多个 LID，给同一目的地多条路径",
+          "自适应路由与乱序的取舍（标注为概述）"
+        ],
+        "doc_checks": [
+          "OpenSM 路由引擎（ftree、updn、minhop）与 LFT、LMC 概念",
+          "NVIDIA 关于 rail-optimized 与 NCCL 2.12 PXN 的博客",
+          "k 口交换机两级 fat-tree 规模公式"
+        ],
+        "oracle": "独立按公式计算每条流的路径（leaf 上行端口 = DLID mod k，spine 下行到目的 leaf；断线时只在仍连通的 spine 中取模）并统计每条链路负载；逐跳与 LFT 查表的端口比对，整段问题的答案与 oracle 的最大负载 / 已用上行数比对；无断线时对随机置换断言下行负载 ≤ 1、上行负载 ≤ 3。"
+      },
+      "blurb": "转发表只看目的 LID：同一套确定性规则下，一组流最重的链路上会挤几条？"
+    },
+    {
+      "id": "rocev2-pfc",
+      "file": "rocev2-pfc.html",
+      "title": "RoCEv2 与 PFC：在以太网上造一张无损网络",
+      "prereqs": [
+        "ib-credit",
+        "rc-transport"
+      ],
+      "url": "https://claude.ai/artifact/WckXBcANvrDc3AMQNYDSZj",
+      "status": "done",
+      "design": {
+        "mechanism": "RoCEv2 把 IB 传输层（BTH 及扩展头）装进 UDP（目的端口 4791）/IP/以太网。以太网本身会在队列满时丢包，而 RC 的 go-back-N 对丢包很敏感，于是用 PFC：交换机入端口某优先级队列超过 XOFF 阈值就向上游发该优先级的 PAUSE，降到 XON 以下再恢复；XOFF 之上要留 headroom 吸收 PAUSE 生效前仍在路上的数据。PFC 按端口+优先级停，不分流，所以会把拥塞扩散到无辜的流上。",
+        "state": "小拓扑：A、C 经 S1（2 倍速上行）到 S2，B 直连 S2，A、B 发往慢速接收端 R（incast），C 发往空闲的 D；每个入端口、每个优先级的计数器柱（XOFF / XON 线与 headroom 区），被 PAUSE 的链路标黄；计数器随时间的曲线（PAUSE 区间与丢包标记），各流已交付的包数。",
+        "prediction": "先问 1–2 道整段问题（4 个选项）：默认模型问一共有几条链路被 PAUSE 过，以及最后 30 tick 里 C 平均每 tick 交付几个包（固定 4 档：约 0 / 0.33 / 0.50 / 1.00）；ask=drops 时问总丢包数，无丢包的运行改问 S1 的 A 入口计数器峰值；PFC 关闭时问 A 的交付速率和 A 的包里有几个在 S2→R 被丢；ask=victim 时问 C 最长连续几个 tick 没有交付；C 用优先级 4 时问 C 的交付速率。之后逐段推进，每段 4 个选项，按误解生成：问此刻哪些链路处于 PAUSE；或问某段 tick 里有没有丢包、丢在哪个队列、丢了谁的包；victim 模式改问这段时间 C 交付了几个包。与默认例子重复、与上一道答案相同、与 C 的优先级无关的步骤，以及 PFC 关闭时的丢包步骤，自动播放。",
+        "default_example": "d=2 xoff=8 xon=4 hr=4 pfc=1 cprio=3 T=50：A、B 各以线速发往 R，S2→R 只有 1 倍速率；C 与 A 在 S1→S2 上共用优先级 3，发往空闲的 D。先问被 PAUSE 过的链路数与 C 的速率，再在 tick 23、30、33、38、47 问 PAUSE 集合，在 tick 24 问是否丢包；其余自动播放。",
+        "experiments": [
+          "实验一：headroom 够不够，取决于线缆多长——链路时延加倍为 d=4，headroom 仍是 4：60 tick 里一共丢几个包、丢在哪一跳、丢谁的？headroom 加到 8 时，S1 的 A 入口计数器最高到几个包？",
+          "实验二：拥塞一跳一跳往回传，受害流跟着停——回到默认例子，只盯去往空闲 D 的 C：它最长连续几个 tick 没有交付？每段 PAUSE 变化之间它交付了多少？",
+          "实验三：关掉 PFC——同样的拓扑和缓冲，PFC 关闭，S2→R 出口尾丢弃。最后 30 tick 里 A 平均每 tick 交付多少？它发出的 30 个包里有几个在 S2→R 被丢？",
+          "实验四：把 C 放到另一个优先级——C 改用无损优先级 4，其余不变。哪些链路会被 PAUSE？C 的交付速率是多少？"
+        ],
+        "deep_nodes": [
+          "RoCEv2 封装字节账：前导码与帧间隔 20 + 以太网头 14 + IPv4 20 + UDP 8 + BTH 12 + （首包 RETH 16）+ 载荷 + ICRC 4 + FCS 4，MTU 4096 时的线速效率",
+          "UDP 源端口为什么用来提供 ECMP 熵",
+          "PFC 帧：8 个优先级、pause 时长以 512 bit-time 为单位（IEEE 802.1Qbb）",
+          "PFC 死锁与 PFC storm/watchdog（概述）",
+          "RoCEv1 与 RoCEv2 的区别（可路由性）"
+        ],
+        "doc_checks": [
+          "UDP 目的端口 4791、BTH 12 字节、ICRC 4 字节、RETH 16 字节（IBTA Annex A17）",
+          "802.1Qbb：8 个优先级，pause quanta = 512 bit times",
+          "NVIDIA 网络文档中 RoCE 无损配置（PFC + ECN）"
+        ],
+        "oracle": "独立的按 tick 模拟器（每条链路用移位寄存器、每个入口类用普通数组，与 trace 分开写）：逐 tick 比较 PAUSE 集合、各流交付数和丢包（队列与流）；断言开启 PFC 且 headroom 足够时零丢包、计数器不超过 XOFF + headroom；victim 停顿与各段交付数与手算一致；headroom 字节数与封装效率独立计算。"
+      },
+      "blurb": "以太网满了就丢包；PFC 让它改成喊停，被停住的会是哪些流？"
+    },
+    {
+      "id": "dcqcn",
+      "file": "dcqcn.html",
+      "title": "DCQCN：ECN 标记与速率控制",
+      "prereqs": [
+        "rocev2-pfc"
+      ],
+      "url": "https://claude.ai/artifact/KtZdaRtRZ4n1dtRsbHGKmk",
+      "status": "done",
+      "design": {
+        "mechanism": "三方协作（Zhu et al., SIGCOMM 2015）：交换机（CP）按队列长度以 RED 式概率给包打 ECN 标记；接收网卡（NP）看到标记后每个 QP 在一个时间窗内至多发一个 CNP；发送网卡（RP）收到 CNP：R_T ← R_C，R_C ← R_C(1 − α/2)，α ← (1 − g)α + g；每过 K 时间没有 CNP：α ← (1 − g)α；定时器或字节计数器触发增速：前 F 次 fast recovery R_C ← (R_T + R_C)/2，之后 additive increase（R_T += R_AI）再到 hyper increase。所有参数值以论文/NVIDIA 文档为准，查不到的标注为示例值。",
+        "state": "一个 RP 的寄存器（R_C、R_T、α、增速定时器计数 T、字节计数 BC，下划线标出刚变化的值），这一步的计算，事件时间线（CNP 到达 / α 定时器 / 增速定时器 / 字节计数器满；同一微秒内按固定顺序处理），R_C 与 R_T 随时间的折线和 α 小图。",
+        "prediction": "每个预设先问一道整段问题（4 个选项）：默认问结束时 R_C 与第二个 CNP 前一刻相比如何；实验一问 R_C 第一次超过 99 时处在哪个增速阶段；实验二问 t=560 起各次降幅怎样变化；实验三问结束时 R_C 约剩几分之几；实验四快流问是否进入过 hyper increase、由哪种事件触发，慢流问是否离开了 fast recovery、是哪个计数越过 F。之后只对指定事件计分：预测事件处理后的 (R_C, R_T)，4 个选项构成平衡的 2×2（两个 R_C 值 × 两个 R_T 值），至少一项是某条错误规则的完整结果（忘记更新 R_T、把 α/2 当成 α、降速前多衰减一次 α、fast recovery 用加法、提前或推迟离开 fast recovery、漏掉 hyper increase 等）。计分步：默认 4、5、9、10；实验一 7；实验二 12、15；实验三 13；实验四快流 14、17，慢流 5、9。其余事件自动播放；自定义输入不问整段问题，计分步由页面自动挑选。",
+        "default_example": "g=1/16 cnp=0,120 end=520：线速 100 Gb/s，初速等于线速，初始 α = 1，g = 1/16（论文 strawman 值，让 α 的变化几步之内可见），其余取论文值（K = τ = 55 µs、F = 5、R_AI 40 Mb/s、R_HAI 400 Mb/s、B = 10 MB）。CNP 在 t = 0 与 120 µs 到达，模拟到 520 µs，共 11 个事件。",
+        "experiments": [
+          "实验一：一次 CNP 之后怎样回升——从线速 100 Gb/s 收到一个 CNP（α = 1），之后不再拥塞，模拟到 400 µs；R_C 第一次超过 99 时处在哪个增速阶段，那一步之后 R_T 是多少？",
+          "实验二：一次标记之后，接着持续拥塞——t = 0 标记一次，安静 10 个周期，然后从 t = 560 起每 50 µs 一个 CNP（g = 1/16）；这四次降速的比例怎样变化，t = 560 那次降掉多少？",
+          "实验三：把 g 换成 1/256——CNP 时刻与实验二相同，g 换成部署值 1/256；t = 760 时 R_C 约剩 t = 560 之前的几分之几，t = 560 那次降幅与 g = 1/16 时相比离 50% 更近还是更远？",
+          "实验四：80 Gb/s 与 20 Gb/s 两条流同时收到 CNP——两条流（原速 80 与 20 Gb/s）在同一时刻各收到一个 CNP，B 调小到 400 KB，分两次各模拟一个 RP 到 440 µs；两条流是否离开 fast recovery、由哪个计数越过 F，快流是否进入 hyper increase，两者 R_C 之比比 4 大还是小？"
+        ],
+        "deep_nodes": [
+          "CP 标记概率曲线：K_min、K_max、P_max",
+          "ECN 在 IP 头里的两位与 CNP 的格式（RoCEv2 中 CNP 的 BTH 操作码，查不到则不写编号）",
+          "为什么 DCQCN 与 PFC 共存：PFC 是最后防线，DCQCN 让它很少触发",
+          "其它方案的一句话对比：TIMELY（RTT）、HPCC（INT）"
+        ],
+        "doc_checks": [
+          "DCQCN 论文的 RP 更新公式、g、K、F 的值",
+          "NVIDIA DOCA / 网卡文档中的 DCQCN 参数名与默认值",
+          "NP 的 CNP 间隔（论文中的 N 值）"
+        ],
+        "oracle": "独立实现 RP 状态机（另一种写法：按微秒逐步推进而非按事件跳转），在每个事件后比较时间、动作序列、R_C、R_T 与 α；每个计分步的 4 个选项必须是平衡 2×2、全部满足 0 < R_C < R_T、且含一个错误规则的完整结果；数值与正文引用逐一核对。"
+      },
+      "blurb": "交换机打标记、接收端回 CNP、发送端按 α 降速再二分逼近回来"
+    },
+    {
+      "id": "pcie-tlp",
+      "file": "pcie-tlp.html",
+      "title": "PCIe 事务：TLP、Posted 与 Non-Posted",
+      "prereqs": [],
+      "url": "https://claude.ai/artifact/5QAZ7hhMUt9gDj8KQQzsXg",
+      "status": "done",
+      "design": {
+        "mechanism": "设备的一次 DMA 在 PCIe 上变成一串 TLP：写是 posted 的 MemWr，每个载荷 ≤ MPS 且不跨 4 KB 地址边界，不需要完成包；读是 non-posted 的 MemRd，每个请求 ≤ MRRS 且不跨 4 KB，完成方用若干 CplD 返回数据，每个 CplD ≤ MPS，并且在 RCB 对齐边界处切分。每个 TLP 有固定开销（帧、序号、头、LCRC），有效带宽 = 线速 × 编码效率 × 载荷 / (载荷 + 开销)。",
+        "state": "一条地址条（4 KB 边界虚线、RCB 短刻度、每个包右缘按切断它的规则着色，CplD 位置题时显示候选切口），当前请求（读/写、起始地址、长度；脚本头给出 MPS/MRRS/RCB），链路上按字节宽度画出的 TLP 序列（斜纹 = 头部与帧开销），已完成请求的列表与累计开销（每个 TLP 头 12/16 B + 8 B）。",
+        "prediction": "不先问整段问题。各请求的切分步骤（MemRd、MemWr、CplD 怎样切）自动播放，只在有信息量的地方计分：(1) 计数题，只在请求跨 4 KB 边界且包数 ≥ 4 时问几个 MemRd / MemWr，CplD 数 ≥ 4 时问几个 CplD；选项为正确数加按错误切法（忽略 4 KB、混用 MPS 与 MRRS、忽略 RCB、每个 MemRd 回一个 CplD 等）算出的数，共 4 或 5 个。(2) posted 题，只在默认脚本问一次：几个 MemWr × 要不要回完成包，2×2 共 4 个选项。(3) CplD 位置题，每个脚本最多一次：在地址条上从 4 个相邻的 RCB 对齐刻度中点出第一个 CplD 的终点。实验一、二、四在请求之后加计算题（链路效率 η、下行线上字节、需要几个在途 MemRd、Gen4 ×16 带宽），4 或 5 个选项，干扰项按错误开销模型算出；实验二和实验四的 Gen4 预设只问计算题。",
+        "default_example": "256/512/64: R 0x0F70 1500, W 0x0F70 1500, R 0x2070 600, W 0x1FF0 32：MPS 256、MRRS 512、RCB 64，同一设备依次从非对齐地址 0x0F70 读 1500 字节、把 1500 字节写回同一地址、从 0x2070 读 600 字节、从 0x1FF0 写 32 字节。完成包按“每个 CplD 尽量大、≤ MPS、只在 RCB 对齐地址处切”的模型切，页面标明这是规范允许的一种合法选择。",
+        "experiments": [
+          "实验一：MPS 决定写带宽——MPS 128，从 4 KB 对齐地址写 4 KB；按字节模型这次写的链路效率 η 是多少？",
+          "实验二：读比写贵在哪里——MPS 256、MRRS 512，先写 3 KB 再读同样的 3 KB；读完后下行方向一共走多少线上字节，往返 1 µs 时要几个 MemRd 同时在途才能占满 Gen5 ×16 下行？",
+          "实验三：起点不对齐会怎样——MPS 256、MRRS 512、RCB 64，四个请求：W 0x10E00 1024、W 0x10F80 1024、R 0x20000 512、R 0x20060 512；每个请求各切成几个包？",
+          "实验四：线速是怎么来的——从 GT/s 和线路编码推出各代 ×16 线速；把 MPS 256 写 4 KB 放到 Gen4 ×16 上，DMA 能看到多少带宽？再在 MPS 4096 下写 0x10000 起 4096 B 和 0x10800 起 12288 B，第二个写是几个包？"
+        ],
+        "deep_nodes": [
+          "posted 写为什么不需要完成包，以及排序规则（写不能越过写）——门铃正确性的根据",
+          "PCIe 自己的信用流控：PH/PD/NPH/NPD/CplH/CplD 六类信用",
+          "编码：8b/10b（Gen1–2）、128b/130b（Gen3–5）、Gen6 的 PAM4 与 256 字节 FLIT（236 B TLP + 6 B DLP + 8 B CRC + 6 B FEC）",
+          "数据链路层的 ACK/NAK 与重放缓冲",
+          "TLP 开销的具体字节数随代际与头长度变化（3DW/4DW 头），正文给出采用的数值来源"
+        ],
+        "doc_checks": [
+          "MPS、MRRS 取值范围 128–4096，RCB 64/128，请求不得跨 4 KB 边界",
+          "Gen3–5 128b/130b 编码，各代每通道速率，Gen6 FLIT 组成",
+          "TLP 帧/序号/LCRC 开销字节数（PCI-SIG 资料或厂商白皮书）"
+        ],
+        "oracle": "独立拆分函数（逐 DW 扫描，下一个 DW 会破坏某条规则时就切断）生成 MemRd/MemWr/CplD 的大小列表，逐步比较；CplD 位置题的答案与之核对；带宽和效率数值独立重算。"
+      },
+      "blurb": "一次 DMA 会变成几个 TLP、读和写的代价差在哪里、MPS 怎样决定有效带宽"
+    },
+    {
+      "id": "gpudirect-rdma",
+      "file": "gpudirect-rdma.html",
+      "title": "GPUDirect RDMA：让网卡直接 DMA 到显存",
+      "prereqs": [
+        "pcie-tlp",
+        "mr-keys"
+      ],
+      "url": "https://claude.ai/artifact/1q3Nr7MD2PkqA7fZ6MUcXG",
+      "status": "done",
+      "design": {
+        "mechanism": "GPU 显存通过 BAR 窗口暴露为 PCIe 地址；注册 GPU 内存时（nvidia-peermem 或 dma-buf）把显存页翻译成这些总线地址填进网卡的 MTT。之后网卡发出的 MemWr/MemRd 按地址路由：每个交换机下行端口有一个 [base, limit] 窗口，地址落进某个窗口就往下走，否则往上走；GPU 与网卡在同一交换机下时 TLP 在交换机处折返，否则要经过 Root Complex，跨 CPU socket 时还要过 socket 间互联。",
+        "state": "两个 CPU socket（各一个 Root Complex 和一块 DRAM），RC0 的 RP00 下挂交换机 SW0（NIC0、GPU0、GPU1），RP01 直连 GPU4，RC1 的 RP10 下挂 SW1（NIC1、GPU2、GPU3）；每个端口的地址窗口；当前 TLP 所在节点与走过的路径（含 socket 间互联，读请求的数据沿原路返回）；每个 TLP 的结果表（路径、结果、PIX/PHB/SYS 类别、PCIe 链路字节、经 RC 字节）与累计字节。",
+        "prediction": "实验一到四先问一道整段问题，问几个请求合计的字节数，选项为 2×2 或 4 个相邻值：实验一问 PCIe 链路字节和经 RC 字节，实验二问经 RC 字节和 socket 间互联字节，实验三、四问 PCIe 链路字节；默认和实验五没有，自定义输入只在出现“写主存后由 GPU 读同一地址”的中转模式时问 PCIe 字节。之后 TLP 每到一台交换机或一个 RC 是一步，预测它从哪个端口出去（该节点全部端口加 UR，共 4–5 个选项），需要用地址和窗口判断。只对有信息量的跳计分：不由 ACS 定义决定、且没有被本预设或前面预设已计分的同类跳覆盖；其余跳自动播放。实验二、三只有整段问题，所有跳自动播放。",
+        "default_example": "NIC0 W …×4，无 ACS：NIC0 收到四个 RDMA WRITE，按 MTT 翻译后发出四个 4 KB MemWr，地址依次为 0x4_4000_1000、0x5_0000_2000、0x5_8000_3000、0x0_8000_0000，分别落在同交换机的 GPU、同 socket 另一根端口下的 GPU、另一个 socket 下的 GPU 和主存。第二个地址比 GPU1 的 base 大却超出其 limit，第三个地址与 GPU4 同以 0x5 开头，却属于 socket 1。",
+        "experiments": [
+          "实验一：在交换机折返，还是在 RC 折返——NIC0 向 0x4_BFFF_0000 和 0x5_3FFF_0000 各写 64 KB；两次传输各在哪里折返，合计 PCIe 链路字节与经 RC 字节是多少？",
+          "实验二：跨 socket——NIC1 向 0x4_8000_3000 和 0x5_8000_1000 各写 64 KB；哪一个要过 socket 间互联，合计经 RC 字节与 socket 间互联字节是多少？",
+          "实验三：没有 GPUDirect——NIC0 写 64 KB 到 DRAM0 的 0x0_8000_0000，GPU0 再从同一地址读 64 KB（cudaMemcpy 建模为 MemRd + CplD）；两段合计 PCIe 链路字节是多少，与同交换机直写相比如何？",
+          "实验四：ACS 把 peer-to-peer 送回 RC——交换机下行端口开启 ACS P2P Request Redirect，NIC0 向 0x4_8000_1000 写 64 KB；RC0 从哪个端口送出，整个传输的 PCIe 链路字节是多少？",
+          "实验五：地址落进空洞——三个请求：NIC0 写 0x4_2000_0000、GPU4 读 0x4_8000_0000、NIC1 写 0x3_0000_0000；每个请求最后去了哪里？"
+        ],
+        "deep_nodes": [
+          "nvidia-smi topo -m 的 PIX / PXB / PHB / NODE / SYS 分别对应拓扑里的哪种路径",
+          "nvidia-peermem 与 dma-buf 两条注册路径",
+          "BAR1 大小限制与 resizable BAR（数值查文档，查不到则不写）",
+          "为什么 GPU 显存也需要 pin，以及 GPUDirect RDMA 写入后数据对 kernel 可见的一致性要求（按 CUDA 文档描述）"
+        ],
+        "doc_checks": [
+          "CUDA GPUDirect RDMA 文档：BAR、pinning、nvidia-peermem、dma-buf",
+          "nvidia-smi topo 的拓扑类别定义",
+          "CUDA Programming Guide 中 IOMMU / ACS 对 P2P 的影响（search_cuda_docs 已返回相关章节）"
+        ],
+        "oracle": "独立计算：用窗口包含关系求源与目的的最近公共祖先，生成整条路径和终点类型（送达或 UR），与 trace 逐跳比较；同时检查窗口嵌套、互不重叠，每步选项不少于 4 个、无重复且含答案，以及随机地址测试。"
+      },
+      "blurb": "显存被映射成 PCIe 地址后，网卡的 TLP 怎样按地址窗口一路找到 GPU"
+    },
+    {
+      "id": "ibgda",
+      "file": "ibgda.html",
+      "title": "IBGDA：GPU 线程自己发 RDMA",
+      "prereqs": [
+        "gpudirect-rdma",
+        "send-recv-write"
+      ],
+      "url": "https://claude.ai/artifact/Sazp6gDo9qFBDDB46XPyzi",
+      "status": "done",
+      "design": {
+        "mechanism": "传统做法里 GPU 把请求写进主机队列，由 CPU 代理线程 post_send；IBGDA 把 SQ/CQ 与 doorbell record 放进显存，把网卡门铃页映射给 GPU，GPU 线程自己完成控制面：(1) 对 resv_head 原子加预留 WQE 槽，(2) 写 WQE，(3) 系统范围屏障，(4) 按序提交：在 ready_head 上 atomicCAS，先写完的 warp 自旋等到 ready 走到自己的起点，(5) 只有让 ready 追平 resv（或跨过批次边界）的提交者更新 doorbell record 并做 MMIO 门铃；网卡再从显存 DMA 读 WQE。依据 NVSHMEM 源码 ibgda_device.cuh 整理，页面标为协议模型。",
+        "state": "共享 SQ 环（每 QP 一套；槽状态：已预留未写 / 已写完等待提交 / 已提交门铃未到 / 门铃已覆盖 / 网卡已取 / 未加屏障读到旧内容），刻度 resv、ready、db、ci，CPU 模式下另有请求字 req；4 个 warp 各自的下一步操作；本步事件记录（模型）。",
+        "prediction": "先问一道整段问题：最后一次敲门铃（ring=cpu 时为最后一次写请求字）的是哪个 warp，选项是参与的全部 warp（默认 4 个）；只在共享 QP、至少 3 个 warp 时出题，预设里只有默认例子问。之后对有信息量的步骤计分：提交步 4 个选项（1 个自旋等待 + 3 个“ready → n · 敲门铃：谁”）；网卡取 WQE 步 4 个选项（1 个“什么也不取” + 3 个取槽范围）；预留步只在用错计数器会差 ≥2 个槽时问，每次运行至多一个，3–4 个选项。CPU 代敲门铃（P）步从不出题。其余步骤自动播放并注明原因：与已问过的同类、结果可从刻度读出、为平衡各类结果、错误结果太少。干扰项按误解生成：不按序发布、谁推进 ready 谁就敲门铃、补空洞的 warp 敲门铃、预留即提交、网卡看得见 ready 等。计分步：默认 2、4、6、7、9；实验一 2、6；实验二 3、4、5；实验三 2、4、7；实验四 3、4、5。",
+        "default_example": "R0:2 R1 R2:2 C2 R3 C0 N C3 C1 N：4 个 warp 共用一个 SQ，W0、W2 各预留 2 槽，W1、W3 各 1 槽；预留顺序 W0、W1、W2、W3，写完并提交的顺序 W2、W0、W3、W1，中途和末尾各让网卡取一次 WQE。",
+        "experiments": [
+          "实验一：门铃什么时候合并——R0 C0 N R1 R2 C1 C2 N：W0 单独发一个 put，W1、W2 先后预留再先后提交；3 个 put 共几次 MMIO 门铃，W1 提交时敲不敲门铃？",
+          "实验二：去掉屏障——R0 R1 c0 C1 N：W0 写 WQE 后不做屏障就提交，W1 照常写、屏障、提交；谁敲门铃、敲到几，网卡读到的槽里有没有旧内容？",
+          "实验三：每个 warp 一个 QP——把默认例子原样换成 qp=warp，每个 warp 各有一套 resv、ready、db；W2 写完后还要不要等，同样 6 个 WQE 要几次 MMIO？",
+          "实验四：CPU-assisted IBGDA——ring=cpu; R0 R1 C1 C0 N P N：GPU 只写请求字，由 CPU 代敲门铃（P）；W0 提交后谁写请求字、门铃是几，网卡能取到什么，CPU 共敲几次门铃？"
+        ],
+        "deep_nodes": [
+          "GPU 怎样能对网卡寄存器做 MMIO（驱动/GDRCopy 的映射，查不到细节则弱化）",
+          "系统范围内存屏障（__threadfence_system / fence.sc.sys）在这里保证什么",
+          "为什么需要大量 QP 与 CQ，以及与 DeepEP 低延迟内核的关系（通信课程中展开）",
+          "NVSHMEM_IB_ENABLE_IBGDA 与版本演进（2.6 引入，2.8 改名）"
+        ],
+        "doc_checks": [
+          "NVIDIA 博客：Improving Network Performance of HPC Systems Using NVIDIA Magnum IO NVSHMEM and GPUDirect Async",
+          "NVSHMEM 文档中 IBGDA 的启用与要求、NVSHMEM 3.0 CPU-assisted IBGDA",
+          "CUDA/PTX：__threadfence_system 的语义"
+        ],
+        "oracle": "独立实现：门铃值 = 从 0 开始全部已写完的最长前缀；对随机交错检查门铃单调不减、永远不覆盖未写完的槽，并与 trace 逐步比较。"
+      },
+      "blurb": "GPU 线程自己预留槽、写 WQE、敲门铃：并发 warp 怎样安全地共享一个发送队列"
+    },
+    {
+      "id": "nvlink-nvswitch",
+      "file": "nvlink-nvswitch.html",
+      "title": "NVLink 与 NVSwitch：拓扑决定带宽",
+      "prereqs": [
+        "pcie-tlp"
+      ],
+      "url": "https://claude.ai/artifact/C5iXbigPMRYPZEk8G8JkYR",
+      "status": "done",
+      "design": {
+        "mechanism": "NVLink 是 GPU 间的点对点链路，GPU 直接对对端显存做 load/store；直连拓扑（如 DGX-1 V100 的 hybrid cube-mesh）里 NVLink 不做转发：没有直连的一对 GPU 要么退回 PCIe（可能经过 CPU），要么由软件显式中转（例如 NCCL 只沿直连链路搭 ring，中转在 GPU 显存里做存储转发）。多条流共享链路时，每条流的带宽按 max-min 公平（逐步加水）估算——这是一个带宽模型，页面需标注。NVSwitch 拓扑里每个 GPU 的全部链路都接到交换层，任意一对的带宽只受两端 GPU 自己的端口限制。构建前必须用 NVIDIA/NCCL 资料核实 DGX-1 的链路连接与非直连对的 P2P 行为，查不到就弱化。",
+        "state": "拓扑图（DGX-1 V100 直连网格 / V100 经 NVSwitch / DGX H100 经 NVSwitch，另有经主机的 PCIe 段）；每条链路、PCIe 段或交换机端口的容量 C 与经过它的流（已冻结 / 还在涨）；流列表 fi（★ = 要预测的流）及其路径与带宽；当前水位（加水过程逐轮冻结）。",
+        "prediction": "没有整个脚本的整段问题；每个情形先问 ★ 流最终分到多少带宽（4 个选项，两位小数的 GB/s），作为该情形的整体问题。之后加水时，只在“挑剩余容量最小”或“容量 ÷ 全部流数”这类捷径会答错的轮次，问下一个饱和的是哪条链路、哪一段或哪个端口（4 个选项，可含多条同时饱和的组合）。★ 流不与任何流共用一段、凑不出 4 个可信选项、捷径已能答对的饱和轮以及情形切换，自动播放。干扰项按误解生成：漏算同路的流、所有流都取最小那一份、NVLink 会替非直连对转发、按段数再分一次、另一条流的带宽等。计分步：默认 1、2、10、11（情形 4 全部自动播放）；实验一 1、2、5、7；实验二 2、5；实验三 1、8；实验四 1、9。",
+        "default_example": "四个情形。(1) DGX-1：0>1 两条、0>3 三条（★ 其中一条）、0>主机>5 一条、3>0 一条。(2) DGX-1：★ 0>主机>5（无直连，退回 PCIe），另有 0>4、4>5。(3) DGX-1：★ 0>4，同一对 GPU 改为经 GPU4 中转的 0>4>5，另有 4>5、6>5、7>5。(4) 把情形 3 的 GPU 对搬到 DGX H100 经 NVSwitch，0>5 直达。",
+        "experiments": [
+          "实验一：中转点选谁——GPU1→GPU6 无直连，★ 中转流先经 GPU2（1>2>6，背景有两条 1>2、两条 2>6、一条经主机的 1>6），再换成经 GPU5（背景的一条 2>6 换成 5>6）；两种情形下 ★ 流各分到多少、哪条链路先满？",
+          "实验二：多流共享，瓶颈链路决定一切——其余 7 块 GPU 同时写 GPU7（incast），DGX-1 上 0、1、2 分别经 4、5、6 中转；1>5>7 分到多少、哪条链路先满，换成 V100 经 NVSwitch 后 1>7 分到多少？",
+          "实验三：NVSwitch 上的 all-to-all——8 块 GPU 两两互发 56 条流，DGX-1 上 24 条非直连流经 g±4 中转；经桥中转的 2>6>5 分到多少，换成 DGX H100 后 2>5 分到多少？",
+          "实验四：和 PCIe 比——GPU0 经主机同时发往 GPU5、6、7，GPU1 经主机发往 GPU5；再让 GPU0 经 GPU4 中转到 GPU7（4>7 上另有两条直连、3>7 上一条），另一条经主机去 GPU7；最后把 GPU0→5、6、7 和 GPU1→5 放到 DGX H100 上直达；三种情形下 ★ 流各分到多少、哪一段先满？"
+        ],
+        "deep_nodes": [
+          "带宽单位的陷阱：每方向还是双向（H100 的 900 GB/s 是双向合计 18 条链路）",
+          "NVLink 的 load/store 语义与统一虚拟地址（cudaDeviceEnablePeerAccess；无 NVSwitch 的系统每个设备至多 8 个 peer 连接）",
+          "GB200 NVL72：72 个 GPU 一个 NVLink 域（数字查文档）",
+          "与 InfiniBand scale-out 的分工：节点内 NVLink、节点间 IB（按课名提及“Fat-tree 与确定性路由：LFT 与 D-mod-k”，不构成依赖边）"
+        ],
+        "doc_checks": [
+          "各代 NVLink：V100 6 条 / 300 GB/s，A100 12 条 / 600 GB/s，H100 18 条 / 900 GB/s，B200 18 条 / 1.8 TB/s（NVIDIA 官方表）",
+          "DGX-1 V100 hybrid cube-mesh 的链路连接方式",
+          "CUDA Programming Guide 关于 peer access 与 8 个 peer 的限制（已在 search_cuda_docs 中查到）",
+          "NVLink SHARP 的说法（NVIDIA 文档）"
+        ],
+        "oracle": "两项独立检查：(1) 另写一个以流为中心的求解器，每轮每条未冻结流的上界取路径各段（剩余容量 ÷ 未冻结流数）的最小值，冻结最小者；(2) max-min 判定：分配可行，且每条流都有一段已饱和、它在该段上带宽最大。逐情形比较每条流的带宽。"
+      },
+      "blurb": "多条流共享链路时谁是瓶颈：直连网格与 NVSwitch 的带宽算术"
+    },
+    {
+      "id": "cxl-coherence",
+      "file": "cxl-coherence.html",
+      "title": "CXL：在 PCIe 物理层上加缓存一致性",
+      "prereqs": [
+        "pcie-tlp"
+      ],
+      "url": "https://claude.ai/artifact/2h6GVz6sLRUb7umfAmCskn",
+      "status": "done",
+      "design": {
+        "mechanism": "CXL 在 PCIe 物理层上复用三种协议：CXL.io（就是 PCIe 事务）、CXL.cache（设备缓存主机内存）、CXL.mem（主机 load/store 设备内存）。本课的核心是 CXL.cache 的一致性：设备缓存行处于 MESI 状态，主机 home agent 记录谁持有；设备读要共享副本或独占副本时发 D2H 请求，主机若发现别人持有就先发 H2D snoop（让对方降级或失效），再回 GO 授权与数据；CPU 访问被设备持有的行时同样 snoop 设备。Type 2 设备内存的 bias：device bias 下设备访问自己的内存不必问主机。页面明确标注为简化的协议模型，消息名称以规范为准，查不到的用描述性名称。",
+        "state": "CPU 与设备缓存对 X、Y（主机内存）和 Z（设备内存，Type 2/3）的 MESI 状态及值、内存中的值；每行的 snoop filter 记录（Type 2 的 Z 显示 host/device bias，Type 3 无）；本步按通道分栏的 CXL 消息（CXL.cache 的 D2H/H2D 请求、响应、数据，CXL.mem 的 M2S/S2M），另列链路之外的主机或设备内部动作；累计 CXL 消息数、snoop 数、携带数据的消息数。",
+        "prediction": "带整段问题的预设先问整段总数（4 个选项：答案 + 3 个按误解算出的值）：实验一问 H2D snoop 条数，其余问链路上 CXL 消息总条数。之后只对列出的步骤计分，每步 4 个组合选项：链路上出现哪些消息 + 两边缓存（及 bias）的新状态或读到的值，干扰项来自常见误解。其余步骤自动演示、不计分，包括与其它预设重复的转移、CPU 逐出主机内存行、Type 3 下访问主机内存。默认例子没有整段问题：第 1 步自动演示，第 2–6 步计分。实验一和实验四的成批写只有整段问题；实验二设备独占 1 步、CPU 交替 2、5 步，实验三 1–3 步，实验四交替写第 2 步计分。",
+        "default_example": "1: cwX drX dwY crY dwX cwX（Type 1 设备，生产者–消费者）：CPU 写描述符行 X → 设备读 X → 设备写结果行 Y → CPU 读 Y → 设备再写 X → CPU 再写 X。",
+        "experiments": [
+          "实验一：两个方向各读一次对方的 M 行——1: dwX crX cwY drY：设备独占并改写 X 后 CPU 读 X，CPU 独占并改写 Y 后设备读 Y；4 次访问里链路上共几条 H2D snoop？",
+          "实验二：Type 2 设备的 bias——2: dwZ drZ dwZ drZ（设备独自反复访问自己的 Z）对照 2: dwZ crZ dwZ cwZ dwZ（CPU 在中间读一次、写一次）；两段各在链路上产生多少条 CXL 消息，差别来自哪几步？",
+          "实验三：Type 3 内存扩展——3: crZ cwZ ceZ crZ：CPU 读 Z、写 Z、逐出 Z、再读回；哪几步跨链路、共多少条消息、会不会出现 snoop？",
+          "实验四：两个写者交替写同一行——1: cwX dwX cwX dwX cwX dwX（CPU 与设备轮流写 6 次）对照 1: cwX cwX cwX dwX dwX dwX（各连写三次）；两种顺序各产生多少条 CXL 消息，消息数跟什么成正比？"
+        ],
+        "deep_nodes": [
+          "三种协议与 Type 1/2/3 设备的对应关系",
+          "Flex Bus：同一物理口协商为 PCIe 或 CXL",
+          "CXL 3.x 的 back-invalidate 与内存共享（概述，查不到细节则弱化）",
+          "延迟量级：CXL 内存扩展大致相当于跨 NUMA 访问（标注为量级，不给精确数）"
+        ],
+        "doc_checks": [
+          "CXL Consortium 资料：三种协议、三类设备、bias 模式",
+          "CXL.cache 请求/snoop 消息名称（RdShared、RdOwn、SnpInv、SnpData、GO 等），查不到的不写",
+          "CXL 1.x/2.0 基于 PCIe 5.0 PHY，CXL 3.x 基于 PCIe 6.0 PHY"
+        ],
+        "oracle": "独立的 MESI 状态转移表实现；每步检查单写者/多读者不变量，并与 trace 的状态和消息集合比较。"
+      },
+      "blurb": "设备缓存主机内存时，谁来保证 CPU 和设备看到同一个值"
+    }
+  ]
+}

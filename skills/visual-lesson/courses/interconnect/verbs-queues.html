@@ -1,0 +1,845 @@
+<meta charset="utf-8">
+<title>Verbs 队列与门铃</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Noto+Sans+SC:wght@400;500;700&family=Noto+Serif+SC:wght@600;900&display=swap">
+<style>
+/* Layout: one reading column (≤720px) interleaved with wide "stage" widgets (≤1080px); sticky top bar */
+/* Semantic colors (keep consistent between formulas and widget): blue = pi (app wrote), yellow = db (doorbell),
+   teal = ci (NIC executed / CQE), muted = rec; green = correct, red = wrong */
+:root{
+  --bg:#f3f5f6; --panel:#ffffff; --stage:#e9eef1; --ink:#1a1e23; --muted:#5a6570; --line:#d3dae0;
+  --blue:#1b7aa0; --yellow:#a07400; --teal:#0d7c66; --red:#c0392b; --green:#3b8226; --brown:#985a1c;
+  --f-body:"Noto Sans SC", -apple-system, "PingFang SC", system-ui, sans-serif;
+  --f-head:"Noto Serif SC", "Songti SC", serif;
+  --f-mono:"JetBrains Mono", ui-monospace, Menlo, monospace;
+}
+@media (prefers-color-scheme: dark){ :root:not([data-theme="light"]){
+  --bg:#101317; --panel:#171b21; --stage:#0b0e11; --ink:#e7e5e0; --muted:#97a1ab; --line:#29303a;
+  --blue:#58c4dd; --yellow:#f0d25a; --teal:#5cd0b3; --red:#fc6255; --green:#83c167; --brown:#d1955b; color-scheme:dark } }
+:root[data-theme="dark"]{
+  --bg:#101317; --panel:#171b21; --stage:#0b0e11; --ink:#e7e5e0; --muted:#97a1ab; --line:#29303a;
+  --blue:#58c4dd; --yellow:#f0d25a; --teal:#5cd0b3; --red:#fc6255; --green:#83c167; --brown:#d1955b; color-scheme:dark }
+
+body{background:var(--bg);color:var(--ink);font-family:var(--f-body);font-size:16px;line-height:1.75;
+  padding-left:max(16px, env(safe-area-inset-left, 0px));padding-right:max(16px, env(safe-area-inset-right, 0px))}
+body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top, 0px);z-index:10;background:var(--bg)}
+.top{position:sticky;top:env(safe-area-inset-top, 0px);z-index:5;background:var(--bg);border-bottom:1px solid var(--line);
+  display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;justify-content:space-between;padding-block:10px;max-width:1080px;margin:0 auto}
+.crumb{font-size:13px;color:var(--muted);letter-spacing:.04em}
+.crumb b{color:var(--ink);font-weight:500}
+main{max-width:1080px;margin:0 auto;padding-block:8px 80px}
+.col{max-width:720px;margin:0 auto}
+.kicker{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--blue);margin:40px 0 4px}
+h1{font-family:var(--f-head);font-weight:900;font-size:clamp(30px,5vw,44px);line-height:1.2;margin:0 0 12px;text-wrap:balance}
+h2{font-family:var(--f-head);font-weight:600;font-size:22px;margin:48px 0 8px;text-wrap:balance}
+h3{font-size:12px;font-weight:500;letter-spacing:.1em;color:var(--muted);margin:0 0 8px}
+p{margin:10px 0}
+.lede{font-size:18px;color:var(--muted)}
+code,.mono{font-family:var(--f-mono);font-size:.9em}
+.tex.display{display:block;overflow-x:auto;padding:6px 0;margin:6px 0;font-size:1.12em}
+math{font-family:"STIX Two Math","Cambria Math","Latin Modern Math",math}
+.k-blue{color:var(--blue)} .k-yellow{color:var(--yellow)} .k-teal{color:var(--teal)} .k-red{color:var(--red)}
+.takeaway{border-top:2px solid var(--ink);border-bottom:1px solid var(--line);padding:10px 0;margin:24px 0;font-weight:500}
+pre.code{font-family:var(--f-mono);font-size:13px;line-height:1.6;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 12px;overflow-x:auto}
+ul.plain{padding-left:1.2em;margin:8px 0} ul.plain li{margin:4px 0}
+.loadrow{margin:12px 0 4px}
+
+/* content tree: expandable nodes sit right under the paragraph they deepen; nesting draws the tree */
+details.more{margin:10px 0;border-left:1px solid var(--line);padding-left:14px}
+details.more>summary{cursor:pointer;list-style:none;color:var(--blue);font-weight:500;font-size:15px;padding:2px 0;display:flex;gap:8px;align-items:baseline}
+details.more>summary::-webkit-details-marker{display:none}
+details.more>summary::before{content:"+";font-family:var(--f-mono);color:var(--muted);width:1ch;flex:none}
+details.more[open]>summary::before{content:"−"}
+details.more>summary:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+details.more>.body{padding:2px 0 6px}
+details.more>.body>p:first-child{margin-top:4px}
+details.more details.more>summary{font-size:14.5px}
+.treebtns{display:flex;gap:6px}
+
+/* stage widget (stepper) */
+.stage{background:var(--stage);border:1px solid var(--line);border-radius:14px;padding:18px;margin:24px 0;position:relative}
+.stage-head{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:14px}
+.chip{font:inherit;font-size:13px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:4px 10px;cursor:pointer}
+.chip[aria-pressed="true"]{border-color:var(--blue);color:var(--blue)}
+.chip:focus-visible,.btn:focus-visible,.choice:focus-visible,input:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+#custom{display:flex;gap:6px;flex:1 1 260px;min-width:0}
+#custom input{flex:1;min-width:0;font-family:var(--f-mono);font-size:13px;padding:4px 8px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--ink)}
+.err{color:var(--red);font-size:13px;margin:0 0 10px}
+.pane{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px;min-width:0}
+.lab{display:grid;grid-template-columns:minmax(0,1fr) 260px;gap:14px;align-items:start}
+@media (max-width:760px){.lab{grid-template-columns:minmax(0,1fr)}}
+.choices{display:grid;gap:6px}
+.choice{font:inherit;text-align:left;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:6px 10px;cursor:default}
+.predicting .choice{cursor:pointer}
+.predicting .choice:hover{border-color:var(--yellow)}
+.choice.fired{border-color:var(--ink);box-shadow:0 0 0 1px var(--ink)}
+.choice.good{border-color:var(--green);box-shadow:0 0 0 2px var(--green)}
+.choice.bad{border-color:var(--red);box-shadow:0 0 0 2px var(--red)}
+.controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:16px}
+.btn{font:inherit;font-size:14px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:5px 12px;cursor:pointer}
+.btn.primary{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.btn:disabled{opacity:.4;cursor:default}
+.toggle{display:flex;gap:6px;align-items:center;font-size:14px;margin-left:4px}
+.status{flex:1 1 220px;font-size:14px;color:var(--muted);min-width:0}
+.status .good{color:var(--green)} .status .bad{color:var(--red)}
+.score{font-family:var(--f-mono);font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
+.prereq{font-size:13px;color:var(--muted);margin:-2px 0 0}
+.prereq:empty{display:none}
+.prereq a,.dag a{color:var(--blue)}
+.dag{margin-top:56px;border-top:1px solid var(--line);padding-top:14px;display:grid;gap:6px;font-size:13px;color:var(--muted)}
+.dag .row{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline}
+.dag .lbl{min-width:3.5em}
+.dag .none{opacity:.7}
+@media (prefers-reduced-motion: reduce){*{animation:none!important;transition:none!important}}
+/* ---- verbs-queues: SQ ring, op strip, CQ and PCIe log ----
+   lesson colors: blue = pi / written by the app, yellow = db / doorbell, teal = ci / NIC executed, muted = rec; ink = current focus */
+.ops{display:flex;flex-wrap:wrap;gap:4px;margin:0 0 12px}
+.op{font-family:var(--f-mono);font-size:12px;line-height:1.4;padding:2px 6px;border:1px solid var(--line);border-radius:6px;background:var(--panel);color:var(--muted)}
+.op.p{color:var(--blue)} .op.D{color:var(--yellow)} .op.N{color:var(--teal)} .op.C{color:var(--ink)}
+.op.past{opacity:.45}
+.op.cur{border-color:var(--ink);box-shadow:0 0 0 2px var(--ink);opacity:1}
+.syntax{font-size:12px;color:var(--muted);margin:-4px 0 10px;font-family:var(--f-mono)}
+.predicting .choice:hover{border-color:var(--ink)}
+.op.failed{text-decoration:line-through;text-decoration-color:var(--red)}
+.ring svg{width:100%;max-width:400px;display:block;margin:0 auto;height:auto}
+.ring text{font-family:var(--f-mono);fill:var(--ink)}
+.ring .sl rect{stroke-width:1.5}
+.ring .st-free rect{fill:var(--panel);stroke:var(--line)}
+.ring .st-w rect{fill:color-mix(in oklab,var(--blue) 22%,var(--panel));stroke:var(--blue)}
+.ring .st-v rect{fill:color-mix(in oklab,var(--yellow) 26%,var(--panel));stroke:var(--yellow)}
+.ring .st-d rect{fill:color-mix(in oklab,var(--teal) 22%,var(--panel));stroke:var(--teal)}
+.ring .st-pend rect{fill:color-mix(in oklab,var(--muted) 16%,var(--panel));stroke:var(--ink)}
+.ring .st-free text.wr{fill:var(--muted)}
+.ring .changed rect{stroke-width:3.5}
+.ring .badge{fill:var(--ink)} .ring .badgetx{fill:var(--bg);font-size:10px;font-weight:600}
+.ring .ix{font-size:10px;fill:var(--muted)}
+.ring .wr{font-size:13px;font-weight:600}
+.ring .ptr{font-size:11.5px;font-weight:600}
+.ring .p-pi{fill:var(--blue)} .ring .p-db{fill:var(--yellow)} .ring .p-ci{fill:var(--teal)} .ring .p-rec{fill:var(--muted)}
+.ring .tick{stroke-width:2}
+.ring .t-pi{stroke:var(--blue)} .ring .t-db{stroke:var(--yellow)} .ring .t-ci{stroke:var(--teal)} .ring .t-rec{stroke:var(--muted)}
+.ring .ctr{font-size:12px;fill:var(--muted)}
+.ring .big{font-size:15px;font-weight:600}
+.legend{display:flex;flex-wrap:wrap;gap:4px 12px;font-size:12px;color:var(--muted);margin-top:6px}
+.legend i{display:inline-block;width:11px;height:11px;border-radius:3px;margin-right:4px;vertical-align:-1px;border:1.5px solid}
+.lg-w{background:color-mix(in oklab,var(--blue) 22%,var(--panel));border-color:var(--blue)!important}
+.lg-v{background:color-mix(in oklab,var(--yellow) 26%,var(--panel));border-color:var(--yellow)!important}
+.lg-d{background:color-mix(in oklab,var(--teal) 22%,var(--panel));border-color:var(--teal)!important}
+.lg-f{background:var(--panel);border-color:var(--line)!important}
+.lg-pend{background:color-mix(in oklab,var(--muted) 16%,var(--panel));border-color:var(--ink)!important}
+.autonote{font-size:13px;color:var(--muted);margin:0 0 8px;overflow-wrap:anywhere}
+.nextop{font-family:var(--f-mono);font-size:13px;margin:0 0 10px;padding:6px 8px;border:1px dashed var(--muted);border-radius:8px;overflow-wrap:anywhere}
+.sub{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.4fr);gap:14px;margin-top:14px}
+@media (max-width:760px){.sub{grid-template-columns:minmax(0,1fr)}}
+.cq{display:flex;flex-wrap:wrap;gap:6px;min-height:30px}
+.cqe{font-family:var(--f-mono);font-size:12px;padding:3px 8px;border-radius:6px;border:1.5px solid var(--teal);background:color-mix(in oklab,var(--teal) 14%,var(--panel))}
+.cqe.gone{opacity:.35;border-style:dashed;text-decoration:line-through}
+.cqe.new{box-shadow:0 0 0 2px var(--teal)}
+.log{list-style:none;margin:0;padding:0;font-family:var(--f-mono);font-size:12px;line-height:1.6}
+.log li{display:grid;grid-template-columns:5.6em minmax(0,1fr);gap:6px;padding:1px 0;border-bottom:1px dotted var(--line)}
+.log .dir{color:var(--muted)}
+.log .mmio{color:var(--yellow)} .log .dr{color:var(--teal)} .log .dw{color:var(--teal);font-weight:600} .log .none{color:var(--muted)} .log .wire{color:var(--muted)}
+.ctrs{font-family:var(--f-mono);font-size:12px;color:var(--muted);margin-top:8px;font-variant-numeric:tabular-nums}
+.ctrs b{color:var(--ink);font-weight:600}
+.choice{font-size:14px;line-height:1.5}
+table.cmp{border-collapse:collapse;font-size:14px;margin:8px 0;min-width:420px}
+table.cmp th,table.cmp td{border-bottom:1px solid var(--line);padding:4px 10px;text-align:left}
+table.cmp td.n{font-family:var(--f-mono);font-variant-numeric:tabular-nums;text-align:right}
+.tscroll{overflow-x:auto}
+</style>
+
+<div class="top">
+  <div class="crumb">高性能网络与互联课程 · <b>Verbs 数据通路：队列与门铃</b></div>
+  <div class="treebtns"><button class="chip" id="openAll">全部展开</button><button class="chip" id="closeAll">全部收起</button></div>
+</div>
+
+<main>
+<div class="col">
+  <p class="kicker">RDMA Verbs</p>
+  <h1>应用和网卡之间只隔着几个环形队列</h1>
+  <p class="lede">RDMA（Remote Direct Memory Access，网卡直接读写本机与远端内存）的数据面——每条消息都要走的提交与完成路径——不经过内核；只有建连接、注册内存这类控制面操作才进内核。应用把“要做的事”写进内存里的发送队列，敲一下网卡的门铃，网卡自己去取、自己执行，做完再往完成队列里留一条记录。核心就是这一来一回：队列里的槽怎样被占用、交给网卡、再收回来。</p>
+  <p class="prereq"><!--PREREQ--><!--/PREREQ--></p>
+
+  <h2>问题：每发一条消息都要进一次内核</h2>
+  <p>用 socket 发 4 KB 数据，路径是这样的：</p>
+<pre class="code">send(fd, buf, 4096, 0);   // 1. 系统调用陷入内核
+                          // 2. 把 buf 拷贝进内核 socket 缓冲区
+                          // 3. TCP/IP 协议栈封包，驱动把包交给网卡
+                          // 4. 网卡发完后中断，内核回收缓冲区</pre>
+  <p>每条消息都有一次陷入、一次拷贝、一段协议栈处理。消息小而多的时候（分布式训练里的梯度分块、参数服务器的小请求），CPU 花在这些事情上的时间会超过真正搬数据的时间。</p>
+  <p>RDMA 的答案是把这条路上的内核全部拿掉：协议在网卡里跑；数据由网卡直接从用户缓冲区 DMA 出去（DMA，direct memory access：设备自己读写主存，不需要 CPU 参与），不拷贝；“发什么”通过一段用户态和网卡共享的内存来交代，不需要系统调用。剩下的问题是：<b>两个异步运行的参与者（CPU 上的应用、PCIe 总线另一端的网卡；PCIe 是 CPU 与网卡等设备之间的总线）怎样只靠共享内存交接工作，既不丢、也不重复、也不互相踩踏。</b></p>
+  <details class="more"><summary>内核只出现在控制面</summary><div class="body">
+    <p>创建 QP、注册内存、修改 QP 状态这些“建立连接”的操作仍然是系统调用，由内核驱动检查权限、分配网卡资源，然后把队列内存和一页门铃寄存器映射进进程地址空间。建好之后，post 和 poll 这两个最频繁的操作只是在用户态读写内存。</p>
+    <p>这种划分叫 kernel bypass：控制面慢但安全，数据面快且不需要内核参与。代价是安全检查必须提前做完，例如网卡只肯访问事先注册过的内存，这是“内存注册：lkey、rkey 与地址翻译”的主题。</p>
+  </div></details>
+
+  <h2>出处：从 VIA 到 Verbs</h2>
+  <p>这套“用户态队列 + 门铃”的设计最早成形于 1997 年 Compaq、Intel、Microsoft 提出的 Virtual Interface Architecture（VIA），随后被 InfiniBand（一种专为 RDMA 设计的网络）的规范继承（由 IBTA，即 InfiniBand Trade Association，2000 年发布 1.0）。规范没有定义 C 函数，只用一组“动词”（verbs）描述硬件必须支持的语义：创建队列、提交工作、取回完成。Linux 上的实现是 rdma-core 里的 libibverbs，InfiniBand 网卡以及在以太网上跑 RDMA 的 RoCE、iWARP 网卡共用这一套接口。</p>
+  <details class="more"><summary>一个最小的发送：ibv_post_send 和 ibv_poll_cq</summary><div class="body">
+<pre class="code">struct ibv_sge sge = { .addr = (uintptr_t)buf, .length = 4096, .lkey = mr-&gt;lkey };
+struct ibv_send_wr wr = {
+  .wr_id = 42,                     // 应用自定义的标签，会原样出现在完成记录里
+  .sg_list = &amp;sge, .num_sge = 1,
+  .opcode = IBV_WR_SEND,
+  .send_flags = IBV_SEND_SIGNALED, // 要求完成后写一条 CQE
+};
+struct ibv_send_wr *bad;
+ibv_post_send(qp, &amp;wr, &amp;bad);      // 写 WQE + 敲门铃，立刻返回
+
+struct ibv_wc wc;
+while (ibv_poll_cq(cq, 1, &amp;wc) == 0) ;  // 轮询完成队列
+assert(wc.wr_id == 42 &amp;&amp; wc.status == IBV_WC_SUCCESS);</pre>
+    <p><code>ibv_post_send</code> 返回时数据<b>还没有</b>发出去，网卡只是被告知有活要干。<code>buf</code> 在 <code>wc</code> 出现之前不能改写，因为网卡随时可能来读它。</p>
+  </div></details>
+
+  <h2>定义：两个环，四个计数器</h2>
+  <p>一个 <b>QP</b>（Queue Pair）由发送队列 SQ 和接收队列 RQ 组成，本课只看 SQ。SQ 是一段大小为 <span class="tex">N</span> 个槽的环形缓冲区，每个槽放一条 <b>WQE</b>（Work Queue Element，网卡能看懂的工作描述：操作码、本地地址、长度、访问凭证 lkey……；lkey 是“内存注册：lkey、rkey 与地址翻译”的主题）。网卡做完一条工作后，往 <b>CQ</b>（Completion Queue，另一个环）里写一条 <b>CQE</b>（Completion Queue Entry），其中带着应用给的 <code>wr_id</code>（应用自定义的标签）。应用调用 <code>ibv_poll_cq</code>（下文简称 poll）从 CQ 里取 CQE。</p>
+  <p>应用调用 <code>ibv_post_send</code>（下文简称 post）交出的是 <b>WR</b>（Work Request，一个 C 结构体），驱动把它翻译成 WQE 写进槽里。一次 <code>ibv_post_send</code> 可以交一个用 next 指针串起来的 WR 链表，驱动把它们依次写成 WQE，最后敲一次门铃。只有带 <code>IBV_SEND_SIGNALED</code> 标志的 WR（称为 <b>signaled</b>）成功完成时才会产生 CQE。</p>
+  <p>谁能用哪个槽，全靠四个只增不减的计数器（槽号是计数器对 <span class="tex">N</span> 取模）：</p>
+  <div class="tex display">\underbrace{\mathit{rec}}_{\text{已回收}} \;\le\; \underbrace{\color{#000003}{\mathit{ci}}}_{\text{网卡已执行}} \;\le\; \underbrace{\color{#000002}{\mathit{db}}}_{\text{门铃已告知}} \;\le\; \underbrace{\color{#000001}{\mathit{pi}}}_{\text{应用已写入}} \;\le\; \mathit{rec} + N</div>
+  <p>每个不等号都是一条规则。<span class="tex">\color{#000003}{ci} \le \color{#000002}{db}</span>：网卡只取门铃告诉过它的 WQE。<span class="tex">\color{#000002}{db} \le \color{#000001}{pi}</span>：门铃不能报告还没写的东西。最右边那个是容量约束，它决定 post 什么时候会失败：</p>
+  <div class="tex display">\text{空闲槽数} = N - (\color{#000001}{pi} - \mathit{rec})</div>
+  <p>注意减去的是 <span class="tex">\mathit{rec}</span>，不是 <span class="tex">\color{#000003}{ci}</span>。网卡执行完一条 WQE，槽并不会自动空出来；只有应用确认了它的完成，才能把槽重新写成别的东西。</p>
+  <p>门铃是网卡映射进进程地址空间的一个寄存器。CPU 写它叫 <b>MMIO</b>（memory-mapped I/O）写，是一次穿过 PCIe 的写；反方向，网卡自己读写主存用的是 DMA，不需要 CPU 参与。</p>
+  <details class="more"><summary>为什么网卡执行完不能直接释放槽</summary><div class="body">
+    <p>槽的所有者是应用，不是网卡。网卡执行完以后，应用可能还要知道结果（成功还是出错），也可能还挂着与这条 WR 相关的资源（缓冲区、地址句柄）。规定“应用看到完成之后才回收”，回收这件事就只发生在应用自己的线程里，不需要和网卡同步任何额外状态。</p>
+    <p>对 RC（Reliable Connected，可靠连接）类型的 QP，“执行完”还意味着对端已经确认收到，见“可靠连接：PSN 与 Go-back-N 重传”。在那之前网卡可能需要重发，所以 WQE 和数据缓冲都必须保持原样。</p>
+  </div></details>
+
+  <h2>机制：四个动作</h2>
+  <p>实验台把一次交接拆成四个原子动作，每个动作只移动一个计数器：</p>
+  <div class="tscroll"><table class="cmp">
+    <tr><th>动作</th><th>谁做</th><th>效果</th><th>PCIe 上发生什么</th></tr>
+    <tr><td><code>p</code> / <code>P</code> 写 WQE</td><td>应用</td><td>若有空槽，WQE 写进槽 <span class="tex">\color{#000001}{pi} \bmod N</span>，<span class="tex">\color{#000001}{pi}</span>+1；否则失败：<code>ibv_post_send</code> 返回错误码，并用出参 <code>bad_wr</code> 指向第一个没被接受的 WR，它之后的 WR 都不提交。大写 P 表示 signaled</td><td>无（写的是主存）</td></tr>
+    <tr><td><code>D</code> 敲门铃</td><td>应用</td><td><span class="tex">\color{#000002}{db} \leftarrow \color{#000001}{pi}</span></td><td>一次 MMIO 写</td></tr>
+    <tr><td><code>N</code> 网卡执行</td><td>网卡</td><td>对 <span class="tex">[\color{#000003}{ci}, \color{#000002}{db})</span> 中每条 WQE：取 WQE、取数据、发送；signaled 的写一条 CQE；<span class="tex">\color{#000003}{ci} \leftarrow \color{#000002}{db}</span></td><td>DMA 读 WQE、DMA 读数据、DMA 写 CQE</td></tr>
+    <tr><td><code>C</code> poll_cq</td><td>应用</td><td>取出一条 CQE（<code>ibv_poll_cq(cq, 1, &amp;wc)</code> 最多取 1 条，拷进应用提供的 <code>wc</code>，返回取到的条数，CQ 空时立刻返回 0，不阻塞）；若它属于下标 <span class="tex">j</span> 的 WQE，则 <span class="tex">\mathit{rec} \leftarrow j+1</span></td><td>无（CQ 在主存里）</td></tr>
+  </table></div>
+  <p>post 遇到 SQ 满时不会等待：<code>ibv_post_send</code> 直接返回错误码，出参 <code>bad_wr</code> 指向第一个没被接受的 WR，链表里它之后的 WR 都没有提交。poll 也不会等待：<code>ibv_poll_cq(cq, 1, &amp;wc)</code> 最多取 1 条 CQE，拷进应用提供的 <code>struct ibv_wc wc</code>（work completion，含 <code>wr_id</code> 和完成状态），返回取到的条数，CQ 空时立刻返回 0。</p>
+  <p>最后一行藏着 <b>selective signaling</b>（只给一部分 WR 打 signaled 标志）的全部秘密。CQE 只为 signaled 的 WQE 写；同一个 SQ 上的 WQE 按提交顺序完成（InfiniBand 规范对 RC（Reliable Connected，可靠连接）等可靠服务的保证）。用 WQE 的下标 <span class="tex">j</span>（它是第几个写进 SQ 的 WQE，从 0 数起，和四个计数器同一种编号；槽号是 <span class="tex">j \bmod N</span>）来说，下标 <span class="tex">j</span> 的 CQE 同时意味着 <span class="tex">j</span> 之前的所有 WQE 都已完成，一次 poll 可以把 <span class="tex">[\mathit{rec}, j]</span> 整段收回。</p>
+  <div class="tex display">\text{CQE 数} = \#\{\text{signaled WQE}\},\qquad \text{每 } s \text{ 个 signal 一次} \;\Rightarrow\; \text{每 } s \text{ 个 WR 只有 1 次 DMA 写和 1 次 poll}</div>
+  <details class="more"><summary>真实 API 里的门铃在哪里</summary><div class="body">
+    <p>verbs 接口没有单独的“敲门铃”函数。<code>ibv_post_send</code> 接受一个 WR 链表，驱动把链表里的 WR 逐个写成 WQE，最后敲一次门铃。新的扩展接口 <code>ibv_wr_start</code> / <code>ibv_wr_send</code> / <code>ibv_wr_complete</code> 把这件事显式化：门铃在 <code>ibv_wr_complete</code> 时敲（以 rdma-core 的 mlx5 驱动为例；man page 只规定在它返回之前不会开始执行）。</p>
+    <p>所以实验台里的 “ppp D” 对应“一次 post 一个三元素的 WR 链表”，“pD pD pD” 对应“三次各 post 一个 WR”。把写 WQE 和敲门铃拆开，正是“IBGDA：GPU 线程自己发 RDMA”要面对的问题。</p>
+  </div></details>
+  <details class="more"><summary>post 失败时返回什么</summary><div class="body">
+    <p>man page 的说法是成功返回 0，失败返回一个 errno 值，并通过 <code>bad_wr</code> 指向第一个没被接受的 WR；链表中它之后的 WR 都没有提交。SQ 满时 rdma-core 的 mlx5 驱动返回 <code>ENOMEM</code>（man page 本身没有逐条列出错误码）。应用的正确反应是先 poll，回收槽，再重试。</p>
+  </div></details>
+  <details class="more"><summary>sq_sig_all：另一种开关</summary><div class="body">
+    <p>创建 QP 时若设 <code>sq_sig_all = 1</code>，每个 WR 都产生 CQE，<code>IBV_SEND_SIGNALED</code> 这个标志就不起作用；设为 0 时由每个 WR 自己的标志决定。通信库通常设 0，然后每隔若干个 WR 打一次标志。</p>
+  </div></details>
+
+  <h2>实验台</h2>
+  <p>默认脚本取 SQ 深度 8、每 4 个 WR signal 一次（WR3、WR7、WR11）。第一次 poll 之后，应用一口气再写 5 个 WQE（WR8–12）。它们各写进哪个槽，能不能全部写进去？</p>
+</div>
+
+<section class="stage" id="lab" aria-label="SQ 环形队列实验台">
+  <div class="stage-head">
+    <div role="group" aria-label="预设" id="presets"></div>
+    <form id="custom"><input id="customInput" aria-label="自定义脚本：深度: 操作串" placeholder="8: pppP D N C" spellcheck="false"><button class="chip" type="submit">载入</button></form>
+  </div>
+  <p class="syntax">脚本 = 深度: 操作串 · p 写 WQE · P 写 signaled WQE · D 敲门铃 · N 网卡执行 · C poll 一条 CQE · 连续的 p/P 算一步</p>
+  <p class="err" id="err" hidden></p>
+  <div class="ops" id="ops" aria-label="操作脚本"></div>
+  <div class="lab">
+    <div class="pane ring"><h3>SQ 环 · 槽号 / WR · 黑点 = signaled · 外圈标的是计数器指向的下一个槽</h3><div id="view"></div>
+      <div class="legend" id="legend"></div>
+    </div>
+    <div class="pane"><h3 id="choicesTitle">下一步</h3><p class="autonote" id="autonote" hidden></p><p class="nextop" id="nextop"></p><div class="choices" id="choices"></div></div>
+  </div>
+  <div class="sub">
+    <div class="pane"><h3>CQ · 划掉的已被 poll</h3><div class="cq" id="cq"></div></div>
+    <div class="pane"><h3>这一步的 PCIe 事务（简化模型）</h3><ul class="log" id="log"></ul><div class="ctrs" id="ctrs"></div></div>
+  </div>
+  <div class="controls">
+    <button class="btn" id="bReset" title="重置">⟲</button>
+    <button class="btn" id="bBack" title="上一步 (←)">← 上一步</button>
+    <button class="btn primary" id="bNext" title="下一步 (→)">下一步 →</button>
+    <button class="btn" id="bEnd">跳到结尾</button>
+    <label class="toggle"><input type="checkbox" id="predict" checked> 先预测</label>
+    <span class="status" id="status" aria-live="polite"></span>
+    <span class="score" id="score"></span>
+  </div>
+</section>
+
+<div class="col">
+  <p>网卡在真实系统里是异步推进的，这里把它的进展显式写成一个动作 N，好让每一步都有确定的答案。</p>
+
+  <h2>默认脚本走一遍</h2>
+  <p>连续的写 WQE 算一步（相当于一次 post 一个 WR 链表）。第 1 步写 WR0–5，第 2 步敲门铃：<span class="tex">\color{#000002}{db}=6</span>，网卡可以取槽 0–5。第 3 步写 WR6、WR7，进槽 6、7。第 4 步网卡执行：它只执行门铃覆盖的 WR0–5，只为 WR3 写一条 CQE；WR6、WR7 虽然已经在内存里，网卡看不见。</p>
+  <p>第 5 步 poll 拿到 WR3 的 CQE，<span class="tex">\mathit{rec} = 4</span>，回收槽 0–3。此时网卡其实已经执行完 WR4、WR5，但应用还没收到覆盖它们的 CQE，槽 4、5 不能动。</p>
+  <p>第 6 步应用想写 WR8–12。WR8–11 绕回槽 0–3，轮到 WR12 时：</p>
+  <div class="tex display">\text{空闲槽数} = 8 - (\color{#000001}{12} - 4) = 0 \;\Rightarrow\; \text{WR12 失败}</div>
+  <p>槽 4、5 里是网卡已经执行完的 WR4、WR5，槽 6、7 里是还没敲门铃的 WR6、WR7。四个槽状态各不相同，在应用眼里却一样：都还没有被回收。如果在第 6 步开始时按 <span class="tex">N-(\color{#000001}{pi}-\color{#000003}{ci}) = 8-(\color{#000001}{8}-\color{#000003}{6}) = 6</span> 去算空闲槽（正确值是 <span class="tex">8-(\color{#000001}{8}-4)=4</span>），会以为 WR12 能写进槽 4，覆盖掉网卡早已执行完的 WR4，这正是第 6 步的一个干扰项。接下来第 7 步敲门铃、第 8 步网卡执行 WR6–11 并写下 WR7 和 WR11 的 CQE，第 9、10 步的两次 poll 分别收回槽 4–7 和槽 0–3，第 11 步的 poll 返回空。</p>
+
+  <h2>实验一：signal 的频率</h2>
+  <p>同样 4 个 WR，一种全部 signaled（<code>8: PPPP D N C C C C</code>），一种只 signal 最后一个（<code>8: pppP D N C</code>）。两种写法下，第一次 poll 各收回几个槽？网卡各写几条 CQE，应用各要 poll 几次？</p>
+  <div class="loadrow"><button class="chip" data-load="1">在实验台载入：全部 signaled</button> <button class="chip" data-load="2">载入：每 4 个 signal 一次</button></div>
+  <div class="tscroll"><table class="cmp">
+    <tr><th>脚本</th><th>CQE（DMA 写）</th><th>poll 次数</th><th>第一次 poll 收回</th><th>一共收回</th></tr>
+    <tr><td><code>8: PPPP D N C C C C</code></td><td class="n">4</td><td class="n">4</td><td class="n">1</td><td class="n">4</td></tr>
+    <tr><td><code>8: pppP D N C</code></td><td class="n">1</td><td class="n">1</td><td class="n">4</td><td class="n">4</td></tr>
+  </table></div>
+  <p>回收的槽一样多，CQE 少了 3/4。每条 CQE 是网卡跨 PCIe 的一次 DMA 写，也是应用的一次 poll。小消息速率很高时，CQ 这条路会先成为瓶颈，所以通信库普遍每隔若干个 WR 才 signal 一次。代价是成功不再逐条报告；出错的 WR 不论是否 signaled 都会产生一条错误 CQE；QP 随即进入错误状态，SQ 里还没执行的 WR 不再执行，而是各自以一条“被冲刷”（flush）状态的错误 CQE 结束。</p>
+
+  <h2>实验二：忘记 poll</h2>
+  <p><code>8: pppP pppP D N p</code>：写 8 个 WQE、敲一次门铃、让网卡执行一次，然后不 poll，直接写第 9 个。网卡执行了哪些？第 9 个能写进去吗？</p>
+  <div class="loadrow"><button class="chip" data-load="3">在实验台载入：忘记 poll</button></div>
+  <p>第 9 个 post 失败。此时 <span class="tex">\color{#000003}{ci} = 8</span>，网卡早已空闲，但</p>
+  <div class="tex display">\text{空闲槽数} = 8 - (\color{#000001}{8} - 0) = 0</div>
+  <p>公式里根本没有 <span class="tex">\color{#000003}{ci}</span>。发送端能否继续，取决于应用有没有消费完成队列，与网卡忙不忙无关。</p>
+  <details class="more"><summary>CQ 也会满</summary><div class="body">
+    <p>CQ 同样是有限的环。如果网卡要写 CQE 时 CQ 已满（应用 poll 得太慢），这是一个致命错误：CQ 进入错误状态（异步事件 <code>IBV_EVENT_CQ_ERR</code>），挂在它上面的 QP 通常也会被置为错误状态，而不是简单地等待。所以 CQ 深度要按“最多可能有多少条未被 poll 的 CQE”来取。稳妥的取法是各 QP 的 SQ 深度（共享时再加上 RQ 深度）之和：QP 出错时，所有未完成的 WR 不论是否 signaled，都会各自以一条错误 CQE 冲刷出来。</p>
+  </div></details>
+
+  <h2>实验三：门铃合并</h2>
+  <p><code>8: pD pD N pD PD N C</code> 每写一个 WQE 就敲一次门铃，中途让网卡执行一次；对照的 <code>8: pppP D N C</code> 写完 4 个才敲一次。逐个敲门铃时，网卡每次执行哪几个 WQE？两种写法各要几次 MMIO 写，网卡各 DMA 读几次 WQE？</p>
+  <div class="loadrow"><button class="chip" data-load="4">在实验台载入：逐个敲门铃</button></div>
+  <p>第 5 步网卡执行 WR0、WR1 两个：门铃写给网卡的是 <span class="tex">\color{#000001}{pi}</span> 的当前值，后一次门铃的 <span class="tex">\color{#000002}{db} = 2</span> 已经覆盖了前一次，网卡从 <span class="tex">\color{#000003}{ci} = 0</span> 一直执行到 2。两个都没有 signal，不写 CQE。第 10 步网卡从 <span class="tex">\color{#000003}{ci} = 2</span> 接着执行 WR2、WR3，只为 WR3 写一条 CQE；第 11 步的 poll 一次收回槽 0–3。</p>
+  <p>逐个敲门铃一共 4 次 MMIO 写，合并成一次门铃只要 1 次；可两种写法下网卡都 DMA 读了 4 次 WQE、写了 1 条 CQE（WR3）。合并门铃省下的是 MMIO，不是 DMA。</p>
+  <p>MMIO 写是 CPU 跨 PCIe 写设备寄存器。它不经过缓存，也不是 DMA，而是 CPU 自己一笔笔发出的写（posted 写：发出后不等对方回复），每一笔都要穿过 CPU 一侧的 PCIe 控制器（根复合体）才到达网卡；post 和 poll 只碰主存（多半命中缓存），相比之下门铃是这几种操作里单次代价最高的。批量提交（一次 post 一个 WR 链表）就是把一次提交的 <span class="tex">n</span> 个 WR 所需的 <span class="tex">n</span> 次 MMIO 降到 1 次。</p>
+  <details class="more"><summary>为什么 MMIO 写贵</summary><div class="body">
+    <p>门铃所在的页被映射为 uncached 或 write-combining 内存。uncached 写必须按程序顺序、一笔一笔地穿过 CPU 的写缓冲和 PCIe 根复合体；它在 PCIe 上是 posted 写，CPU 不必等回复，但每一笔都占一个 TLP。PCIe 的 posted 写语义见“PCIe 事务：TLP、Posted 与 Non-Posted”。</p>
+    <details class="more"><summary>写 WQE 和敲门铃之间必须有屏障</summary><div class="body">
+      <p>WQE 写在普通的可缓存内存里，门铃写在 MMIO 空间。如果 CPU 或编译器把门铃写排到 WQE 写之前，网卡收到门铃后 DMA 读到的可能是半写的 WQE。所以驱动在两者之间插一道写屏障（rdma-core 里的 <code>udma_to_device_barrier()</code>），保证 WQE 对设备可见之后才敲门铃。</p>
+      <p>同样的问题在 GPU 上更尖锐：GPU 线程自己写 WQE、自己敲门铃时，需要系统范围的内存屏障。这是“IBGDA：GPU 线程自己发 RDMA”的核心难点之一。</p>
+    </div></details>
+    <details class="more"><summary>doorbell record 与 BlueFlame（mlx5 的做法）</summary><div class="body">
+      <p>以下按 rdma-core 中 mlx5 驱动的做法描述，作为一个具体模型。驱动除了 MMIO 门铃之外，还在主存里维护一个 <b>doorbell record</b>，记录 SQ 的生产者计数；网卡可以从这里读到最新的 <span class="tex">\color{#000001}{pi}</span>。真正写到网卡 UAR（User Access Region，映射进用户态的网卡寄存器页）上的门铃，是 WQE 的前 8 字节控制段。</p>
+      <p>BlueFlame 更进一步：单个小 WQE（mlx5 中只在一次 post 1 个 WR 时）整个通过 write-combining 写进网卡的 BlueFlame 缓冲区，门铃和 WQE 一起到达，网卡省掉一次 DMA 读 WQE。配合 inline 数据（小载荷直接放进 WQE），小消息的发送可以完全不需要网卡主动读主存。</p>
+    </div></details>
+  </div></details>
+
+  <h2>实验四：最后一个 WR 没有 signal</h2>
+  <p><code>4: pPpp D N C C ppp</code>，深度 4，只有 WR1 是 signaled，WR2、WR3 跟在它后面没有 signal。敲门铃、网卡执行一次、连续 poll 两次，再写 WR4–6。整个脚本一共收回几个槽？WR4–6 能写进几个，脚本结束时还剩几个空闲槽？</p>
+  <div class="loadrow"><button class="chip" data-load="5">在实验台载入：末尾未 signal</button></div>
+  <p>网卡全部执行完，第一次 poll 拿到 WR1 的 CQE，回收槽 0–1；第二次 poll 返回空：WR2、WR3 永远不会有 CQE。</p>
+  <p>最后一步写 WR4、WR5 进槽 0、1，WR6 失败，空闲槽又变成 0。槽 2、3 被永久占住，SQ 的有效深度从 4 掉到 2。这就是每隔 <span class="tex">s</span> 个 signal 一次时最常见的 bug：一批 WR 的末尾不是 signaled 的。修法是让每次提交的最后一个 WR 一定带 signal，或者在 SQ 快满时强制 signal 一个。</p>
+
+  <h2>小结</h2>
+  <p class="takeaway">SQ 是应用和网卡之间的环形交接区：应用写 WQE 推进 <span class="tex">\color{#000001}{pi}</span>，门铃推进 <span class="tex">\color{#000002}{db}</span>，网卡执行推进 <span class="tex">\color{#000003}{ci}</span>，poll 到 CQE 推进 <span class="tex">\mathit{rec}</span>；能不能再写，只看 <span class="tex">N-(\color{#000001}{pi}-\mathit{rec})</span>。</p>
+  <ul class="plain">
+    <li>写 WQE 和 poll 都只碰主存；跨 PCIe 的只有门铃（MMIO 写）和网卡的 DMA。</li>
+    <li>一条 signaled CQE 收回它之前的整段槽，所以可以每 <span class="tex">s</span> 个 WR 才 signal 一次，换来 <span class="tex">s</span> 倍更少的 CQE。</li>
+    <li>网卡执行完不等于槽空出来；不 poll，SQ 迟早写满。</li>
+  </ul>
+
+  <h2>接下来</h2>
+  <p>这一课把 WQE 当成一个黑盒。它里面的地址和 lkey 要回答两个问题：网卡怎样确认自己有权访问这段内存，又怎样把虚拟地址翻译成能 DMA 的物理地址？这是“内存注册：lkey、rkey 与地址翻译”。</p>
+  <p>“网卡执行”这一步也被压缩成了一个原子动作。在 RC 连接上，它包括发包、等对端确认、丢包时重发，CQE 要等确认之后才写。“可靠连接：PSN 与 Go-back-N 重传”把这一步打开。</p>
+  <p>最后，本课里写 WQE 和敲门铃的都是 CPU。如果让 GPU 上成千上万个线程直接做这两件事，四个计数器要怎样在并发下保持正确，是“IBGDA：GPU 线程自己发 RDMA”的问题。</p>
+
+  <!-- generated by courses/build_nav.py from the course manifest; do not hand-edit -->
+  <nav class="dag" aria-label="课程图"><!--DAGNAV--><div class="row"><span class="lbl">前置</span><span class="none">无，可以直接开始</span></div><div class="row"><span class="lbl">后续</span><a href="https://claude.ai/artifact/35wswfBdYCQa1oPGtqD55g">内存注册：lkey、rkey 与地址翻译</a> <a href="https://claude.ai/artifact/Ghz88wguH8PgqmpW68u4em">可靠连接：PSN 与 Go-back-N 重传</a></div><div class="row"><span class="lbl">课程图</span><a href="https://claude.ai/artifact/189ok5G174EYoZ7TNtBHQY">高性能网络与互联课程</a></div><!--/DAGNAV--></nav>
+</div>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
+<script id="logic">
+// ---- pure logic: no DOM. Model of one SQ ring + CQ with four counters rec <= ci <= db <= pi <= rec+N. ----
+const OPS={p:'post',P:'post',D:'doorbell',N:'nic',C:'poll'};
+function parseInput(src){
+  const m=/^\s*(\d+)\s*[:：]\s*(.*)$/.exec(src);
+  if(!m) throw new Error('格式是“深度: 操作串”，例如 8: pppP D N C');
+  const depth=+m[1];
+  if(depth<3||depth>16) throw new Error('SQ 深度要在 3 到 16 之间，现在是 '+depth);
+  const ops=m[2].replace(/\s+/g,'').split('');
+  const bad=ops.find(c=>!(c in OPS));
+  if(bad!==undefined) throw new Error('不认识的操作 “'+bad+'”：只能用 p（写 WQE）、P（写 signaled WQE）、D（敲门铃）、N（网卡执行）、C（poll_cq）');
+  if(!ops.length) throw new Error('操作串是空的，例如 8: pppP D N C');
+  if(ops.length>64) throw new Error('操作串最多 64 个操作，现在有 '+ops.length+' 个');
+  return {depth,ops};
+}
+function clone(s){ return {...s, slots:s.slots.map(x=>x&&{...x}), cq:s.cq.map(x=>({...x})), ev:[]}; }
+function ranges(nums){ // [6,7,8,11] -> "6–8, 11"
+  const out=[]; let i=0;
+  while(i<nums.length){ let j=i; while(j+1<nums.length&&nums[j+1]===nums[j]+1) j++;
+    out.push(j>i?`${nums[i]}–${nums[j]}`:`${nums[i]}`); i=j+1; }
+  return out.join(', ');
+}
+function slotList(a,b,N){ // indices [a,b) -> slot numbers, contiguous runs compressed
+  const xs=[]; for(let i=a;i<b;i++) xs.push(((i%N)+N)%N); return ranges(xs);
+}
+function wrLabel(xs){ return xs.length?'WR'+ranges(xs):'无'; }
+const SALT='/739';  // a fixed salt for the shuffle streams, chosen so that the six presets' answer positions come out balanced
+function strHash(t){ let h=2166136261; for(let i=0;i<t.length;i++){ h^=t.charCodeAt(i); h=Math.imul(h,16777619)>>>0; } return h; }
+// seeded xorshift; every step gets its own stream from a hash of (script, step index)
+function rng(seed){ let x=(seed>>>0)||1; return ()=>{ x^=x<<13; x>>>=0; x^=x>>>17; x^=x<<5; x>>>=0; return x/4294967296; }; }
+function shuffle(a,r){ a=a.slice(); for(let i=a.length-1;i>0;i--){ const j=Math.floor(r()*(i+1)); [a[i],a[j]]=[a[j],a[i]]; } return a; }
+const pick=(xs,r)=>xs[Math.floor(r()*xs.length)];
+// 4 distinct integers in [lo,hi] containing v; v's rank among them is drawn uniformly from the ranks that are possible.
+// Misconception values (pref) are used first on each side, the rest are the nearest unused integers. Returns null when
+// fewer than minRanks ranks are possible (then the answer's rank would be nearly fixed). w weights the ranks: small answers
+// cannot take the top rank, so a caller whose answers sit near lo passes a heavier weight for the high ranks.
+const W_POLL=[1,0.8,1,2];
+function numOpts(v,pref,lo,hi,r,minRanks=1,w=[1,1,1,1]){
+  const side=(ok,step)=>{ const o=shuffle([...new Set(pref.filter(ok))],r); for(let x=v+step;x>=lo&&x<=hi&&o.length<3;x+=step) if(!o.includes(x)) o.push(x); return o.slice(0,3); };
+  const dn=side(x=>x<v&&x>=lo,-1), up=side(x=>x>v&&x<=hi,1), ranks=[0,1,2,3].filter(t=>dn.length>=t&&up.length>=3-t);
+  if(ranks.length<minRanks) return null; const tot=ranks.reduce((x,i)=>x+w[i],0); let u=r()*tot, t=ranks[ranks.length-1];
+  for(const i of ranks){ if(u<w[i]){ t=i; break; } u-=w[i]; }
+  return [...dn.slice(0,t),v,...up.slice(0,3-t)];
+}
+// the candidate second values of one attribute of a 2×2 grid: one below v and one above v (null where impossible);
+// a misconception value on that side is preferred, otherwise the nearest integer; values in `avoid` (the other attribute's
+// answer) are skipped so that no option shares a number across the two attributes with the answer
+function sidesOf(v,pref,lo,hi,r,avoid=[]){ const one=(ok,step)=>{ const o=pref.filter(x=>ok(x)&&!avoid.includes(x)); if(o.length) return pick(o,r);
+    for(let x=v+step;x>=lo&&x<=hi;x+=step) if(!avoid.includes(x)) return x; return null; };
+  return {dn:one(x=>x<v&&x>=lo,-1), up:one(x=>x>v&&x<=hi,1)}; }
+// 2×2 grid of two numeric attributes. Directions are drawn so that the answer is the cell with the smallest and with the
+// largest sum, and the second / third smallest, each about 1/4 of the time over many steps: free attributes move the same way
+// with probability 0.6; when one attribute can move only one way, the other moves the same way with probability 0.45.
+// Both forced the same way: null (the answer would always be the extreme cell).
+const P_FREE=0.7, P_FORCED=0.65;
+function numGrid(cell,a0,A,b0,B,r){
+  const fa=(A.dn===null)!==(A.up===null), fb=(B.dn===null)!==(B.up===null);
+  if((A.dn===null&&A.up===null)||(B.dn===null&&B.up===null)||(fa&&fb&&(A.up===null)===(B.up===null))) return null;
+  let ua, ub;
+  if(fa&&fb){ ua=A.up!==null; ub=B.up!==null; }
+  else if(fa){ ua=A.up!==null; ub=r()<P_FORCED?ua:!ua; } else if(fb){ ub=B.up!==null; ua=r()<P_FORCED?ub:!ub; } else { ua=r()<0.5; ub=r()<P_FREE?ua:!ua; }
+  // cell() returns null for an impossible combination (e.g. more CQEs than executed WQEs): then the nearest other directions are tried
+  for(const [x,y] of [[ua,ub],[ua,!ub],[!ua,ub],[!ua,!ub]]){ const a1=x?A.up:A.dn, b1=y?B.up:B.dn; if(a1===null||b1===null) continue;
+    const L=twoByTwo(cell,[a0,a1],[b0,b1]); if(L.every(Boolean)&&new Set(L).size===4) return L; }
+  return null;
+}
+// alternative values for one answer attribute, ordered so that "below the answer" and "above the answer" come first equally often
+function balanced(v0,above,below,r){ const up=above.filter(x=>x>v0), dn=below.concat(above).filter(x=>x<v0);
+  const U=shuffle([...new Set(up)],r), D=shuffle([...new Set(dn)],r), out=[]; let t=r()<0.5;
+  while(U.length||D.length){ const q=(t&&U.length)||!D.length?U:D; out.push(q.shift()); t=!t; } return out; }
+// Choice design. Every scored step offers exactly 4 options of one uniform text shape.
+// post: how many WRs get in × from which slot — 3 cells of a 2×2 grid around the answer (one non-centre cell dropped at random)
+//       plus the "all fail" label, which is present in every post set.
+// NIC: executed count × CQE count on a full 2×2 grid (numGrid). poll: the number of reclaimed slots (numOpts).
+// Doorbell steps only copy pi and are always auto-played.
+function grid(cell,a0,b0,pairs,r,keep){ // pairs: candidate [a1,b1]; returns the 4 cell labels or null
+  for(const [a1,b1] of pairs){ // callers order the candidates (shuffled or balanced)
+    const L=[cell(a0,b0),cell(a0,b1),cell(a1,b0),cell(a1,b1)];
+    if(L.every(Boolean)&&new Set(L).size===4) return {L,a1,b1};
+  }
+  return null;
+}
+function lShape(g,r,keep){ // drop one of the three non-centre cells; keep[i] true means cell i must stay
+  const can=[1,2,3].filter(i=>!(keep&&keep[i])); const drop=pick(can,r); return g.L.filter((_,i)=>i!==drop);
+}
+function describe(g,s){
+  const op=g[0];
+  if(op==='p'||op==='P'){ const ws=g.map((o,i)=>`WR${s.wr+i}${o==='P'?'*':''}`);
+    return g.length===1?`ibv_post_send：写 1 个 WQE（${ws[0]}）`:`ibv_post_send：依次写 ${g.length} 个 WQE（${ws.join(' ')}${g.includes('P')?'，* = signaled':''}）`; }
+  if(op==='D') return '敲门铃：把 pi 写给网卡';
+  if(op==='N') return '网卡执行它能看见的全部 WQE';
+  return 'ibv_poll_cq(cq, 1, &wc)';
+}
+// split the op string into steps: a run of consecutive posts is one step (one WR list), every other op is its own step
+function groups(ops){ const out=[]; ops.forEach((o,j)=>{ const isP=o==='p'||o==='P', lastG=out[out.length-1];
+  if(isP&&lastG&&(lastG.ops[0]==='p'||lastG.ops[0]==='P')) { lastG.ops.push(o); lastG.idx.push(j); } else out.push({ops:[o],idx:[j]}); }); return out; }
+const keyOf=inp=>inp.depth+':'+inp.ops.join('');
+const PRESET_SRC=['8: pppPpp D pP N C pppPp D N C C C','8: PPPP D N C C C C','8: pppP D N C','8: pppP pppP D N p','8: pD pD N pD PD N C','4: pPpp D N C C ppp'];
+// aggregate question asked before the first step; each is computed from the finished trace.
+// None of them can be read off the op strip by counting letters: each needs the rec / doorbell rule.
+const twoByTwo=(f,a,b)=>[f(a[0],b[0]),f(a[0],b[1]),f(a[1],b[0]),f(a[1],b[1])];
+const firstPoll=F=>F.polls.length?F.polls[0]:0;
+const AGG={
+  [PRESET_SRC[0]]: F=>({q:'整个脚本里一共有几个 WR post 失败？', rule:F.failN+' 个', choices:[0,1,2,5].map(x=>x+' 个')}),
+  [PRESET_SRC[1]]: F=>({q:'第一次 poll 收回几个槽？脚本结束时空闲槽几个？', rule:`第一次收回 ${firstPoll(F)} 个，空闲 ${F.free} 个`, choices:twoByTwo((c,f)=>`第一次收回 ${c} 个，空闲 ${f} 个`,[1,4],[8,4])}),
+  [PRESET_SRC[2]]: F=>({q:'第一次 poll 收回几个槽？脚本结束时空闲槽几个？', rule:`第一次收回 ${firstPoll(F)} 个，空闲 ${F.free} 个`, choices:twoByTwo((c,f)=>`第一次收回 ${c} 个，空闲 ${f} 个`,[1,4],[8,5])}),
+  [PRESET_SRC[3]]: F=>({q:'脚本结束时，网卡一共执行了几个 WQE？空闲槽还有几个？', rule:`执行了 ${F.ci} 个，空闲槽 ${F.free} 个`, choices:twoByTwo((c,f)=>`执行了 ${c} 个，空闲槽 ${f} 个`,[8,0],[0,8])}),
+  [PRESET_SRC[4]]: F=>({q:'整个脚本一共几次 MMIO 写？网卡一共 DMA 读了几次 WQE？', rule:`${F.mmio} 次 MMIO 写，读 WQE ${F.wqeR} 次`, choices:twoByTwo((m,c)=>`${m} 次 MMIO 写，读 WQE ${c} 次`,[4,1],[4,2])}),
+  [PRESET_SRC[5]]: F=>({q:'整个脚本一共收回了几个槽？脚本结束时空闲槽几个？', rule:`收回 ${F.rec} 个，空闲 ${F.free} 个`, choices:twoByTwo((c,f)=>`收回 ${c} 个，空闲 ${f} 个`,[2,4],[0,1])}),
+};
+function customAgg(F,r){ // custom scripts: one end-of-script count that needs the rules (not a letter count of the op strip).
+  // Among free slots, reclaimed slots and executed WQEs, pick one whose value leaves room for the answer at any rank.
+  const Q=[{q:'脚本结束时 SQ 里有几个空闲槽？',v:F.free,hi:F.N,pref:[F.N-(F.pi-F.ci),F.N-F.pi]},
+           {q:'整个脚本一共收回了几个槽？',v:F.rec,hi:99,pref:[F.ci,F.nCqe]},
+           {q:'整个脚本里网卡一共执行了几个 WQE？',v:F.ci,hi:99,pref:[F.db,F.pi]},
+           {q:'脚本结束时 SQ 里有几个槽被占用（写过、还没回收）？',v:F.pi-F.rec,hi:F.N,pref:[F.pi-F.ci,F.pi]}];
+  const room=x=>Math.min(3,x.v)+Math.min(3,x.hi-x.v), best=Math.max(...Q.map(room));
+  if(best<6){ // not enough room for a uniform rank: ask two of the counts together on a 2×2 grid
+    for(const [X,Y] of shuffle([[0,1],[0,2],[1,2],[1,3],[2,3]],r)){ const A=Q[X], B=Q[Y], unit=[['空闲','个'],['收回','个'],['执行','个'],['占用','个']];
+      const cell=(a,b)=>`${unit[X][0]} ${a} ${unit[X][1]}，${unit[Y][0]} ${b} ${unit[Y][1]}`;
+      const L=numGrid(cell,A.v,sidesOf(A.v,A.pref,0,A.hi,r,[B.v]),B.v,sidesOf(B.v,B.pref,0,B.hi,r,[A.v]),r);
+      if(L) return {q:A.q.replace(/？$/,'')+'，'+B.q.replace(/^(脚本结束时|整个脚本(里)?)/,''), rule:cell(A.v,B.v), choices:L}; } }
+  const C=pick(Q.filter(x=>room(x)===best),r);
+  return {q:C.q, rule:C.v+' 个', choices:numOpts(C.v,C.pref,0,C.hi,r).map(x=>x+' 个')};
+}
+const shapeOf=(kind,rule)=>kind+'|'+String(rule).replace(/WR\d+/g,'WR#');
+function trace(inp){
+  const N=inp.depth, key=keyOf(inp), hist=[]; // hist[i] = WR id written at ring index i (append-only)
+  let s={slots:Array.from({length:N},()=>null), pi:0, db:0, ci:0, rec:0, wr:0, cq:[], mmio:0, dmaR:0, wqeR:0, dmaW:0, dbFrom:0, nCqe:0, ev:[], changed:[], failed:[], failN:0};
+  // an experiment preset never re-asks a prediction the default script already asked: start from the default's shapes
+  const base=PRESET_SRC.map(x=>keyOf(parseInput(x))).indexOf(key)>0?trace(parseInput(PRESET_SRC[0])).shapes:[];
+  const states=[]; let fullAt=-1; const shapes=new Set(base); // fullAt: rec when a post last met a full ring; shapes: kind + answer shape of every scored step so far
+  groups(inp.ops).forEach((G,j)=>{
+    const op=G.ops[0], r=rng(strHash(key+'#'+j+SALT));
+    const snap=clone(s); snap.ev=s.ev; snap.op=op; snap.opIdx=G.idx; snap.desc=describe(G.ops,s);
+    const n=clone(s); n.changed=[]; n.failed=s.failed.slice(); n.ev=[];
+    const W=(a,b)=>hist.slice(a,b), sl=(a,b)=>slotList(a,b,N);
+    let correct, choices=null, keep=null, result, ask;
+    if(op==='p'||op==='P'){
+      const k=G.ops.length, w0=s.wr, cap=N-(s.pi-s.rec), m0=Math.max(0,Math.min(k,cap));
+      const allWR=[]; for(let i=0;i<k;i++) allWR.push(w0+i);
+      const none=`写进 0 个，SQ 已满；失败 ${k} 个`;
+      // cell(m, start): the first m WRs go into consecutive slots from `start`, the rest fail
+      const cell=(m,st)=>{ if(!(m>=1&&m<=k)) return null; const ws=allWR.slice(0,m), xs=ws.map((_,i)=>(st+i)%N);
+        return `写进 ${m} 个，进槽 ${ranges(xs)}；失败 ${k-m} 个`; };
+      correct=m0?cell(m0,s.pi%N):none;
+      // asked only when the answer depends on the rule: the ci misconception (executed slots are free) gives a different count,
+      // or some but not all WRs fail, or the write wraps past the last slot — but not again on a ring that was already full at
+      // an earlier post with nothing reclaimed since (that repeat is auto-played). A post into a full ring with nothing executed
+      // either (ci = rec) fails under every reading and is auto-played.
+      const full=s.pi-s.rec===N, again=full&&fullAt===s.rec; if(full) fullAt=s.rec;
+      const ciCap=Math.min(k,N-(s.pi-s.ci));                                    // misconception: NIC-executed slots are free
+      // single WR: asked when the ci reading says it fits but it fails, or when it fits although a "the ring does not wrap"
+      // reading says it fails (pi >= N)
+      ask=(k===1?(ciCap!==m0||s.pi>=N):(ciCap!==m0||(m0>0&&m0<k)||s.pi%N+k>N))&&!again;
+      const mAlts=[ciCap,k,Math.min(k,N-s.pi),m0-1,m0+1,1,2].filter((m,i,a)=>m>=1&&m<=k&&a.indexOf(m)===i);
+      const sAlts=[s.rec%N,s.ci%N,(s.pi+1)%N,(s.pi+N-1)%N,(s.pi+2)%N].filter((x,i,a)=>x!==s.pi%N&&a.indexOf(x)===i);
+      const mC=m0||mAlts[0];                                                    // centre of the grid (a distractor when everything fails)
+      let g=null;
+      if(k>=2){ const pref=m0&&ciCap!==m0&&ciCap>=1;
+        if(pref){ g=grid(cell,mC,s.pi%N,shuffle(sAlts,r).map(x=>[ciCap,x]),r); if(g) keep=[true,false,true,false]; } // keep the ci-misconception cell (ciCap WRs from slot pi mod N)
+        if(!g) g=grid(cell,mC,s.pi%N,balanced(mC,mAlts,[],r).flatMap(m=>shuffle(sAlts,r).map(x=>[m,x])),r);
+        if(g){ choices=[none,...lShape(g,r,keep)]; } }
+      else if(sAlts.length>=2){ const xs=shuffle(sAlts,r).slice(0,2); choices=[none,cell(1,s.pi%N),...xs.map(x=>cell(1,x))]; }
+      G.ops.forEach((o,i)=>{ const w=w0+i;
+        if(i<m0){ const at=(s.pi+i)%N; n.slots[at]={wr:w,sig:o==='P',st:'w'}; n.changed.push(at); hist[s.pi+i]=w;
+          n.ev.push({c:'none',d:'应用',t:`把 WR${w} 写进主存里的槽 ${at}（无 PCIe 事务）`}); }
+        else { n.failed.push(G.idx[i]); n.failN++; n.ev.push({c:'none',d:'应用',t:`WR${w} 未被接受：SQ 已满${i===m0?'（bad_wr 指向它）':''}`}); } });
+      n.pi=s.pi+m0; n.wr=s.wr+k;
+      result={kind:'post',wrs:allWR.slice(0,m0),slots:allWR.slice(0,m0).map((_,i)=>(s.pi+i)%N),fail:allWR.slice(m0)};
+    } else if(op==='D'){
+      const a=s.db,b=s.pi;
+      // the doorbell only copies pi (db <- pi): there is nothing to apply, so doorbell steps are always auto-played;
+      // what a doorbell means is asked at the next NIC step (which range does the NIC execute?)
+      correct=b>a?`db ← pi：db 从 ${a} 变为 ${b}（一次 MMIO 写）`:`没有新的 WQE，db 仍是 ${b}（仍是一次 MMIO 写）`;
+      ask=false;
+      n.db=b; n.mmio=s.mmio+1; if(b>a) n.dbFrom=a;
+      for(let i=a;i<b;i++){ n.slots[i%N].st='v'; n.changed.push(i%N); }
+      n.ev.push({c:'mmio',d:'CPU→网卡',t:`MMIO 写门铃：db = ${b}`});
+      result={kind:'db',from:a,to:b};
+    } else if(op==='N'){
+      const a=s.ci,b=s.db, sigOf=(x,y)=>{ const o=[]; for(let i=x;i<y;i++) if(s.slots[i%N]&&s.slots[i%N].sig) o.push(hist[i]); return o; };
+      // asked as two counts, how many WQEs the NIC executes (e) and how many CQEs it writes (q), on a full 2×2 grid
+      // {e0,e1}×{q0,q1}; each alternative comes from a misconception where one applies, above or below the answer with equal chance:
+      // e: everything written (pi−ci), everything not reclaimed (db−rec), only the last doorbell's batch (db−dbFrom), "db is inclusive" (db−ci−1);
+      // q: a CQE for every WQE, one per batch, none, the signaled ones of the whole unreclaimed SQ
+      const cell=(e,q)=>q>e?null:`执行 ${e} 个 WQE，写 ${q} 条 CQE`; // never more CQEs than executed WQEs: such an option is eliminable without the rule
+      const e0=b-a, q0=sigOf(a,b).length;
+      correct=b>a?cell(e0,q0):'没有可执行的 WQE';
+      ask=b>a;
+      if(ask) choices=numGrid(cell,e0,sidesOf(e0,[s.pi-a,b-s.rec,b-s.dbFrom,e0-1],1,N,r,[q0]),q0,sidesOf(q0,[e0,1,0,sigOf(s.rec,s.pi).length],0,e0,r,[e0]),r);
+      for(let i=a;i<b;i++){ const sl2=i%N, x=s.slots[sl2];
+        n.ev.push({c:'dr',d:'网卡←主存',t:`DMA 读 WQE（槽 ${sl2}，WR${x.wr}）`});
+        n.ev.push({c:'dr',d:'网卡←主存',t:`DMA 读数据缓冲`});
+        n.ev.push({c:'wire',d:'网卡⇄对端',t:`发包 / 收对端确认（RC）`});
+        n.dmaR=n.dmaR+2; n.wqeR=n.wqeR+1;
+        if(x.sig){ n.cq.push({wr:x.wr,idx:i,polled:false}); n.nCqe=n.nCqe+1; n.dmaW=n.dmaW+1;
+          n.ev.push({c:'dw',d:'网卡→主存',t:`DMA 写 CQE（WR${x.wr}）`}); }
+        n.slots[sl2].st='d'; n.changed.push(sl2); }
+      if(b===a) n.ev.push({c:'none',d:'网卡',t:'没有门铃覆盖的新 WQE，什么也不做'});
+      n.ci=b; result={kind:'nic',from:a,to:b,cqes:sigOf(a,b)};
+    } else { // poll
+      const head=s.cq.find(e=>!e.polled);
+      if(head){ const j2=head.idx, x0=s.rec, y0=j2+1;
+        const cell=c=>`返回 WR${head.wr}，回收 ${c} 个槽`, c0=y0-x0;
+        correct=cell(c0);
+        // the WR is readable from the CQ pane, so only the number of reclaimed slots is asked, and only when the CQE's WQE is not
+        // the oldest unreclaimed one (j > rec): then one CQE covers several slots. With j = rec the answer is 1 under any theory.
+        // Misconceptions: only its own slot (1); everything executed (ci−rec); everything posted (pi−rec); only the slots before it (j−rec).
+        ask=j2>s.rec;
+        if(ask){ const xs=numOpts(c0,[0,1,s.ci-x0,s.pi-x0,j2-x0],0,N,r,3,W_POLL); if(xs) choices=xs.map(cell); }
+        const e=n.cq.find(x=>x.idx===j2); e.polled=true;
+        for(let i=s.rec;i<=j2;i++){ n.slots[i%N]={...n.slots[i%N],st:'free'}; n.changed.push(i%N); } // the stale WQE stays in memory; the slot is free
+        n.rec=j2+1;
+        n.ev.push({c:'none',d:'应用',t:`读主存里的 CQ：得到 WR${head.wr} 的 CQE（无 PCIe 事务）`});
+        n.ev.push({c:'none',d:'应用',t:`rec = ${j2+1}：回收槽 ${sl(s.rec,j2+1)}`});
+        result={kind:'poll',wr:head.wr,from:s.rec,to:j2+1}; }
+      else { correct='返回 0：CQ 是空的'; ask=false; // an empty CQ is visible in the CQ pane: auto-played
+        n.ev.push({c:'none',d:'应用',t:'读主存里的 CQ：没有新 CQE（无 PCIe 事务）'}); result={kind:'empty'}; }
+    }
+    snap.rule=correct; snap.result=result;
+    // a step is scored only if the pre-state rule asks it and a full 4-option set exists; otherwise it is auto-played,
+    // and also when an earlier scored step of the same kind had the same answer up to WR names (a near-copy of it)
+    const kind=op==='P'?'p':op, shape=shapeOf(kind,correct);
+    snap.auto=!(ask&&choices&&choices.length===4&&!shapes.has(shape));
+    if(!snap.auto) shapes.add(shape);
+    snap.choices=snap.auto?[correct]:shuffle(choices,r);
+    states.push(snap);
+    n.cq=n.cq.map(e=>({...e,fresh:op==='N'&&!s.cq.some(o=>o.idx===e.idx)}));
+    s=n;
+  });
+  const fin=clone(s); fin.done=true; fin.opIdx=[]; fin.ev=s.ev; fin.changed=s.changed; fin.failed=s.failed; fin.cq=s.cq; states.push(fin);
+  const F={...fin, N, free:N-(fin.pi-fin.rec), polls:states.filter(x=>x.result&&x.result.kind==='poll').map(x=>x.result.to-x.result.from)}, ar=rng(strHash(key+'#agg'+SALT));
+  const A=(AGG[normSrc(key)]||(x=>customAgg(x,ar)))(F);
+  const agg={q:A.q, rule:A.rule, choices:shuffle(A.choices,ar)};
+  return {states,N,agg,shapes:[...shapes]};
+}
+function normSrc(key){ return PRESET_SRC.find(p=>keyOf(parseInput(p))===key)||key; }
+// ---- independent oracle: plain counters, no slot array ----
+function oracle(inp){
+  const N=inp.depth; let pi=0,db=0,ci=0,rec=0,wr=0; const sig=[]; const cq=[]; const out=[];
+  inp.ops.forEach((op,j)=>{
+    const isP=op==='p'||op==='P', prevP=j>0&&(inp.ops[j-1]==='p'||inp.ops[j-1]==='P');
+    if(isP){ if(!prevP) out.push({kind:'post',wrs:[],slots:[],fail:[]}); const o=out[out.length-1];
+      if(pi-rec>=N) o.fail.push(wr); else { sig[pi]=op==='P'; o.wrs.push(wr); o.slots.push(pi%N); pi++; } wr++; }
+    else if(op==='D'){ out.push({kind:'db',from:db,to:pi}); db=pi; }
+    else if(op==='N'){ const c=[]; for(let i=ci;i<db;i++) if(sig[i]){ cq.push(i); c.push(i);} out.push({kind:'nic',from:ci,to:db,n:c.length}); ci=db; }
+    else { if(!cq.length) out.push({kind:'empty'}); else { const i=cq.shift(); out.push({kind:'poll',from:rec,to:i+1}); rec=i+1; } }
+    out[out.length-1].free=N-(pi-rec); out[out.length-1].inv=(rec<=ci&&ci<=db&&db<=pi&&pi<=rec+N);
+  });
+  return out;
+}
+// ---- guessers that know nothing about the mechanism; each must stay near chance (25%) ----
+const tok=c=>c.split(/[\s，；：、（）,]+|(?=WR)|(?<=[^\x00-\x7f])(?=[\x00-\x7f])|(?<=[\x00-\x7f])(?=[^\x00-\x7f])/).filter(Boolean);
+const kindOf=c=>c.replace(/\d+/g,'#').slice(0,6);
+const nums=c=>(c.match(/\d+/g)||[]).map(Number);
+const GUESS={
+  first:cs=>cs[0], last:cs=>cs.at(-1),
+  longest:cs=>cs.reduce((a,b)=>b.length>a.length?b:a), shortest:cs=>cs.reduce((a,b)=>b.length<a.length?b:a),
+  sharedTok:cs=>{ let best,bs=-1; for(const c of cs){ const t=new Set(tok(c)); let sc=0; for(const d of cs) if(d!==c) for(const x of tok(d)) if(t.has(x)) sc++; if(sc>bs){bs=sc;best=c;} } return best; },
+  majorityKind:cs=>{ const m={}; cs.forEach(c=>m[kindOf(c)]=(m[kindOf(c)]||0)+1); return cs.reduce((a,b)=>m[kindOf(b)]>m[kindOf(a)]?b:a); },
+  oddOneOut:cs=>{ const m={}; cs.forEach(c=>m[kindOf(c)]=(m[kindOf(c)]||0)+1); return cs.reduce((a,b)=>m[kindOf(b)]<m[kindOf(a)]?b:a); },
+  smallestNum:cs=>cs.reduce((a,b)=>(nums(b).reduce((x,y)=>x+y,0)<nums(a).reduce((x,y)=>x+y,0))?b:a),
+  largestNum:cs=>cs.reduce((a,b)=>(nums(b).reduce((x,y)=>x+y,0)>nums(a).reduce((x,y)=>x+y,0))?b:a),
+  // the option whose number sum / length is second or third smallest (the "middle" options of a grid)
+  secondNum:cs=>byKey(cs,c=>nums(c).reduce((x,y)=>x+y,0))[1], thirdNum:cs=>byKey(cs,c=>nums(c).reduce((x,y)=>x+y,0))[2],
+  secondLen:cs=>byKey(cs,c=>c.length)[1], thirdLen:cs=>byKey(cs,c=>c.length)[2],
+};
+function byKey(cs,f){ return cs.map((c,i)=>[f(c),i,c]).sort((x,y)=>x[0]-y[0]||x[1]-y[1]).map(x=>x[2]); }
+// guessers that count letters of the visible op strip: the option whose number equals the count of p/P, P, D, N or C
+const LETTERS={'p/P':/[pP]/g, P:/P/g, D:/D/g, N:/N/g, C:/C/g};
+function letterGuess(src,cs,re){ const n=(src.split(':')[1].match(re)||[]).length; return cs.find(c=>nums(c).includes(n))||cs[0]; }
+// two independent random-script generators: the lesson's own xorshift one, and a mulberry32 one with another op mix and deeper rings
+function randomScripts(n,seed){ const rnd=rng(seed), out=[];
+  for(let t=0;t<n;t++){ const N=3+Math.floor(rnd()*6); let ops=''; const L=5+Math.floor(rnd()*40);
+    for(let i=0;i<L;i++) ops+='ppPPDNCC'[Math.floor(rnd()*8)]; out.push(N+': '+ops); } return out; }
+function randomScripts2(n,seed){ let a=seed>>>0; const rnd=()=>{ a=(a+0x6D2B79F5)>>>0; let x=a; x=Math.imul(x^(x>>>15),x|1); x^=x+Math.imul(x^(x>>>7),x|61); return ((x^(x>>>14))>>>0)/4294967296; };
+  const out=[]; for(let t=0;t<n;t++){ const N=3+Math.floor(rnd()*10); let ops=''; const L=6+Math.floor(rnd()*50);
+    for(let i=0;i<L;i++) ops+='pppPDDNNCC'[Math.floor(rnd()*10)]; out.push(N+': '+ops); } return out; }
+// statistics over scored steps (+ the aggregate question), per op kind; 'aggL' = letter-count guessers on the aggregate question
+function guessStats(srcs){
+  const S={}; const add=(kd,q,src)=>{ const e=S[kd]=S[kd]||{n:0,pos:[0,0,0,0],g:{}}; e.n++; e.pos[q.choices.indexOf(q.rule)]++;
+    for(const g in GUESS){ e.g[g]=(e.g[g]||0)+(GUESS[g](q.choices)===q.rule?1:0); }
+    if(kd==='agg') for(const l in LETTERS){ e.g['letters'+l]=(e.g['letters'+l]||0)+(letterGuess(src,q.choices,LETTERS[l])===q.rule?1:0); } };
+  for(const src of srcs){ const T=trace(parseInput(src)); add('agg',T.agg,src);
+    T.states.slice(0,-1).forEach(st=>{ if(!st.auto) add(st.op==='P'?'p':st.op,st,src); }); }
+  return S;
+}
+function selfTest(){
+  const fails=[];
+  const check=(src)=>{ const inp=parseInput(src), T=trace(inp), O=oracle(inp);
+    O.forEach((o,j)=>{ const st=T.states[j], r=st.result, s1=T.states[j+1];
+      if(r.kind!==o.kind) fails.push(`${src} #${j}: kind ${r.kind} vs ${o.kind}`);
+      if(o.kind==='post'&&(r.slots.join()!==o.slots.join()||r.fail.join()!==o.fail.join()||r.wrs.join()!==o.wrs.join())) fails.push(`${src} #${j}: post alloc`);
+      if((o.kind==='db'||o.kind==='nic'||o.kind==='poll')&&(r.from!==o.from||r.to!==o.to)) fails.push(`${src} #${j}: range`);
+      if(o.kind==='nic'&&r.cqes.length!==o.n) fails.push(`${src} #${j}: cqe count`);
+      const used=s1.slots.filter(x=>x&&x.st!=='free').length; if(T.N-used!==o.free) fails.push(`${src} #${j}: free ${T.N-used} vs ${o.free}`);
+      if(!o.inv) fails.push(`${src} #${j}: invariant`);
+      if(!st.choices.includes(st.rule)) fails.push(`${src} #${j}: answer not in choices`);
+      if(new Set(st.choices).size!==st.choices.length) fails.push(`${src} #${j}: duplicate choices`);
+      if(!st.auto&&st.choices.length!==4) fails.push(`${src} #${j}: scored step without 4 options`);
+      if(st.auto&&st.choices.length!==1) fails.push(`${src} #${j}: auto step shows options`);
+      if(o.kind==='db'&&!st.auto) fails.push(`${src} #${j}: doorbell steps are auto-played`);
+      if(o.kind==='nic'&&!st.auto&&st.choices.some(c=>{ const m=(c.match(/\d+/g)||[]).map(Number); return m[1]>m[0]; })) fails.push(`${src} #${j}: NIC option with more CQEs than executed WQEs`);
+    });
+    if(T.agg.choices.length!==4||!T.agg.choices.includes(T.agg.rule)||new Set(T.agg.choices).size!==4) fails.push(`${src}: aggregate choices`);
+    // no near-duplicate predictions: two scored steps of one script never share op kind + answer (up to WR names)
+    const sc=T.states.filter(st=>!st.done&&!st.auto).map(st=>shapeOf(st.op==='P'?'p':st.op,st.rule));
+    if(new Set(sc).size!==sc.length) fails.push(`${src}: near-duplicate scored steps`);
+    return {T,sc}; };
+  const PRE=PRESET_SRC.map(check);
+  PRE.forEach(({sc},i)=>{ if(sc.length<1) fails.push(`preset ${i}: no scored step`); });
+  // every experiment's predictions differ from the default's (as kind + answer)
+  const dflt=new Set(PRE[0].sc);
+  PRE.slice(1).forEach(({sc},i)=>{ if(!sc.length||sc.some(x=>dflt.has(x))) fails.push(`preset ${i+1}: no own prediction, or re-asks one of the default script`); });
+  const RND=[...randomScripts(300,7),...randomScripts2(300,99)]; RND.forEach(check);
+  // answer position and guessers per op kind, pooled over presets + 600 random scripts from two generators
+  const S=guessStats([...PRESET_SRC,...RND]);
+  for(const kd in S){ const e=S[kd];
+    if(e.n>=40&&e.pos.some(c=>c<0.15*e.n||c>0.35*e.n)) fails.push(`${kd}: answer position skew ${e.pos.join('/')}`);
+    for(const g in e.g){ if(e.n>=40&&e.g[g]>0.35*e.n) fails.push(`${kd}: guesser ${g} ${e.g[g]}/${e.n}`); } }
+  // presets alone (all their scored steps and aggregate questions together): no position and no guesser above 40%
+  const SP=guessStats(PRESET_SRC), pos=[0,0,0,0], gs={}; let np=0;
+  for(const kd in SP){ np+=SP[kd].n; SP[kd].pos.forEach((c,i)=>pos[i]+=c); for(const g in SP[kd].g) gs[g]=(gs[g]||0)+SP[kd].g[g]; }
+  if(pos.some(c=>c>0.4*np)) fails.push(`presets: answer position skew ${pos.join('/')}`);
+  for(const g in gs) if(gs[g]>0.4*np) fails.push(`presets: guesser ${g} ${gs[g]}/${np}`);
+  // ---- numbers quoted in the prose ----
+  const T0=PRE[0].T; const R=T0.states.map(s=>s.result);
+  const want=(c,m)=>{ if(!c) fails.push('prose: '+m); };
+  want(R[0].kind==='post'&&R[0].wrs.join()==='0,1,2,3,4,5','step 1 WR0-5');
+  want(R[1].kind==='db'&&R[1].to===6,'step 2 doorbell db=6, slots 0-5');
+  want(R[2].kind==='post'&&R[2].wrs.join()==='6,7'&&R[2].slots.join()==='6,7','step 3 WR6,7 slots 6,7');
+  want(R[3].kind==='nic'&&R[3].from===0&&R[3].to===6&&R[3].cqes.join()==='3','step 4 executes WR0-5 only, CQE WR3');
+  want(R[4].kind==='poll'&&R[4].wr===3&&R[4].from===0&&R[4].to===4,'step 5 poll WR3 rec=4, slots 0-3');
+  want(R[5].kind==='post'&&R[5].wrs.join()==='8,9,10,11'&&R[5].slots.join()==='0,1,2,3'&&R[5].fail.join()==='12','step 6 WR8-11 -> 0-3, WR12 fails');
+  const s6=T0.states[5]; want(s6.pi===8&&s6.ci===6&&s6.rec===4,'walkthrough 8-(8-6)=6 and 8-(8-4)=4 at step 6');
+  want(8-(12-4)===0&&s6.pi+4===12,'walkthrough 8-(12-4)=0 when WR12 comes');
+  want(s6.choices.includes('写进 5 个，进槽 0–4；失败 0 个'),'step 6 has the ci-misconception distractor (WR12 into slot 4)');
+  want(R[6].kind==='db'&&R[6].from===6&&R[6].to===12,'step 7 doorbell 6..12');
+  want(R[7].kind==='nic'&&R[7].from===6&&R[7].to===12&&R[7].cqes.join()==='7,11','step 8 executes WR6-11, CQE WR7 WR11');
+  want(R[8].wr===7&&R[8].from===4&&R[8].to===8&&R[9].wr===11&&R[9].from===8&&R[9].to===12&&R[10].kind==='empty'&&R.length===12,'steps 9-11 polls: slots 4-7, 0-3, empty');
+  want(T0.states.slice(0,-1).map((s,i)=>s.auto?'':i+1).filter(Boolean).join()==='4,5,6,8','default: steps 4, 5, 6, 8 scored; the rest auto-played');
+  want(T0.agg.rule==='1 个'&&T0.states.at(-1).failN===1,'default aggregate: 1 WR fails');
+  const np2=T=>T.states.filter(s=>s.result&&s.result.kind==='poll').length;
+  const T1=PRE[1].T, T2=PRE[2].T, F1=T1.states.at(-1), F2=T2.states.at(-1);
+  want(F1.nCqe===4&&F2.nCqe===1&&F1.dmaW===4&&F2.dmaW===1,'exp1 CQE 4 vs 1');
+  want(np2(T1)===4&&np2(T2)===1&&F1.rec===4&&F2.rec===4,'exp1 polls 4/1, reclaimed 4/4');
+  want(T1.agg.rule==='第一次收回 1 个，空闲 8 个'&&T2.agg.rule==='第一次收回 4 个，空闲 8 个','exp1 aggregate: first poll reclaims 1 / 4, 8 free at the end');
+  const T3=PRE[3].T, s3=T3.states.at(-2), r3=s3.result, F3=T3.states.at(-1);
+  want(r3.kind==='post'&&r3.fail.join()==='8'&&!r3.wrs.length&&s3.ci===8&&s3.pi===8&&s3.rec===0,'exp2 WR8 fails with ci=8, 8-(8-0)=0');
+  want(T3.agg.rule==='执行了 8 个，空闲槽 0 个'&&F3.ci===8,'exp2 aggregate');
+  const T4=PRE[4].T, R4=T4.states.map(s=>s.result), F4=T4.states.at(-1);
+  want(R4[3].kind==='db'&&R4[3].to===2&&T4.states[4].ci===0,'exp3 second doorbell db=2, ci=0 before step 5');
+  want(R4[4].kind==='nic'&&R4[4].from===0&&R4[4].to===2&&R4[4].cqes.length===0,'exp3 step 5 NIC run: WR0-1, no CQE');
+  want(R4[9].kind==='nic'&&R4[9].from===2&&R4[9].to===4&&R4[9].cqes.join()==='3'&&T4.states[9].ci===2,'exp3 step 10 NIC run from ci=2: WR2-3, CQE WR3');
+  want(R4[10].kind==='poll'&&R4[10].from===0&&R4[10].to===4,'exp3 poll reclaims slots 0-3');
+  want(F4.mmio===4&&F2.mmio===1&&F4.wqeR===4&&F2.wqeR===4&&F4.dmaR===F2.dmaR&&F4.nCqe===1&&F2.nCqe===1,'exp3 MMIO 4 vs 1, WQE reads 4 vs 4, one CQE each');
+  want(T4.agg.rule==='4 次 MMIO 写，读 WQE 4 次','exp3 aggregate');
+  const T5=PRE[5].T, R5=T5.states.map(s=>s.result), F5=T5.states.at(-1);
+  want(R5[3].kind==='poll'&&R5[3].wr===1&&R5[3].from===0&&R5[3].to===2&&R5[4].kind==='empty'&&R5[5].slots.join()==='0,1'&&R5[5].wrs.join()==='4,5'&&R5[5].fail.join()==='6','exp4: poll WR1 slots 0-1, empty, WR4-5 into 0-1, WR6 fails');
+  want(F5.slots[2].wr===2&&F5.slots[3].wr===3&&F5.slots[2].st==='d'&&F5.rec===2&&F5.ci===4&&F5.nCqe===1,'exp4 one CQE, slots 2,3 stuck, depth 4 -> 2');
+  want(T5.agg.rule==='收回 2 个，空闲 0 个'&&F5.pi-F5.rec===4,'exp4 aggregate: 2 reclaimed, 0 free at the end');
+  return fails;
+}
+if(typeof window==='undefined'){ const f=selfTest(); console.log(f.length?'FAIL\n'+f.join('\n'):'self-test ok'); if(f.length) process.exitCode=1; }
+if(typeof module!=='undefined') module.exports={parseInput,trace,PRESET_SRC,guessStats,randomScripts,randomScripts2,GUESS};
+</script>
+<script>
+const $=s=>document.querySelector(s);
+const TEXCOL={'#000001':'var(--blue)','#000002':'var(--yellow)','#000003':'var(--teal)','#000004':'var(--red)'};
+function renderTex(){
+  document.querySelectorAll('.tex').forEach(el=>{
+    const tex=el.dataset.src||el.textContent; el.dataset.src=tex;
+    if(window.katex){ try{ katex.render(tex,el,{output:'mathml',displayMode:el.classList.contains('display'),throwOnError:false,colorIsTextColor:true});
+      el.querySelectorAll('[mathcolor]').forEach(n=>{const c=TEXCOL[n.getAttribute('mathcolor').toLowerCase()]; if(c){n.removeAttribute('mathcolor'); n.style.color=c;}}); return; }catch(e){} }
+    el.textContent=tex;
+  });
+}
+$('#openAll').addEventListener('click',()=>document.querySelectorAll('details.more').forEach(d=>d.open=true));
+$('#closeAll').addEventListener('click',()=>document.querySelectorAll('details.more').forEach(d=>d.open=false));
+
+const PRESETS=[{name:'默认：环绕',src:PRESET_SRC[0]},{name:'全部 signaled',src:PRESET_SRC[1]},{name:'每 4 个 signal',src:PRESET_SRC[2]},{name:'忘记 poll',src:PRESET_SRC[3]},{name:'逐个敲门铃',src:PRESET_SRC[4]},{name:'末尾未 signal',src:PRESET_SRC[5]}];
+// tried: first attempt per step (key k; the whole-script question uses key -1) -> {guess, ok}; guess null = answer seen without guessing.
+// Only the first record counts; revisiting a step shows that record again and accepts no new guess.
+let T,INP,k=0,tried=new Map(),flash=null,aggOut=false; // aggOut: the end state has revealed the whole-script answer
+const presetBox=$('#presets'), choiceBox=$('#choices');
+PRESETS.forEach((p,j)=>{const b=document.createElement('button');b.className='chip';b.textContent=p.name;b.dataset.p=j;b.addEventListener('click',()=>load(p.src));presetBox.append(b,' ')});
+document.querySelectorAll('[data-load]').forEach(b=>b.addEventListener('click',()=>{load(PRESETS[+b.dataset.load].src);$('#lab').scrollIntoView({behavior:'smooth',block:'start'})}));
+$('#custom').addEventListener('submit',e=>{e.preventDefault();load($('#customInput').value)});
+
+function load(src){
+  let inp; try{ inp=parseInput(src); }catch(err){ const e=$('#err'); e.textContent=err.message; e.hidden=false; return; }
+  $('#err').hidden=true; $('#customInput').value=src; INP=inp; T=trace(inp); k=0; tried=new Map(); flash=null; aggOut=false;
+  presetBox.querySelectorAll('.chip').forEach(b=>b.setAttribute('aria-pressed',String(PRESETS[+b.dataset.p].src===src)));
+  render();
+}
+const last=()=>T.states.length-1;
+const on=()=>$('#predict').checked;
+const scored=j=>j>=0&&j<last()&&!T.states[j].auto;
+const askAgg=()=>on()&&!flash&&k===0&&!tried.has(-1);
+const predicting=()=>on()&&!flash&&!askAgg()&&scored(k)&&!tried.has(k);
+const esc=t=>String(t).replace(/&/g,'&amp;').replace(/</g,'&lt;');
+// while a step's answer is still to be predicted the ring must not show it: for a post, every slot that holds a WQE
+// (reclaimed or not) looks the same and there is no computed free count, so only the rec / pi ticks tell free from occupied;
+// for doorbell / NIC steps "written" and "announced" slots look the same (the db and pi ticks tell them apart)
+function ringSVG(s,pred){
+  const N=T.N, W=380, cx=W/2, cy=W/2, R=N<=8?112:126, bw=N<=8?52:40, bh=N<=8?44:36;
+  const merge=pred&&(s.op==='D'||s.op==='N'), hideFree=pred&&(s.op==='p'||s.op==='P');
+  let g='';
+  for(let j=0;j<N;j++){
+    const a=(-90+360*j/N)*Math.PI/180, x=cx+R*Math.cos(a), y=cy+R*Math.sin(a), sl=s.slots[j];
+    const st=!sl?'free':hideFree?'pend':(merge&&(sl.st==='w'||sl.st==='v')?'pend':sl.st), ch=!pred&&(s.changed||[]).includes(j)?' changed':''; // the previous step's highlight would outline the answer range
+    g+=`<g class="sl st-${st}${ch}"><rect x="${x-bw/2}" y="${y-bh/2}" width="${bw}" height="${bh}" rx="7"/>`+
+       `<text class="ix" x="${x-bw/2+5}" y="${y-bh/2+11}">${j}</text>`+
+       `<text class="wr" x="${x}" y="${y+8}" text-anchor="middle">${sl?'WR'+sl.wr:'·'}</text>`+
+       (sl&&sl.sig&&st!=='free'?`<circle class="badge" cx="${x+bw/2-7}" cy="${y-bh/2+7}" r="4.5"/>`:'')+`</g>`;
+  }
+  // pointer ticks: each counter points at the boundary before slot (value mod N); counters sharing a boundary share one label
+  const P=[['rec',s.rec],['ci',s.ci],['db',s.db],['pi',s.pi]], at={};
+  for(const [nm,v] of P) (at[v%N]=at[v%N]||[]).push([nm,v]);
+  for(const j in at){
+    const a=(-90+360*(+j-0.5)/N)*Math.PI/180, c=Math.cos(a), sn=Math.sin(a);
+    const x1=cx+(R-28)*c, y1=cy+(R-28)*sn, x2=cx+(R+24)*c, y2=cy+(R+24)*sn;
+    g+=`<line class="tick t-${at[j][at[j].length-1][0]}" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}"/>`;
+    const anchor=c>0.3?'start':(c<-0.3?'end':'middle'), lines=at[j].slice().reverse();
+    const tx=cx+(R+30)*c, ty0=cy+(R+30)*sn+4-(sn<-0.3?(lines.length-1)*14:(sn>0.3?0:(lines.length-1)*7));
+    lines.forEach(([nm,v],i)=>{ g+=`<text class="ptr p-${nm}" x="${tx}" y="${ty0+i*14}" text-anchor="${anchor}">${nm}=${v}</text>`; });
+  }
+  const free=N-(s.pi-s.rec);
+  g+=`<text class="ctr" x="${cx}" y="${cy-8}" text-anchor="middle">空闲槽</text><text class="big" x="${cx}" y="${cy+14}" text-anchor="middle">${hideFree?'N − (pi − rec) = ?':`${N} − (${s.pi} − ${s.rec}) = ${free}`}</text>`;
+  return `<svg viewBox="0 0 ${W} ${W}" role="img" aria-label="${hideFree?'SQ 环':'SQ 环，空闲槽 '+free}">${g}</svg>`;
+}
+const LEG_ALL='<span><i class="lg-f"></i>空闲（灰字是已回收的旧 WQE）</span><span><i class="lg-w"></i>已写 WQE，网卡不可见</span><span><i class="lg-v"></i>已敲门铃，待执行</span><span><i class="lg-d"></i>网卡已执行，未回收</span>';
+const LEG_POST='<span><i class="lg-f"></i>从未写过</span><span><i class="lg-pend"></i>写过 WQE（是否已回收不标出）</span>';
+const LEG_PEND='<span><i class="lg-f"></i>空闲（灰字是已回收的旧 WQE）</span><span><i class="lg-pend"></i>已写 WQE，未执行</span><span><i class="lg-d"></i>网卡已执行，未回收</span>';
+function showChoices(list,{click=false,mark=null,ans=null,fired=null}={}){
+  choiceBox.innerHTML='';
+  list.forEach(c=>{ const b=document.createElement('button'); b.type='button'; b.className='choice'; b.textContent=c; b.tabIndex=click?0:-1;
+    if(mark){ if(c===mark.guess) b.classList.add(mark.ok?'good':'bad'); if(c===ans&&(!mark.ok||mark.guess===null)) b.classList.add('good'); }
+    else if(fired!==null&&c===fired) b.classList.add('fired');
+    if(click) b.addEventListener('click',()=>guess(c)); choiceBox.append(b); });
+}
+function render(){
+  const s=T.states[k], prev=k>0?T.states[k-1]:null, agg=askAgg(), pred=predicting();
+  const revisit=on()&&!flash&&!agg&&scored(k)&&tried.has(k);
+  // the ring shows state k, the pre-state of step k+1: while that step is still open for prediction (also on the feedback
+  // screen of the step before it and on the whole-script question) the ring hides what step k+1 asks
+  const hide=on()&&scored(k)&&!tried.has(k);
+  if(s.done){ aggOut=true; if(!tried.has(-1)) tried.set(-1,{guess:null,ok:false}); } // the end reveals the whole-script answer
+  $('#lab').classList.toggle('predicting',pred||agg);
+  $('#ops').innerHTML=INP.ops.map((o,j)=>`<span class="op ${o==='P'?'p':o}${(s.done||j<s.opIdx[0])?' past':''}${!s.done&&s.opIdx.includes(j)?' cur':''}${s.failed.includes(j)?' failed':''}">${o}</span>`).join('');
+  $('#view').innerHTML=ringSVG(s,hide);
+  $('#legend').innerHTML=hide&&(s.op==='p'||s.op==='P')?LEG_POST:hide&&(s.op==='D'||s.op==='N')?LEG_PEND:LEG_ALL;
+  $('#cq').innerHTML=s.cq.length?s.cq.map(e=>`<span class="cqe${e.polled?' gone':''}${e.fresh?' new':''}">WR${e.wr}</span>`).join(''):'<span class="score">（还没有 CQE）</span>';
+  $('#log').innerHTML=(s.ev.length?s.ev:[{c:'none',d:'',t:'（尚未开始）'}]).map(e=>`<li><span class="dir">${esc(e.d)}</span><span class="${e.c}">${esc(e.t)}</span></li>`).join('');
+  $('#ctrs').innerHTML=`累计：MMIO 写 <b>${s.mmio}</b> · DMA 读 <b>${s.dmaR}</b> · DMA 写 CQE <b>${s.dmaW}</b>`;
+  let title, next;
+  if(flash&&flash.agg){ title='整个脚本的问题'; next=T.agg.q; showChoices(T.agg.choices,{fired:flash.guess}); }
+  else if(flash){ title='刚才这一步的结果'; next=`第 ${k} 步：${prev.desc}`; showChoices(prev.choices,{mark:flash,ans:prev.rule}); }
+  else if(agg){ title='先回答：整个脚本'; next=T.agg.q; showChoices(T.agg.choices,{click:true}); }
+  else if(pred){ title='这个操作的结果是？'; next=`第 ${k+1} 步：${s.desc}`; showChoices(s.choices,{click:true}); }
+  else if(revisit){ title=tried.get(k).guess===null?'这一步的答案已经看过':'这一步你已经答过'; next=`第 ${k+1} 步：${s.desc}`; showChoices(s.choices,{mark:tried.get(k),ans:s.rule}); }
+  else if(s.done){ title='整个脚本的问题'; next=T.agg.q; showChoices(T.agg.choices,{mark:tried.get(-1),ans:T.agg.rule}); }
+  else if(on()&&s.auto){ title='下一步自动播放'; next=`第 ${k+1} 步（自动播放）：${s.desc}`; showChoices([]); }
+  else if(prev){ title='刚才这一步的结果'; next=`第 ${k} 步：${prev.desc}`; showChoices(prev.choices,{fired:prev.rule}); }
+  else { title='下一步'; next=`第 1 步：${s.desc}`; showChoices([]); }
+  $('#choicesTitle').textContent=title; $('#nextop').textContent=next;
+  // an auto-played step is never asked, so its outcome is stated before the next screen
+  const an=$('#autonote'), showAuto=on()&&!flash&&prev&&prev.auto;
+  an.hidden=!showAuto; an.textContent=showAuto?`第 ${k} 步（自动播放）${prev.desc}：${prev.rule}`:'';
+  $('#bBack').disabled=k===0&&!flash; $('#bEnd').disabled=k>=last();
+  $('#bNext').disabled=k>=last()&&!flash; $('#bNext').textContent=flash?'继续 →':((pred||agg)?'跳过，直接看答案 →':'下一步 →');
+  const st=$('#status'), where=`第 ${k}/${last()} 步`;
+  if(flash&&flash.agg) st.textContent=`已记下你的答案，脚本结束时揭晓 · ${where}`;
+  else if(flash) st.innerHTML=(flash.ok?`<span class="good">✓ 正确</span>`:`<span class="bad">✗ 不对</span>，绿色的是正确结果`)+` · ${where}`;
+  else if(revisit) st.textContent=`${tried.get(k).guess===null?'已看过答案':'已作答'}，不再计分 · ${where}`;
+  else if(s.done) st.textContent=`结束 · 空闲槽 ${T.N-(s.pi-s.rec)} · CQE ${s.nCqe} 条 · MMIO ${s.mmio} 次`;
+  else st.textContent=where;
+  // score: first attempts only; the whole-script question counts once its answer has been revealed at the end
+  const v=[...tried.entries()].filter(([j,r])=>r.guess!==null&&(j!==-1||aggOut)).map(([,r])=>r);
+  $('#score').textContent=v.length?`预测 ${v.filter(r=>r.ok).length}/${v.length}`:'';
+}
+function guess(c){
+  if(flash) return;
+  if(askAgg()){ tried.set(-1,{guess:c,ok:c===T.agg.rule}); flash={agg:true,guess:c}; render(); return; }
+  if(!predicting()) return;
+  const ok=c===T.states[k].rule; tried.set(k,{guess:c,ok}); flash={guess:c,ok}; k++; render();
+}
+// any path that shows a step's answer without a guess closes that step to scoring
+const seen=j=>{ if((j===-1||scored(j))&&!tried.has(j)) tried.set(j,{guess:null,ok:false}); };
+function step(d){
+  if(flash){ flash=null; if(d>0){ render(); return; } }
+  if(d>0&&askAgg()){ seen(-1); render(); return; }
+  if(d>0){ seen(k); seen(-1); } // stepping on without answering closes this step and the whole-script question
+  k=Math.max(0,Math.min(last(),k+d)); render();
+}
+$('#bNext').addEventListener('click',()=>step(1));
+$('#bBack').addEventListener('click',()=>step(-1));
+$('#bReset').addEventListener('click',()=>{k=0;flash=null;tried=new Map();aggOut=false;render()});
+$('#bEnd').addEventListener('click',()=>{flash=null;for(let j=k;j<last();j++) seen(j);seen(-1);k=last();render()});
+// turning prediction off shows the full ring, so it closes the current step (and, at the start, the whole-script question) to scoring
+$('#predict').addEventListener('change',()=>{ flash=null; if(!on()){ seen(k); if(k===0) seen(-1); } render(); });
+document.addEventListener('keydown',e=>{ if(e.target.closest('input,textarea'))return; if(e.key==='ArrowRight')step(1); if(e.key==='ArrowLeft')step(-1); });
+renderTex();
+load(PRESETS[0].src);
+</script>

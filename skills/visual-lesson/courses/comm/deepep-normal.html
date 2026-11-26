@@ -1,0 +1,946 @@
+<meta charset="utf-8">
+<title>DeepEP 两跳 dispatch</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Noto+Sans+SC:wght@400;500;700&family=Noto+Serif+SC:wght@600;900&display=swap">
+<style>
+/* Layout: one reading column (≤720px) interleaved with wide "stage" widgets (≤1080px); sticky top bar */
+/* Semantic colors: blue = RDMA (inter-node), teal = NVLink / intra-node, yellow = current token, red = prefix-sum offsets / wrong, green = correct */
+:root{
+  --bg:#f3f5f6; --panel:#ffffff; --stage:#e9eef1; --ink:#1a1e23; --muted:#5a6570; --line:#d3dae0;
+  --blue:#1b7aa0; --yellow:#a07400; --teal:#0d7c66; --red:#c0392b; --green:#3b8226; --brown:#985a1c;
+  --f-body:"Noto Sans SC", -apple-system, "PingFang SC", system-ui, sans-serif;
+  --f-head:"Noto Serif SC", "Songti SC", serif;
+  --f-mono:"JetBrains Mono", ui-monospace, Menlo, monospace;
+}
+@media (prefers-color-scheme: dark){ :root:not([data-theme="light"]){
+  --bg:#101317; --panel:#171b21; --stage:#0b0e11; --ink:#e7e5e0; --muted:#97a1ab; --line:#29303a;
+  --blue:#58c4dd; --yellow:#f0d25a; --teal:#5cd0b3; --red:#fc6255; --green:#83c167; --brown:#d1955b; color-scheme:dark } }
+:root[data-theme="dark"]{
+  --bg:#101317; --panel:#171b21; --stage:#0b0e11; --ink:#e7e5e0; --muted:#97a1ab; --line:#29303a;
+  --blue:#58c4dd; --yellow:#f0d25a; --teal:#5cd0b3; --red:#fc6255; --green:#83c167; --brown:#d1955b; color-scheme:dark }
+
+body{background:var(--bg);color:var(--ink);font-family:var(--f-body);font-size:16px;line-height:1.75;
+  padding-left:max(16px, env(safe-area-inset-left, 0px));padding-right:max(16px, env(safe-area-inset-right, 0px))}
+body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top, 0px);z-index:10;background:var(--bg)}
+.top{position:sticky;top:env(safe-area-inset-top, 0px);z-index:5;background:var(--bg);border-bottom:1px solid var(--line);
+  display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;justify-content:space-between;padding-block:10px;max-width:1080px;margin:0 auto}
+.crumb{font-size:13px;color:var(--muted);letter-spacing:.04em}
+.crumb b{color:var(--ink);font-weight:500}
+main{max-width:1080px;margin:0 auto;padding-block:8px 80px}
+.col{max-width:720px;margin:0 auto}
+.kicker{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--blue);margin:40px 0 4px}
+h1{font-family:var(--f-head);font-weight:900;font-size:clamp(30px,5vw,44px);line-height:1.2;margin:0 0 12px;text-wrap:balance}
+h2{font-family:var(--f-head);font-weight:600;font-size:22px;margin:48px 0 8px;text-wrap:balance}
+h3{font-size:12px;font-weight:500;letter-spacing:.1em;color:var(--muted);margin:0 0 8px}
+p{margin:10px 0}
+.lede{font-size:18px;color:var(--muted)}
+code,.mono{font-family:var(--f-mono);font-size:.9em}
+.tex.display{display:block;overflow-x:auto;padding:6px 0;margin:6px 0;font-size:1.12em}
+math{font-family:"STIX Two Math","Cambria Math","Latin Modern Math",math}
+.k-blue{color:var(--blue)} .k-yellow{color:var(--yellow)} .k-teal{color:var(--teal)} .k-red{color:var(--red)} .k-green{color:var(--green)}
+.takeaway{border-top:2px solid var(--ink);border-bottom:1px solid var(--line);padding:10px 0;margin:24px 0;font-weight:500}
+pre.code{font-family:var(--f-mono);font-size:13px;line-height:1.6;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 12px;overflow-x:auto}
+ul.plain{padding-left:1.2em;margin:8px 0} ul.plain li{margin:4px 0}
+.loadrow{margin:12px 0 4px}
+
+/* content tree: expandable nodes sit right under the paragraph they deepen; nesting draws the tree */
+details.more{margin:10px 0;border-left:1px solid var(--line);padding-left:14px}
+details.more>summary{cursor:pointer;list-style:none;color:var(--blue);font-weight:500;font-size:15px;padding:2px 0;display:flex;gap:8px;align-items:baseline}
+details.more>summary::-webkit-details-marker{display:none}
+details.more>summary::before{content:"+";font-family:var(--f-mono);color:var(--muted);width:1ch;flex:none}
+details.more[open]>summary::before{content:"−"}
+details.more>summary:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+details.more>.body{padding:2px 0 6px}
+details.more>.body>p:first-child{margin-top:4px}
+details.more details.more>summary{font-size:14.5px}
+.treebtns{display:flex;gap:6px}
+
+/* stage widget (stepper) */
+.stage{background:var(--stage);border:1px solid var(--line);border-radius:14px;padding:18px;margin:24px 0;position:relative}
+.stage-head{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:14px}
+.chip{font:inherit;font-size:13px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:4px 10px;cursor:pointer}
+.chip[aria-pressed="true"]{border-color:var(--blue);color:var(--blue)}
+.chip:focus-visible,.btn:focus-visible,.choice:focus-visible,input:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+#custom{display:flex;gap:6px;flex:1 1 260px;min-width:0}
+#custom input{flex:1;min-width:0;font-family:var(--f-mono);font-size:13px;padding:4px 8px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--ink)}
+.err{color:var(--red);font-size:13px;margin:0 0 10px}
+.pane{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px;min-width:0}
+.lab{display:grid;grid-template-columns:minmax(0,1fr) 260px;gap:14px;align-items:start}
+@media (max-width:760px){.lab{grid-template-columns:minmax(0,1fr)}}
+.choices{display:grid;gap:6px}
+.choice{font:inherit;text-align:left;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:6px 10px;cursor:default}
+.predicting .choice{cursor:pointer}
+.predicting .choice:hover{border-color:var(--yellow)}
+.choice.fired{border-color:var(--ink);box-shadow:0 0 0 1px var(--ink)}
+.choice.good{border-color:var(--green);box-shadow:0 0 0 2px var(--green)}
+.choice.bad{border-color:var(--red);box-shadow:0 0 0 2px var(--red)}
+.controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:16px}
+.btn{font:inherit;font-size:14px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:5px 12px;cursor:pointer}
+.btn.primary{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.btn:disabled{opacity:.4;cursor:default}
+.toggle{display:flex;gap:6px;align-items:center;font-size:14px;margin-left:4px}
+.status{flex:1 1 220px;font-size:14px;color:var(--muted);min-width:0}
+.status .good{color:var(--green)} .status .bad{color:var(--red)}
+.score{font-family:var(--f-mono);font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
+.prereq{font-size:13px;color:var(--muted);margin:-2px 0 0}
+.prereq:empty{display:none}
+.prereq a,.dag a{color:var(--blue)}
+.dag{margin-top:56px;border-top:1px solid var(--line);padding-top:14px;display:grid;gap:6px;font-size:13px;color:var(--muted)}
+.dag .row{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline}
+.dag .lbl{min-width:3.5em}
+.dag .none{opacity:.7}
+@media (prefers-reduced-motion: reduce){*{animation:none!important;transition:none!important}}
+#presets{display:flex;flex-wrap:wrap;gap:6px}
+.cell:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+/* lesson widget: nodes x GPUs, receive buffers, RDMA (blue) / NVLink (teal) wires */
+.scroll{overflow-x:auto;padding-bottom:2px}
+.toks{display:grid;gap:3px;margin:0 0 12px;font-family:var(--f-mono);font-size:12.5px}
+.tok{display:flex;gap:8px;align-items:baseline;padding:2px 6px;border-radius:6px;border:1px solid transparent;white-space:nowrap}
+.tok .id{font-weight:600;min-width:2.2em}
+.tok .src{color:var(--muted);min-width:4.2em}
+.tok.cur{border-color:var(--yellow);background:color-mix(in oklab, var(--yellow) 14%, var(--panel))}
+.tok.done{color:var(--muted)}
+.tok .ok{color:var(--green);font-family:var(--f-body);font-size:11px}
+.nodes{width:min-content;display:grid;gap:22px;padding:4px 2px 2px}
+.node{border:1px solid var(--line);border-radius:10px;padding:6px 8px 8px;background:var(--stage)}
+.nname{font-size:11.5px;color:var(--muted);letter-spacing:.06em;margin-bottom:4px}
+.gpus{display:grid;gap:4px}
+.cell{font:inherit;text-align:left;width:70px;min-height:86px;padding:4px 5px;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:var(--ink);
+  display:flex;flex-direction:column;gap:2px;cursor:default;position:relative}
+.cell .g{font-family:var(--f-mono);font-size:12px;font-weight:600}
+.cell .ex{font-family:var(--f-mono);font-size:10px;color:var(--muted);line-height:1.3}
+.cell .from{font-family:var(--f-mono);font-size:9.5px;color:var(--muted);line-height:1.25}
+.cell.srcg{border-color:var(--yellow);border-width:2px}
+.cell.askg{outline:3px solid var(--yellow);outline-offset:3px}
+.cell.sel{outline:2px dashed var(--yellow);outline-offset:1px}
+.cell.ansR{box-shadow:0 0 0 3px var(--blue)}
+.cell.ansN{box-shadow:0 0 0 3px var(--teal)}
+.cell.wrong{box-shadow:0 0 0 3px var(--red)}
+.predicting .cell.live{cursor:pointer}
+.predicting .cell.live:hover{border-color:var(--ink)}
+.badge{position:absolute;top:3px;right:4px;font-size:9.5px;font-family:var(--f-body);color:var(--teal)}
+.badge.r{color:var(--blue)}
+.slots{display:flex;flex-wrap:wrap;gap:2px;margin-top:auto}
+.sl{width:18px;height:17px;border:1px solid var(--line);border-radius:3px;font-family:var(--f-mono);font-size:9px;line-height:15px;text-align:center;color:var(--ink);background:var(--panel)}
+.sl.r0{background:color-mix(in oklab, var(--red) 9%, var(--panel))}
+.sl.r1{background:color-mix(in oklab, var(--red) 24%, var(--panel))}
+.sl.new{background:color-mix(in oklab, var(--yellow) 40%, var(--panel));border-color:var(--yellow)}
+.sl.ask{border:2px solid var(--yellow)}
+.sl.empty{color:var(--muted)}
+.unk{font-size:10px;color:var(--muted)}
+.tally{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:12.5px;margin-top:12px;font-family:var(--f-mono)}
+.tally .lbl{font-family:var(--f-body);color:var(--muted)}
+.choices.num{grid-template-columns:repeat(auto-fill,minmax(52px,1fr))}
+.choices.num .wide{grid-column:1/-1}
+.calc{font-size:13px;line-height:1.7;margin-top:12px;border-top:1px solid var(--line);padding-top:8px}
+.calc .no{color:var(--red)} .calc .yes{color:var(--green)}
+.calc .row{margin:2px 0}
+.who{font-size:14px;margin:0 0 8px}
+.k-mono{font-family:var(--f-mono);font-size:.92em}
+svg.wire{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:visible}
+svg.wire path{fill:none;stroke-width:2;opacity:.85}
+svg.wire path.r{stroke:var(--blue)}
+svg.wire path.n{stroke:var(--teal);stroke-dasharray:5 3}
+svg.wire circle.r{fill:var(--blue)} svg.wire circle.n{fill:var(--teal)}
+@media (prefers-reduced-motion: reduce){*{animation:none!important;transition:none!important}}
+</style>
+
+<div class="top">
+  <div class="crumb">分布式通信课程 · <b>DeepEP 普通模式</b></div>
+  <div class="treebtns"><button class="chip" id="openAll">全部展开</button><button class="chip" id="closeAll">全部收起</button></div>
+</div>
+
+<main>
+<div class="col">
+  <p class="kicker">DeepEP v1.2.1 · internode dispatch</p>
+  <h1>DeepEP 普通模式：两跳 dispatch</h1>
+  <p class="lede">MoE 的 dispatch 要把每个 token 送到它选中的几个专家所在的 GPU。DeepEP 的普通模式只做一件事：跨节点时一个 token 对每个目标节点只走一次 RDMA，到对面同号的 GPU，再由它经 NVLink 分发给本节点里需要它的 GPU；每份拷贝落在接收缓冲的哪一格，由一次前缀和事先算好。</p>
+  <p class="prereq"><!--PREREQ-->前置：<a href="https://claude.ai/artifact/AGnnpWYjxSMwKS2G2BdPgo">连接 FIFO：step 计数与 8 槽信用</a> <span aria-hidden="true">·</span> <a href="https://claude.ai/artifact/8xosnYH1itv8AKxsrBcWTr">NVSHMEM 对称堆：一个指针，所有 PE</a><!--/PREREQ--></p>
+
+  <h2>问题：一个 token 要发几份</h2>
+  <p>MoE 层里，router 给每个 token 选 top-k 个专家，专家分散在各个 GPU 上（expert parallelism）。DeepEP v1 的 README 给出的训练用法是两次调用（节选）：</p>
+<pre class="code"># 先算布局：每个 rank / 每个节点 / 每个专家各收多少 token
+num_tokens_per_rank, num_tokens_per_rdma_rank, num_tokens_per_expert, is_token_in_rank, _ = \
+    _buffer.get_dispatch_layout(topk_idx, num_experts, ...)
+# 再真正搬数据：recv_x 是本 GPU 收到的所有 token
+recv_x, recv_topk_idx, recv_topk_weights, num_recv_tokens_per_expert_list, handle, event = \
+    _buffer.dispatch(x, topk_idx=topk_idx, topk_weights=topk_weights,
+                     num_tokens_per_rank=num_tokens_per_rank, is_token_in_rank=is_token_in_rank, ...)</pre>
+  <p>看一个具体的 token。实验台的模型有 2 个节点、每节点 4 个 GPU、16 个专家（每 GPU 2 个）。GPU 2 上的一个 token <span class="k-yellow">t</span> 选了专家 9、10、11、14，它们在节点 1 的 GPU 4、5、5、7 上。最直接的做法是对每个专家发一份，4 份全部跨节点。按 GPU 去重是 3 份，仍然都跨节点。</p>
+  <p>跨节点的链路比节点内慢得多。DeepEP 的测试平台是 H800，NVLink 约 160 GB/s，每块 GPU 配一张 400 Gb/s 的 CX7 InfiniBand 网卡，约 50 GB/s。于是问题变成：跨节点的那一段，能不能对每个目标节点只发一份？</p>
+  <div class="tex display">\underbrace{4}_{\text{按专家}} \;\to\; \underbrace{3}_{\text{按 GPU}} \;\to\; \underbrace{\color{#000001}{1}}_{\text{按节点}}\qquad(\text{t 跨节点的拷贝数})</div>
+  <details class="more"><summary>为什么 dispatch 是不规则的 all-to-all</summary><div class="body">
+    <p>每个 GPU 都要把自己的 token 发给所有可能的 GPU，也要从所有 GPU 收，所以是 all-to-all。和 AllReduce 不同，每对 GPU 之间的数据量由 router 的输出决定，每个 batch 都不一样，接收方事先不知道会收多少。GPU 课程的“Ring AllReduce”里每个 rank 每一步搬的块大小固定，这里两个前提都不成立，于是需要下面的布局计算和计数交换。</p>
+    <p>combine 是 dispatch 的反向：每个专家算完后，结果要送回 token 的原 GPU 求和。DeepEP 普通模式的 combine 只做不带权重的加法（<code>buffer.py</code> 的文档写的是 “addition without weights”），router 权重不在这一步里乘。</p>
+  </div></details>
+
+  <h2>来源：node-limited routing 与非对称带宽转发</h2>
+  <p>DeepSeek-V3 技术报告（arXiv 2412.19437，2024 年 12 月）在路由端做了配合：每个 MoE 层 256 个 routed expert，每个 token 激活 8 个，并且限制“每个 token 至多发往 M 个节点”（node-limited routing），训练时 M = 4，专家部署在 8 个节点的 64 块 GPU 上。报告描述的通信方式就是两跳：token 先经 IB 发到目标节点上同一节点内编号（in-node index）的 GPU，再经 NVLink 转发到承载目标专家的 GPU。</p>
+  <p>DeepEP 是 DeepSeek 的 Chenggang Zhao、Shangyan Zhou、Liyue Zhang 等人在 2025 年 2 月开源的实现。README 说它的普通 kernel 针对“非对称带宽域转发”优化，例如从 NVLink 域到 RDMA 域，用于训练和推理 prefill（一次处理整段 prompt）；同时说明实现与论文可能有细微差别。</p>
+  <details class="more"><summary>node-limited routing 怎样选节点</summary><div class="body">
+    <p>报告的做法是先按节点打分，再在入选节点里选专家：每个节点的分数是该节点上亲和度最高的 <span class="tex">K_r/M</span> 个专家的亲和度之和，取分数最高的 M 个节点，top-k 只在这些节点的专家里选。这样 <span class="tex">|\mathrm{nodes}(t)| \le M</span> 由路由保证，通信端不必处理更坏的情况。</p>
+    <p>DeepEP v1 的 kernel 自己也有上限：一个 token 至多发往 8 个 RDMA rank（<code>internode.cu</code> 的 <code>get_num_topk_rdma_ranks</code>，超出时 device assert 失败）。这个 8 包括本节点。</p>
+  </div></details>
+  <details class="more"><summary>V2 之后：EPBuffer、NCCL Gin 与去掉 NVSHMEM</summary><div class="body">
+    <p>文中的代码都出自 v1.2.1。之后有两次大改。V2（2026 年 4 月）是 expert parallelism 的完全重构：支持更大的 scale-up / scale-out 域，后端从 NVSHMEM 换成更轻量的 NCCL Gin，通信 kernel 全部改为运行时 JIT 编译（当前 README 称这个模块为 DeepJIT），高吞吐和低延迟两套 API 合并成一个统一的 buffer 接口，SM 和 QP 数改为解析计算，并写明 “Both hybrid &amp; direct modes remain supported”。这个统一接口在 V2 发布时叫 <code>ElasticBuffer</code>；V2.5 把它拆成 <code>EPBuffer</code>、<code>EngramBuffer</code> 等几个 buffer，EP 部分由 <code>EPBuffer</code> 承担，同时把 V1 连同其 API 和 NVSHMEM 后端完全移除，NVSHMEM 不再是依赖。</p>
+    <p>V2 的 dispatch 有一个 <code>do_cpu_sync</code> 开关：为 True 时取得精确的输出大小，常用于训练和 prefill；为 False 时按预设容量分配输出，由 GPU 侧的计数确定有效范围。v1 跨节点 dispatch 只要不带 <code>handle</code>，都要等 CPU 读回总数再分配张量，V2 的 False 分支正好去掉了这一步。V2 内部是否仍走“同号 GPU 中转”，README 没有写。</p>
+  </div></details>
+  <p>两个前置课程在这里各管一件事。“NVSHMEM 对称堆：一个指针，所有 PE”：DeepEP 的 RDMA 缓冲 <code>rdma_buffer_ptr</code> 由 <code>nvshmem_align</code> 在对称堆上分配，发送方用自己这边的地址就能写到对面同名的缓冲。“连接 FIFO：step 计数与 8 槽信用”：每段转发都是一个带 head / tail 的环形队列，满了就等。RDMA 本身（verbs 编程接口、IBGDA 由 GPU 直接发起网络操作）属于“高性能网络与互联”课程，这里只当作“一次单边写”。</p>
+
+  <h2>定义：布局</h2>
+  <p>记每 GPU 专家数 <span class="tex">E_r</span>、每节点 GPU 数 <span class="tex">G</span>。专家 e 在 rank <span class="tex">\lfloor e/E_r \rfloor</span> 上，rank r 在节点 <span class="tex">\lfloor r/G \rfloor</span> 上，本地编号（local rank）是 <span class="tex">r \bmod G</span>。对 token <span class="tex">\color{#000002}{t}</span>：</p>
+  <div class="tex display">\mathrm{ranks}(\color{#000002}{t}) = \{\lfloor e/E_r\rfloor : e \in \mathrm{topk}(\color{#000002}{t})\},\qquad \mathrm{nodes}(\color{#000002}{t}) = \{\lfloor r/G\rfloor : r \in \mathrm{ranks}(\color{#000002}{t})\}</div>
+  <p><code>get_dispatch_layout</code> 在发送方本地算出四样东西，全是这两个集合的计数：</p>
+  <div class="tex display">\begin{aligned}
+  \texttt{is\_token\_in\_rank}[\color{#000002}{t}][r] &amp;= [\,r \in \mathrm{ranks}(\color{#000002}{t})\,] \\
+  \texttt{num\_tokens\_per\_rank}[r] &amp;= \#\{\color{#000002}{t} : r \in \mathrm{ranks}(\color{#000002}{t})\} \\
+  \texttt{num\_tokens\_per\_rdma\_rank}[b] &amp;= \#\{\color{#000002}{t} : b \in \mathrm{nodes}(\color{#000002}{t})\} \\
+  \texttt{num\_tokens\_per\_expert}[e] &amp;= \#\{\color{#000002}{t} : e \in \mathrm{topk}(\color{#000002}{t})\}
+  \end{aligned}</div>
+  <p>注意第二行按 rank 去重：一个 token 选了同一 GPU 上的两个专家，这个 GPU 只收它一次。第三行按节点去重，它数的是要发往每个节点的 token，包括本节点；去掉本节点那一项，就是要跨网卡发的 token 数。代码里“RDMA rank”就是节点编号，<code>rdma_rank = rank / NUM_MAX_NVL_PEERS</code>。</p>
+  <details class="more"><summary>get_dispatch_layout 的实现</summary><div class="body">
+    <p><code>csrc/kernels/layout.cu</code> 把 grid 分成两部分：前一部分 SM 每个负责 4 个专家，统计 <code>num_tokens_per_expert</code>；后一部分每个负责 8 个 rank（正好一个节点），对每个 token 数它落在哪些 rank、哪些节点：</p>
+<pre class="code">rank_idx = expert_idx / num_expert_per_rank - rank_begin_idx;
+is_in_rank[rank_idx] ++, is_in_rdma_rank[rank_idx / NUM_MAX_NVL_PEERS] ++;
+...
+shifted_is_token_in_rank[j + rank_begin_idx] = (is_in_rank[j] &gt; 0);
+num_tokens_per_rank_per_thread[thread_id][j] += (is_in_rank[j] &gt; 0);
+...
+num_tokens_per_rdma_rank_per_thread[thread_id][j] += (is_in_rdma_rank[j] &gt; 0);</pre>
+    <p><code>&gt; 0</code> 就是去重。每个线程先在 shared memory 里各数各的，最后按列求和，不用原子操作。<code>topk_idx</code> 里的 −1 表示没有选择，落不进任何区间，自然不被计数。</p>
+  </div></details>
+
+  <h2>机制：两跳</h2>
+  <p>设 token 的源 GPU 在节点 <span class="tex">h</span>（home，下文也叫“家”），本地编号 <span class="tex">\ell = \mathrm{src} \bmod G</span>。对每个目标节点 b，它的中转 GPU（relay）是该节点上本地编号同为 <span class="tex">\ell</span> 的那块：</p>
+  <div class="tex display">\mathrm{relay}_b = bG + \ell</div>
+  <div class="tex display">\begin{aligned}
+  \text{第一跳：}&amp;\ \mathrm{src} \xrightarrow{\ \color{#000001}{\text{RDMA}}\ } \mathrm{relay}_b,\quad b \in \mathrm{nodes}(t)\setminus\{h\}\\
+  \text{第二跳：}&amp;\ \mathrm{relay}_b \xrightarrow{\ \color{#000003}{\text{NVLink}}\ } r,\quad r \in \mathrm{ranks}(t),\ \lfloor r/G\rfloor = b,\ r \ne \mathrm{relay}_b
+  \end{aligned}</div>
+  <p>本节点 <span class="tex">b = h</span> 的中转就是源 GPU 自己。relay 本身也是目标时，它只是把数据写进自己的接收缓冲，不走 NVLink。于是跨节点的拷贝数从按专家、按 rank 降到按节点：</p>
+  <div class="tex display">\#\color{#000001}{\text{RDMA}} = \sum_t \big|\mathrm{nodes}(t)\setminus\{h(t)\}\big| \;\le\; \sum_t \big|\{r \in \mathrm{ranks}(t) : \text{远端}\}\big| \;\le\; \sum_t \big|\{e \in \mathrm{topk}(t) : \text{远端}\}\big|</div>
+  <p>为什么偏偏是同号 GPU？v1 的普通模式里，RDMA 只在各节点上编号相同的 GPU 之间进行：<code>buffer.py</code> 的文档要求“节点内的 rank 经 NVLink 互相可见，GPU 编号相同的 rank 经 RDMA 可见”，<code>translate_dst_rdma_rank</code> 在普通模式下直接把节点号当作 PE 号。发送方只和对面同号的 GPU 说话，剩下的扇出交给节点内更快的 NVLink。</p>
+  <details class="more"><summary>relay 怎么知道该转给谁：SourceMeta</summary><div class="body">
+    <p>RDMA 发出的每个 token 后面都附一个 8 字节的 <code>SourceMeta</code>（<code>internode.cu</code>）：源节点号，加上一个 8 位掩码，第 i 位表示“本节点 local rank i 需要它”。掩码直接来自 <code>is_token_in_rank</code> 里对应节点的那 8 个 bool：</p>
+<pre class="code">struct SourceMeta {
+    int src_rdma_rank, is_token_in_nvl_rank_bits;
+    ...
+    bool is_token_in_nvl_rank(int nvl_rank) const {
+        return (is_token_in_nvl_rank_bits &gt;&gt; nvl_rank) &amp; 1;
+    }
+};</pre>
+    <p>relay 上的转发 warp 每个负责一个目标 local rank，逐个读 RDMA 接收缓冲里的 token，检查自己那一位，为 1 就用 TMA 拷进目标 GPU 的 NVLink 接收队列。token 的 payload 里也带着 <code>topk_idx</code> 和 <code>topk_weights</code>（接收方要用），但 relay 决定转给谁时只读这 8 位，不必再把专家号换算成 rank。</p>
+  </div></details>
+  <details class="more"><summary>通道化的环形队列：head / tail 与连接 FIFO 同构</summary><div class="body">
+    <p>两跳都不是“一次性写进最终位置”，而是经过环形队列。dispatch 用 <code>num_sms / 2</code> 个 channel，每个 channel 占两个 SM：一个跑 RDMA 发送和 NVLink 接收，一个跑 relay 的转发。token 按连续区间分给各 channel。每段都有一对单调计数：</p>
+    <ul class="plain">
+      <li>RDMA 段：发送方等 <code>rdma_tail_idx - head &lt; num_max_rdma_chunked_recv_tokens</code>，即对面还有空位；relay 处理完一批后，用原子加把 head 写回发送方。</li>
+      <li>NVLink 段：relay 写进目标 GPU 的队列，<code>st_release_sys_global</code> 发布 tail；接收方读完后写回 head。</li>
+    </ul>
+    <p>和“连接 FIFO：step 计数与 8 槽信用”的条件是同一个形状：发送方看 head 加容量，接收方看 tail，槽号是下标取模。不同的是这里的单位是 token，不是 step。</p>
+    <details class="more"><summary>RDMA 是按块发的，不是按 token</summary><div class="body">
+      <p>发送 warp 先把 token 拷进本地对称缓冲里对应目标节点的那一段，再由一个 coordinator warp 攒够 <code>num_max_rdma_chunked_send_tokens</code> 个（或剩下的全部）后发一次 <code>put_nbi</code>，然后对远端 tail 做一次原子加。目标是本节点时不发 put，只做一次 <code>memory_fence</code>，数据已经在本地缓冲里。实验台里“一次 RDMA 发送”指的是一个 token 的一份跨节点拷贝，真实的网络消息数更少。</p>
+      <p>README 在 Notices 里承认这套队列“节省内存，但引入复杂度和潜在的死锁”，并建议自己实现时考虑按最大容量分配的固定大小缓冲。“DeepEP 低延迟模式：槽位与计数信号”走的就是那条路。</p>
+    </div></details>
+  </div></details>
+
+  <h2>接收位置：一次前缀和</h2>
+  <p>两跳只决定 token 去哪块 GPU。它在接收张量 <code>recv_x</code> 里占哪一行，在发数据之前就已经定了。<code>notify_dispatch</code> 先让所有 GPU 交换 <code>num_tokens_per_rank</code>，于是 GPU d 知道每个源 rank s 会给它 <span class="tex">\mathrm{cnt}[s][d]</span> 个 token，按源 rank 编号做前缀和：</p>
+  <div class="tex display">\color{#000004}{\mathrm{off}[d][s]} = \sum_{s' &lt; s} \mathrm{cnt}[s'][d],\qquad \mathrm{size}[d] = \sum_{s} \mathrm{cnt}[s][d]</div>
+  <p>来自同一源的 token 按它们在源 GPU 上的顺序排（<span class="tex">t' \prec t</span> 表示 t′ 在源 GPU 上排在 t 前面），所以</p>
+  <div class="tex display">\mathrm{slot}_d(\color{#000002}{t}) = \color{#000004}{\mathrm{off}[d][\mathrm{src}(t)]} + \#\{t' \prec \color{#000002}{t} : \mathrm{src}(t') = \mathrm{src}(t),\ d \in \mathrm{ranks}(t')\}</div>
+  <p>这个位置与各 GPU 谁先谁后无关。源 rank 号小的 token 即使到得晚，它的格子也一直空着等它。代码里这就是 <code>recv_gbl_rank_prefix_sum</code>：接收端（一个 warp，即 32 个线程）从 <code>recv_gbl_rank_prefix_sum[src - 1]</code> 起；每个源的 token 按连续区间分给若干个并行的 channel（发送通道），所以再加上该源在前面几个 channel 的 token 数，之后每收一个 token 加 1。</p>
+  <p>总数 <span class="tex">\mathrm{size}[d]</span> 还要交给 CPU：<code>recv_x</code> 是 PyTorch 张量，形状得在主机上定，所以每次不带 <code>handle</code>（上一次 dispatch 返回的布局记录，路由不变时可以复用）的 dispatch 都有一次 GPU → CPU 的等待。</p>
+  <details class="more"><summary>notify_dispatch：先交换计数再分配接收缓冲，为什么需要 CPU 同步</summary><div class="body">
+    <p>计数交换分两层，形状和数据本身一样：先经 RDMA 在同号 GPU 之间交换“我要给你们节点的每个 local rank 各发几个”，再经 NVLink 在节点内分发，每个 GPU 最后按全局 rank 顺序累加出 <code>recv_gbl_rank_prefix_sum</code>。</p>
+    <p>总数要交给 CPU，因为 <code>recv_x</code> 是 PyTorch 张量，大小必须在主机上决定。GPU 把总数写进一块映射到设备的锁页主机内存，主机线程忙等它从 −1 变成非负（<code>deep_ep.cpp</code>）：</p>
+<pre class="code">num_recv_tokens = static_cast&lt;int&gt;(*moe_recv_counter);
+...
+auto recv_x = torch::empty({num_recv_tokens, hidden}, x.options());</pre>
+    <p>代价是每次不带 <code>handle</code> 的 dispatch 都有一次 GPU → CPU 的往返（传入 <code>handle</code> 的缓存模式复用上次的计数，只做一次 barrier，不再等 CPU），README 也注明这一点与 CUDA graph 不兼容。v1 的 <code>num_worst_tokens</code> 可以按最坏情况预分配、省掉这次同步，但只支持节点内；跨节点调用时 <code>buffer.py</code> 断言它为 0。</p>
+  </div></details>
+  <p><b>实验台用的是一个缩小的模型。</b>v1 的跨节点 kernel 固定每节点 8 个 GPU（<code>NUM_MAX_NVL_PEERS = 8</code>），且要求总 rank 数大于 8；实验台默认 2 × 4，以便看清每一格。所有 GPU 在真实系统里并发执行，实验台把它们串成一条线：先做布局与计数交换，然后轮流处理各源 GPU 的第 1 个 token、第 2 个 token……每个 token 分两步，第一跳和第二跳。槽位按上面的公式算，与这个先后顺序无关；channel、分块和队列满时的等待都不画。</p>
+
+  <h2>实验台</h2>
+  <p>默认例子：GPU 1 和 GPU 6 各有 3 个 token，top-4。有的 token 几个专家落在同一节点，有的落在同一块 GPU。这一批第一跳一共要几份 RDMA 拷贝？每个 token 分两步：第一跳经 RDMA 到各目标节点的同号 GPU，第二跳在节点内扇出，并落进前缀和决定的格子。</p>
+</div>
+
+<section class="stage" id="lab" aria-label="DeepEP 普通模式实验台">
+  <div class="stage-head">
+    <div role="group" aria-label="预设" id="presets"></div>
+    <form id="custom"><input id="customInput" aria-label="自定义拓扑和 token" spellcheck="false"><button class="chip" type="submit">载入</button></form>
+  </div>
+  <p class="err" id="err" hidden></p>
+  <div class="lab">
+    <div class="pane"><h3>token 与 top-k 专家 · 格子里 e = 该 GPU 的专家，下方是接收缓冲；#n = 本地编号；黄框 = 当前 token 的源 GPU，黄色外圈 = 问槽位的 GPU；揭晓后：蓝 = RDMA，青 = NVLink / 本地写，红底深浅 = 不同源的区段</h3>
+      <div class="scroll"><div id="toks" class="toks"></div></div>
+      <div class="scroll" id="scroller"><div id="view" class="nodes"></div></div>
+      <div class="tally" id="tally"></div>
+    </div>
+    <div class="pane"><h3 id="choicesTitle">下一步</h3><p class="who" id="who"></p><div class="choices" id="choices"></div><div class="calc" id="calc"></div></div>
+  </div>
+  <div class="controls">
+    <button class="btn" id="bReset" title="重置">⟲</button>
+    <button class="btn" id="bBack" title="上一步 (←)">← 上一步</button>
+    <button class="btn primary" id="bNext" title="下一步 (→)">下一步 →</button>
+    <button class="btn" id="bEnd">跳到结尾</button>
+    <label class="toggle"><input type="checkbox" id="predict" checked> 先预测</label>
+    <span class="status" id="status" aria-live="polite"></span>
+    <span class="score" id="score"></span>
+  </div>
+  <svg class="wire" id="wire" aria-hidden="true"></svg>
+</section>
+
+<div class="col">
+  <p>默认例子里有几个关键时刻：</p>
+  <ul class="plain">
+    <li>第 1 步，计数交换。GPU 4 上是专家 8、9，<span class="k-yellow">t0</span> 和 <span class="k-yellow">t4</span> 都选了这两个，共命中 4 次，但 GPU 4 的接收缓冲只有 2 格：按 rank 去重。</li>
+    <li>第 4 步，<span class="k-yellow">t3</span> 在 GPU 6（节点 1，本地编号 2），第一跳到节点 0 的 GPU 2。GPU 2 本身就是目标，第 5 步它只写自己的缓冲，再经 NVLink 转给 GPU 0。节点 1 那边由 GPU 6 自己转给 GPU 7。</li>
+    <li>第 5 步，<span class="k-yellow">t3</span> 在 GPU 6 上落在第 2 格，而此时 GPU 6 只有第 0 格有东西：<span class="tex">\color{#000004}{\mathrm{off}[6][6]} = \mathrm{cnt}[1][6] = 2</span>，GPU 1 的 <span class="k-yellow">t0</span>、<span class="k-yellow">t2</span> 占前两格。第 1 格一直空到第 11 步，<span class="k-yellow">t2</span> 经 GPU 5 转发过来才填上。</li>
+    <li>第 8 步，<span class="k-yellow">t4</span> 的专家全在本节点，第一跳没有任何 RDMA。</li>
+  </ul>
+  <p>全部走完：RDMA 拷贝 5 份，NVLink 转发 12 次，本地写 5 次。若按专家逐个跨节点发要 13 份，按 rank 去重也要 9 份。</p>
+
+  <h2>实验一：去重收益</h2>
+  <p>这组 token 的 4 个专家都在对面节点：GPU 0 和 GPU 3 的 token 去节点 1，GPU 5 的 token 去节点 0。第一跳一共几份？按 rank、按专家各要几份？</p>
+  <div class="loadrow"><button class="chip" data-load="1">在实验台载入实验一</button></div>
+  <p>每个 token 第一跳恰好 1 份，按专家要 4 份：</p>
+  <div class="tex display">\#\color{#000001}{\text{RDMA}} = 6,\qquad \text{按 rank} = 20,\qquad \text{按专家} = 24 = 6 \times 4</div>
+  <p>目标 GPU 一共仍要收 20 份（按 rank 计），其中穿过网卡的只有 6 份，其余由 relay 在节点内完成：15 次 NVLink 转发加 5 次本地写，<span class="tex">15 + 5 = 20</span>。一般地，跨节点拷贝从 <span class="tex">\sum_t |\mathrm{topk}(t) \cap \text{远端}|</span> 降到 <span class="tex">\sum_t |\mathrm{nodes}(t) \setminus \{h\}|</span>，专家越集中在少数节点，比值越接近 k。</p>
+  <p>第 2 步 <span class="k-yellow">t0</span> 的 relay 是 GPU 4，第 3 步它本身也是目标；第 4 步 <span class="k-yellow">t2</span> 来自 GPU 3（本地编号 3），relay 是 GPU 7，而 <span class="k-yellow">t2</span> 只要 GPU 4 和 GPU 6，第 5 步 GPU 7 转发 2 次、自己不留。中转者不一定是目标。</p>
+
+  <h2>实验二：节点上限 M</h2>
+  <p>换成 4 个节点、每节点 2 个 GPU，并加上 <span class="tex">M = 2</span>：每个 token 的专家至多分布在 2 个节点。第一跳的份数于是有上界：</p>
+  <div class="tex display">\big|\mathrm{nodes}(t)\setminus\{h\}\big| \;\le\; |\mathrm{nodes}(t)| \;\le\; M,\qquad h \in \mathrm{nodes}(t) \Rightarrow \le M - 1</div>
+  <p>这 6 个 token 第一跳一共几份？哪个 token 碰到上限？</p>
+  <div class="loadrow"><button class="chip" data-load="2">在实验台载入实验二</button></div>
+  <p>6 个 token 共 9 份 RDMA 拷贝。第 2 步 <span class="k-yellow">t0</span> 去节点 1 和 2，达到上限 2；<span class="k-yellow">t1</span>、<span class="k-yellow">t5</span> 的两个节点里有一个是家，只要 1 份；<span class="k-yellow">t2</span> 只去一个节点，也是 1 份；<span class="k-yellow">t3</span>、<span class="k-yellow">t4</span> 的两个节点都不是家，各 2 份。按专家要 20 份，按 rank 要 12 份。</p>
+  <p>若 <span class="k-yellow">t0</span> 选的是专家 1、5、9、13，4 个专家分在 4 个节点，第一跳要 3 份；在 <span class="tex">M = 2</span> 下 node-limited routing 不会选出这样的组合，实验台也拒绝 <code>0: 1 5 9 13</code> 这个输入。DeepSeek-V3 在 8 个节点上取 M = 4，把每个 token 的跨节点拷贝限制在至多 4 份（家在其中时至多 3 份）；top-8 不加限制时，8 个专家可能分在全部 8 个节点上，家必在其中，最坏要 7 份。</p>
+
+  <h2>实验三：扇出与带宽</h2>
+  <p>为什么把扇出交给 NVLink？下面是一个吞吐模型，只看稳态、忽略延迟和拥塞。relay 从网卡收 token 的速率至多是 <span class="tex">\color{#000001}{B_{\text{RDMA}}}</span>，每收到一个就要经 NVLink 转发 <span class="tex">f</span> 份（不算它自己留的那份）。NVLink 不成为瓶颈的条件是</p>
+  <div class="tex display">f \cdot \color{#000001}{B_{\text{RDMA}}} \;\le\; \color{#000003}{B_{\text{NVLink}}} \quad\Longleftrightarrow\quad f \;\le\; \frac{\color{#000003}{160}}{\color{#000001}{50}} = 3.2</div>
+  <p>DeepSeek-V3 报告给出的正是这个比值：每个 token 在每个节点平均可选 3.2 个专家而不增加 NVLink 开销，配合 M = 4 个节点，最多可扩到 13 个专家（<span class="tex">4 \times 3.2 = 12.8</span>）。报告按“每节点专家数”计，这里的 f 按 NVLink 转发次数计，不含 relay 自己那份，也不区分同一 GPU 上的几个专家，两者只是近似对应。</p>
+  <p>实验台换成每节点 8 个 GPU、每 GPU 1 个专家，和 v1 真实的节点宽度一致，GPU 0 和 GPU 5 各有 3 个 token。节点 1 上每份 RDMA 拷贝平均换来几次 NVLink 转发，超没超过 3.2？</p>
+  <div class="loadrow"><button class="chip" data-load="3">在实验台载入实验三</button></div>
+  <p>GPU 0 和 GPU 5 的 token 都主要去节点 1，relay 分别是 GPU 8 和 GPU 13。节点 1 上每份 RDMA 拷贝换来的转发次数 f 依次是 4、3、3、4、4、0（第 3、5、7、9、11、13 步），平均 <span class="tex">18/6 = 3.0</span>；f = 4 的那几个 token 已经超过 3.2，单看它们 NVLink 会先饱和，靠 f 小的 token 摊平。README 的实测表里，跨节点 dispatch 的瓶颈带宽都标注在 RDMA 一侧：EP 规模（参与的 GPU 数）为 16、32、64 时分别是 43、58、51 GB/s。</p>
+
+  <h2>实验四：combine 是 dispatch 的转置</h2>
+  <p>专家算完后，每个目标 GPU 对一个 token 只有一行输出（它本地几个专家的结果在这一行里）。combine 把箭头全部反过来，并在每个汇合点做加法：</p>
+  <div class="tex display">y_t = \sum_{b \in \mathrm{nodes}(t)} \underbrace{\sum_{r \in \mathrm{ranks}(t),\ \lfloor r/G\rfloor = b} y_{t,r}}_{\text{在 }\mathrm{relay}_b\text{ 上经 }\color{#000003}{\text{NVLink}}\text{ 汇总}},\qquad \text{外层每项经 }\color{#000001}{\text{RDMA}}\text{ 送回（}b = h\text{ 时是本地）}</div>
+  <p>v1 的 combine kernel 正是这样分工：NVL sender 把输出送回当初转发它的那块 GPU，forwarder 对 8 个 NVLink 来源求和后发 RDMA，原 GPU 上的 RDMA receiver 再对各节点的部分和求和。所以 combine 每个 token 的 RDMA 份数和 dispatch 一样，都是 <span class="tex">|\mathrm{nodes}(t)\setminus\{h\}|</span>。</p>
+  <details class="more"><summary>反向传播里两者互换</summary><div class="body">
+    <p>README 的训练示例里，dispatch 的反向就是一次 combine，combine 的反向就是一次 dispatch，都复用前向返回的 <code>handle</code>：路由和布局不变，只是数据换成梯度。handle 里存着 <code>send_rdma_head</code>、<code>send_nvl_head</code> 等前向记录的位置，combine 靠它们找到每个部分和该去哪一格。</p>
+  </div></details>
+  <p>预设先把 dispatch 的 13 步走完，实验台从第 14 步的 combine 开始，共 6 步。<span class="k-yellow">t1</span> 的部分和先在哪几块 GPU 上汇总？</p>
+  <div class="loadrow"><button class="chip" data-load="4">在实验台载入实验四</button></div>
+  <p>第 15 步 <span class="k-yellow">t1</span>：节点 0 上 GPU 1 自己就是 relay，收 GPU 0、2 两份；节点 1 上 GPU 5 只有自己那份，1 份 RDMA 送回。GPU 1 最后只加 2 项，而 <span class="k-yellow">t1</span> 选了 4 个专家、分在 3 块 GPU 上。6 个 token 一共 5 份 RDMA 部分和，与 dispatch 的 5 份相同。</p>
+
+  <h2>小结</h2>
+  <p class="takeaway">跨节点一份、到同号 GPU，节点内再扇出；接收格子 = 低号源的计数前缀和 + 同源的先后。combine 沿同一路径反向求和。</p>
+  <p>四个实验各对应一条性质：跨节点拷贝数按节点计，最少只剩按专家计数的 1/k；node-limited routing 把它限制在 M 以内；扇出放在 NVLink 一侧，是因为 <span class="tex">160/50 = 3.2</span> 份 NVLink 转发才抵得上一份 RDMA；combine 是同一张图的转置。</p>
+
+  <h2>接下来</h2>
+  <p>普通模式每次新的路由都要先交换计数、等 CPU 读到总数再分配张量，这对训练和 prefill 的大 batch 划算，对 decode（逐 token 生成）的小 batch 却是一笔相对可观的固定开销；README 把低延迟 kernel 定位在 “latency-sensitive inference decoding”。“DeepEP 低延迟模式：槽位与计数信号”换一种思路：不做计数握手，按最大容量预留固定槽位，由发送端的计数决定每个 token 落在哪一格。</p>
+  <p>上面把“写进对面缓冲，再把 tail 加上去”当成理所当然。RDMA 写何时对对方可见、数据和计数谁先到，是“put 何时可见：fence、quiet 与 signal”的内容。</p>
+
+  <!-- generated by courses/build_nav.py from the course manifest; do not hand-edit -->
+  <nav class="dag" aria-label="课程图"><!--DAGNAV--><div class="row"><span class="lbl">前置</span><a href="https://claude.ai/artifact/AGnnpWYjxSMwKS2G2BdPgo">连接 FIFO：step 计数与 8 槽信用</a> <a href="https://claude.ai/artifact/8xosnYH1itv8AKxsrBcWTr">NVSHMEM 对称堆：一个指针，所有 PE</a></div><div class="row"><span class="lbl">后续</span><a href="https://claude.ai/artifact/6DJLm4KkBToBSZGb3mvBbs">DeepEP 低延迟模式：槽位与计数信号</a></div><div class="row"><span class="lbl">课程图</span><a href="https://claude.ai/artifact/B9k9pchXJe79NvPswMgE77">分布式通信课程</a></div><!--/DAGNAV--></nav>
+</div>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
+<script id="logic">
+// ---- pure logic: no DOM. Extract this block and run it with node. ----
+// Model of DeepEP v1 internode "normal" dispatch (layout.cu get_dispatch_layout, internode.cu notify_dispatch + dispatch):
+// hop 1 = one copy per target node to the GPU with the same local index (RDMA; home node = local copy),
+// hop 2 = that relay forwards over NVLink to every GPU of its node that needs the token.
+// Receive slot on GPU d = (tokens from lower source ranks) + (earlier tokens of the same source), i.e. a prefix sum.
+// The ranks run concurrently in reality; the stepper serializes them round-robin over sources (a model).
+const PRESETS = [
+  {name:'默认：2 节点 × 4 GPU', src:'2x4 E=16; 1: 8 9 12 14; 1: 0 5 10 11; 1: 3 6 7 13; 6: 1 4 12 15; 6: 8 9 10 11; 6: 2 3 4 5'},
+  {name:'实验一：去重收益', src:'2x4 E=16; 0: 8 10 12 14; 0: 9 11 13 15; 3: 8 9 12 13; 3: 10 11 14 15; 5: 0 2 4 6; 5: 1 3 5 7'},
+  {name:'实验二：节点上限 M = 2', src:'4x2 E=16 M=2; 0: 4 5 8 9; 0: 0 2 6 7; 3: 12 13 14 15; 3: 0 1 12 14; 6: 2 3 4 6; 6: 8 9 13 15'},
+  {name:'实验三：扇出与带宽', src:'2x8 E=16; 0: 9 10 11 12; 0: 8 9 10 11; 0: 12 13 14 15; 5: 13 14 15 8; 5: 9 10 11 12; 5: 0 1 2 13'},
+  {name:'实验四：combine', src:'2x4 E=16 combine; 1: 8 9 12 14; 1: 0 5 10 11; 1: 3 6 7 13; 6: 1 4 12 15; 6: 8 9 10 11; 6: 2 3 4 5'},
+];
+
+function parseInput(src){
+  const str = String(src).trim();
+  const parts = str.split(/[;\n]/).map(s => s.trim()).filter(Boolean);
+  if(parts.length < 2) throw new Error('格式是 “2x4 E=16; 1: 8 9 12 14; 6: 1 4 12 15”：第一段写拓扑，后面每段一个 token（源 GPU: 专家列表）');
+  let N = null, G = null, E = null, M = null, combine = false;
+  for(const h of parts[0].split(/[\s,]+/).filter(Boolean)){
+    let m;
+    if((m = /^(\d+)[x×*](\d+)$/i.exec(h))){ N = +m[1]; G = +m[2]; continue; }
+    if((m = /^E=(\d+)$/i.exec(h))){ E = +m[1]; continue; }
+    if((m = /^M=(\d+)$/i.exec(h))){ M = +m[1]; continue; }
+    if(/^combine$/i.test(h)){ combine = true; continue; }
+    throw new Error('第一段只认 “节点数x每节点GPU数”（如 2x4）、“E=专家数”、“M=节点上限” 和 “combine”，不认识 “' + h + '”');
+  }
+  if(N === null) throw new Error('第一段要写拓扑，例如 2x4 表示 2 个节点、每节点 4 个 GPU');
+  if(N < 2 || N > 4) throw new Error('节点数要在 2 到 4 之间（只有 1 个节点就用不到 RDMA）；你写的是 ' + N);
+  if(G < 1 || G > 8) throw new Error('每节点 GPU 数要在 1 到 8 之间（DeepEP v1 一个节点最多 8 个 NVLink peer）；你写的是 ' + G);
+  if(N * G > 16) throw new Error('总 GPU 数最多 16，' + N + 'x' + G + ' = ' + (N * G));
+  const R = N * G;
+  if(E === null) E = 2 * R;
+  if(E < R || E > 64 || E % R) throw new Error('专家数 E 必须是 GPU 数 ' + R + ' 的整数倍，且不超过 64；你写的是 ' + E);
+  if(M !== null && (M < 1 || M > N)) throw new Error('节点上限 M 要在 1 到 ' + N + ' 之间；你写的是 ' + M);
+  const toks = [];
+  for(let j = 1; j < parts.length; j++){
+    const m = /^(\d+)\s*:\s*(.*)$/.exec(parts[j]);
+    if(!m) throw new Error('第 ' + j + ' 个 token 写成 “源GPU: 专家 专家 …”，例如 “1: 8 9 12 14”；看到的是 “' + parts[j] + '”');
+    const src = +m[1];
+    if(src >= R) throw new Error('第 ' + j + ' 个 token 的源 GPU ' + src + ' 不存在：GPU 编号是 0 到 ' + (R - 1));
+    const ex = m[2].split(/[\s,]+/).filter(Boolean).map(Number);
+    if(!ex.length || ex.some(x => !Number.isInteger(x))) throw new Error('第 ' + j + ' 个 token 的专家列表要是整数，例如 8 9 12 14');
+    if(ex.length > 8) throw new Error('第 ' + j + ' 个 token 选了 ' + ex.length + ' 个专家，top-k 最多 8');
+    for(const x of ex) if(x < 0 || x >= E) throw new Error('第 ' + j + ' 个 token 的专家 ' + x + ' 越界：专家编号是 0 到 ' + (E - 1));
+    if(new Set(ex).size !== ex.length) throw new Error('第 ' + j + ' 个 token 重复选了同一个专家');
+    toks.push({src, experts: ex, inputIdx: j - 1});
+  }
+  if(toks.length > 12) throw new Error('token 最多 12 个，你写了 ' + toks.length + ' 个');
+  const k0 = toks[0].experts.length;
+  if(toks.some(t => t.experts.length !== k0)) throw new Error('所有 token 的 top-k 要一样多（第一个 token 选了 ' + k0 + ' 个）');
+  const inp = {N, G, E, M, combine, R, perRank: E / R, k: k0, tokens: []};
+  // tokens are numbered by (source rank, position on that source): that is the order of the source's own tensor
+  toks.slice().sort((a, b) => a.src - b.src || a.inputIdx - b.inputIdx).forEach((t, id) => inp.tokens.push({id, src: t.src, experts: t.experts}));
+  if(M !== null) for(const t of inp.tokens){
+    const nodes = new Set(t.experts.map(x => Math.floor(Math.floor(x / inp.perRank) / G)));
+    if(nodes.size > M) throw new Error('t' + t.id + '（GPU ' + t.src + '）的专家分布在 ' + nodes.size + ' 个节点上，超过 M = ' + M + '：node-limited routing 不会选出这样的组合');
+  }
+  return inp;
+}
+
+const rankOf = (inp, e) => Math.floor(e / inp.perRank);
+const nodeOf = (inp, r) => Math.floor(r / inp.G);
+const localOf = (inp, r) => r % inp.G;
+
+// get_dispatch_layout for one token: is_token_in_rank row and the node set (num_tokens_per_rdma_rank contribution)
+function layoutOf(inp, t){
+  const inRank = Array(inp.R).fill(false);
+  for(const e of t.experts) inRank[rankOf(inp, e)] = true;
+  const ranks = []; inRank.forEach((b, r) => b && ranks.push(r));
+  const nodes = [...new Set(ranks.map(r => nodeOf(inp, r)))].sort((a, b) => a - b);
+  return {inRank, ranks, nodes};
+}
+
+// processing order of the model: round-robin over source ranks (t0 of every source, then t1 of every source, ...)
+function order(inp){
+  const bySrc = new Map();
+  for(const t of inp.tokens){ if(!bySrc.has(t.src)) bySrc.set(t.src, []); bySrc.get(t.src).push(t.id); }
+  const srcs = [...bySrc.keys()].sort((a, b) => a - b), out = [];
+  for(let j = 0; out.length < inp.tokens.length; j++) for(const s of srcs) if(bySrc.get(s)[j] !== undefined) out.push(bySrc.get(s)[j]);
+  return out;
+}
+
+const cloneBuf = b => b ? b.map(x => x.slice()) : null;
+
+// trace(inp): states[k] = state before step k; states[k].out = what step k does (k -> k+1)
+function trace(inp){
+  const {N, G, R} = inp;
+  const L = inp.tokens.map(t => layoutOf(inp, t));
+  const ord = order(inp);
+  const states = [];
+  let st = {buf: null, cnt: null, size: null, off: null, tot: {rdma:0, nvl:0, local:0, naiveExpert:0, naiveRank:0, combRdma:0, combNvl:0}, done: {}, relays: {}};
+  const snap = () => ({buf: cloneBuf(st.buf), cnt: st.cnt, size: st.size, off: st.off, tot: {...st.tot}, done: {...st.done}, relays: {...st.relays}});
+
+  // step 0: notify_dispatch -- exchange counts, then every receiver knows its size and per-source offsets
+  {
+    const s = snap();
+    const cnt = Array.from({length: R}, () => Array(R).fill(0));      // cnt[src][dst] = num_tokens_per_rank of src
+    for(const t of inp.tokens) L[t.id].ranks.forEach(d => cnt[t.src][d]++);
+    const size = Array(R).fill(0), off = Array.from({length: R}, () => Array(R).fill(0));
+    for(let d = 0; d < R; d++){ let sum = 0; for(let src = 0; src < R; src++){ off[d][src] = sum; sum += cnt[src][d]; } size[d] = sum; }
+    // focus GPU for the prediction: where rank-level dedup matters most, then the largest buffer
+    let focus = 0, best = -1;
+    for(let d = 0; d < R; d++){
+      const hits = inp.tokens.reduce((a, t) => a + t.experts.filter(e => rankOf(inp, e) === d).length, 0);
+      const score = (hits - size[d]) * 100 + size[d];
+      if(score > best){ best = score; focus = d; }
+    }
+    const hits = inp.tokens.reduce((a, t) => a + t.experts.filter(e => rankOf(inp, e) === focus).length, 0);
+    s.out = {kind: 'notify', cnt, size, off, focus, ans: size[focus], hits};
+    states.push(s);
+    st.cnt = cnt; st.size = size; st.off = off; st.buf = size.map(n => Array(n).fill(null));
+  }
+  const fill = Array.from({length: R}, () => Array(R).fill(0));        // tokens already placed per (dst, src)
+  for(const id of ord){
+    const t = inp.tokens[id], lay = L[id], home = nodeOf(inp, t.src), li = localOf(inp, t.src);
+    // hop 1: one copy per target node, to the GPU with the same local index; the home node keeps it (relay = itself)
+    const relayOf = b => b * G + li;
+    const remote = lay.nodes.filter(b => b !== home);
+    {
+      const s = snap();
+      s.out = {kind: 'rdma', t: id, nodes: lay.nodes, home, relays: remote.map(relayOf)};
+      states.push(s);
+      st.tot.rdma += remote.length;
+      st.relays[id] = remote.map(relayOf);
+    }
+    // hop 2: relay -> every destination GPU in its node (NVLink, or a local write when relay is itself a destination)
+    {
+      const s = snap();
+      const dests = lay.ranks.map(d => {
+        const via = relayOf(nodeOf(inp, d)), slot = st.off[d][t.src] + fill[d][t.src];
+        return {r: d, via, slot, nvl: via !== d};
+      });
+      // slot question: only a destination with at least 2 empty slots (else the answer follows by elimination);
+      // among those, the one where |slot - slots already filled| is largest (a gap ahead, or a hole behind). null = no slot question
+      let focus = null, fs = -1;
+      for(const x of dests){ const empty = st.buf[x.r].filter(v => v === null).length; if(empty < 2) continue;
+        const filled = st.buf[x.r].length - empty, sc = Math.abs(x.slot - filled) * 100 + x.slot;
+        if(sc > fs){ fs = sc; focus = x; } }
+      const fan = lay.nodes.map(b => ({node: b, relay: relayOf(b), f: dests.filter(x => nodeOf(inp, x.r) === b && x.nvl).length}));
+      s.out = {kind: 'nvl', t: id, dests, focus: focus && {r: focus.r, slot: focus.slot}, fan,
+               naiveExpert: t.experts.filter(e => nodeOf(inp, rankOf(inp, e)) !== home).length,
+               naiveRank: lay.ranks.filter(r => nodeOf(inp, r) !== home).length};
+      states.push(s);
+      // the naive baselines are only booked here, so hop 1 does not reveal how many remote GPUs need the token
+      st.tot.naiveExpert += s.out.naiveExpert; st.tot.naiveRank += s.out.naiveRank;
+      for(const x of dests){ st.buf[x.r][x.slot] = id; fill[x.r][t.src]++; if(x.nvl) st.tot.nvl++; else st.tot.local++; }
+      st.done[id] = true;
+    }
+  }
+  if(inp.combine){
+    // combine = transpose: each destination returns its expert output to the same relay over NVLink,
+    // the relay sums its node's partials, then one RDMA message per remote node goes back to the home GPU
+    for(const t of inp.tokens){
+      const s = snap(), lay = L[t.id], home = nodeOf(inp, t.src), li = localOf(inp, t.src);
+      const parts = lay.nodes.map(b => {
+        const relay = b * G + li, contrib = lay.ranks.filter(r => nodeOf(inp, r) === b);
+        return {node: b, relay, contrib, nvl: contrib.filter(r => r !== relay).length, rdma: b !== home};
+      });
+      s.out = {kind: 'comb', t: t.id, parts, ans: parts.filter(p => p.rdma).length, home: t.src, terms: lay.nodes.length};
+      states.push(s);
+      st.tot.combRdma += s.out.ans; st.tot.combNvl += parts.reduce((a, p) => a + p.nvl, 0);
+    }
+  }
+  states.push({...snap(), out: null, end: true});
+  return {states, inp, L, ord};
+}
+
+// ---- self-test against an independent oracle ----
+// Oracle: per token enumerate experts -> ranks -> nodes; a token's slot on GPU d is its index in the list of
+// all (source rank, token index) pairs bound for d, sorted lexicographically. No counters, no prefix sums.
+function oracle(inp){
+  const G = inp.G, R = inp.N * inp.G, per = inp.E / R;
+  const tok = inp.tokens.map(t => {
+    const rs = new Set(); for(const e of t.experts) rs.add(Math.floor(e / per));
+    const ranks = [...rs].sort((a, b) => a - b), nodes = [...new Set(ranks.map(r => Math.floor(r / G)))].sort((a, b) => a - b);
+    return {t, ranks, nodes, home: Math.floor(t.src / G)};
+  });
+  const lists = Array.from({length: R}, () => []);
+  tok.forEach(o => o.ranks.forEach(d => lists[d].push([o.t.src, o.t.id])));
+  lists.forEach(l => l.sort((a, b) => a[0] - b[0] || a[1] - b[1]));
+  const slotOf = (d, id) => lists[d].findIndex(p => p[1] === id);
+  let rdma = 0, nvl = 0, local = 0, naiveExpert = 0, naiveRank = 0;
+  const per_token = tok.map(o => {
+    const rem = o.nodes.filter(b => b !== o.home);
+    rdma += rem.length;
+    naiveExpert += o.t.experts.filter(e => Math.floor(Math.floor(e / per) / G) !== o.home).length;
+    naiveRank += o.ranks.filter(r => Math.floor(r / G) !== o.home).length;
+    const relays = rem.map(b => b * G + (o.t.src % G));
+    const dests = o.ranks.map(d => { const via = Math.floor(d / G) * G + (o.t.src % G); if(via === d) local++; else nvl++; return {r: d, via, slot: slotOf(d, o.t.id)}; });
+    const parts = o.nodes.map(b => { const relay = b * G + (o.t.src % G), contrib = o.ranks.filter(r => Math.floor(r / G) === b);
+      return [b, relay, contrib, contrib.filter(r => r !== relay).length, b !== o.home]; });
+    const fan = o.nodes.map(b => [b, dests.filter(x => Math.floor(x.r / G) === b && x.via !== x.r).length]);
+    return {relays, dests, comb: rem.length, parts, fan};
+  });
+  return {sizes: lists.map(l => l.length), per_token, rdma, nvl, local, naiveExpert, naiveRank, lists};
+}
+
+function compare(inp, label){
+  const T = trace(inp), O = oracle(inp), S = T.states;
+  const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const n0 = S[0].out;
+  if(!eq(n0.size, O.sizes)) throw new Error(label + ': receive sizes ' + n0.size + ' vs oracle ' + O.sizes);
+  for(let k = 1; k < S.length - 1; k++){
+    const o = S[k].out, P = O.per_token[o.t];
+    if(o.kind === 'rdma' && !eq(o.relays, P.relays)) throw new Error(label + ' step ' + k + ': relays');
+    if(o.kind === 'nvl'){
+      if(!eq(o.dests.map(x => [x.r, x.via, x.slot]), P.dests.map(x => [x.r, x.via, x.slot]))) throw new Error(label + ' step ' + k + ': dests/slots');
+      // slot question only where the asked GPU still has >= 2 empty slots; null only when no destination has
+      const empties = r => S[k].buf[r].filter(v => v === null).length;
+      if(o.focus){
+        if(S[k].buf[o.focus.r][o.focus.slot] !== null) throw new Error(label + ' step ' + k + ': focus slot already taken');
+        if(empties(o.focus.r) < 2) throw new Error(label + ' step ' + k + ': focus answerable by elimination');
+        if(!o.dests.some(x => x.r === o.focus.r && x.slot === o.focus.slot)) throw new Error(label + ' step ' + k + ': focus not a destination');
+      } else if(o.dests.some(x => empties(x.r) >= 2)) throw new Error(label + ' step ' + k + ': focus missing');
+      if(!eq(o.fan.map(f => [f.node, f.f]), P.fan)) throw new Error(label + ' step ' + k + ': fan-out');
+    }
+    if(o.kind === 'comb' && (o.ans !== P.comb || !eq(o.parts.map(p => [p.node, p.relay, p.contrib, p.nvl, p.rdma]), P.parts))) throw new Error(label + ' step ' + k + ': combine');
+  }
+  const fin = S[S.length - 1];
+  for(const k of ['rdma', 'nvl', 'local', 'naiveExpert', 'naiveRank']) if(fin.tot[k] !== O[k]) throw new Error(label + ': total ' + k + ' ' + fin.tot[k] + ' vs ' + O[k]);
+  // every receive buffer ends gap-free and equal to the sorted (source, token) list
+  fin.buf.forEach((b, d) => { if(!eq(b, O.lists[d].map(p => p[1]))) throw new Error(label + ': final buffer of GPU ' + d); });
+  // invariants: node set within M (when given) and within the kernel cap of 8 RDMA ranks per token
+  for(const tk of inp.tokens){ const L = layoutOf(inp, tk); if(L.nodes.length > 8) throw new Error('more than 8 RDMA ranks'); if(inp.M && L.nodes.length > inp.M) throw new Error('M violated'); }
+  if(O.rdma > O.naiveRank || O.naiveRank > O.naiveExpert) throw new Error(label + ': dedup ordering');
+  // slots do not depend on how sources interleave (each source keeps its own token order): highest source first
+  const ord2 = inp.tokens.slice().sort((a, b) => b.src - a.src || a.id - b.id).map(t => t.id), T2 = traceWithOrder(inp, ord2);
+  T2.forEach(x => { const P = O.per_token[x.t]; if(!eq(x.slots, P.dests.map(d => d.slot))) throw new Error(label + ': slots depend on order'); });
+  return {T, O};
+}
+// second ordering, implemented with the trace's own prefix+counter rule, to check order independence
+function traceWithOrder(inp, ord){
+  const R = inp.R, L = inp.tokens.map(t => layoutOf(inp, t));
+  const cnt = Array.from({length: R}, () => Array(R).fill(0));
+  inp.tokens.forEach(t => L[t.id].ranks.forEach(d => cnt[t.src][d]++));
+  const fill = Array.from({length: R}, () => Array(R).fill(0)), out = [];
+  for(const id of ord){
+    const t = inp.tokens[id];
+    out.push({t: id, slots: L[id].ranks.map(d => { let off = 0; for(let s = 0; s < t.src; s++) off += cnt[s][d]; return off + fill[d][t.src]++; })});
+  }
+  return out;
+}
+
+function mulberry32(a){ return function(){ a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+
+function selfTest(){
+  const lines = [];
+  PRESETS.forEach(p => { const inp = parseInput(p.src), {T, O} = compare(inp, p.name);
+    lines.push(p.name + ': ' + (T.states.length - 1) + ' 步, RDMA ' + O.rdma + ', NVLink ' + O.nvl + ', 本地写 ' + O.local + ', 朴素(专家) ' + O.naiveExpert + ', 朴素(rank) ' + O.naiveRank); });
+  const rnd = mulberry32(20261111), topo = [[2,1],[2,2],[2,4],[2,8],[3,2],[3,4],[4,1],[4,2],[4,4]];
+  let n = 0;
+  for(let it = 0; it < 3000; it++){
+    const [N, G] = topo[Math.floor(rnd() * topo.length)], R = N * G, E = R * (1 + Math.floor(rnd() * Math.min(4, Math.floor(64 / R))));
+    const k = 1 + Math.floor(rnd() * Math.min(8, E)), nt = 1 + Math.floor(rnd() * 12);
+    const toks = [];
+    for(let j = 0; j < nt; j++){
+      const ex = new Set(); while(ex.size < k) ex.add(Math.floor(rnd() * E));
+      toks.push(Math.floor(rnd() * R) + ': ' + [...ex].join(' '));
+    }
+    const comb = rnd() < 0.5 ? ' combine' : '';
+    compare(parseInput(N + 'x' + G + ' E=' + E + comb + '; ' + toks.join('; ')), 'random#' + it); n++;
+  }
+  const bad = ['2x4', '1x4; 0: 1', '2x4 E=15; 0: 1', '2x4; 9: 1', '2x4; 0: 1 1', '2x4; 0: 99', '2x4 M=1; 0: 0 15', '2x4; 0: 1 2; 1: 3', '2x4 foo; 0: 1', '2x4; zero'];
+  for(const b of bad){ let threw = false; try{ parseInput(b); }catch(e){ threw = true; } if(!threw) throw new Error('parser accepted ' + b); }
+  lines.push('SELFTEST PASS: ' + PRESETS.length + ' presets + ' + n + ' random runs agree with the sort-based oracle (sizes, relays, dests, slots, fan-out, combine parts, totals, order independence)');
+  return lines;
+}
+
+// fact sheet: every number quoted in the prose comes from here (node only, with argument "facts")
+function facts(){
+  const out = [];
+  PRESETS.forEach(p => {
+    const inp = parseInput(p.src), T = trace(inp);
+    out.push('== ' + p.name + '  order: ' + T.ord.map(i => 't' + i).join(' '));
+    inp.tokens.forEach(t => { const L = T.L[t.id]; out.push('  t' + t.id + ' src GPU ' + t.src + ' experts ' + t.experts.join(',') + ' -> ranks ' + L.ranks.join(',') + ' nodes ' + L.nodes.join(',')); });
+    T.states.forEach((s, k) => {
+      const o = s.out; if(!o) return;
+      if(o.kind === 'notify') out.push('  step ' + k + ' notify: sizes ' + o.size.join(',') + ' focus GPU ' + o.focus + ' size ' + o.ans + ' hits ' + o.hits +
+        ' | off[focus] ' + o.off[o.focus].join(','));
+      if(o.kind === 'rdma') out.push('  step ' + k + ' rdma t' + o.t + ': relays ' + (o.relays.join(',') || '-'));
+      if(o.kind === 'nvl') out.push('  step ' + k + ' nvl t' + o.t + ': ' + o.dests.map(x => x.r + '@' + x.slot + (x.nvl ? '<-' + x.via : '(local)')).join(' ') + (o.focus ? ' | focus GPU ' + o.focus.r + ' slot ' + o.focus.slot +
+        ' filled-before ' + s.buf[o.focus.r].filter(v => v !== null).length : ' | no slot question') + ' | fan ' + o.fan.map(f => 'n' + f.node + ':' + f.f).join(' '));
+      if(o.kind === 'comb') out.push('  step ' + k + ' comb t' + o.t + ': rdma-in ' + o.ans + ' terms ' + o.terms + ' parts ' + o.parts.map(p => 'n' + p.node + '@' + p.relay + '[' + p.contrib.join(',') + '] nvl' + p.nvl).join(' '));
+    });
+    const f = T.states[T.states.length - 1];
+    out.push('  totals ' + JSON.stringify(f.tot) + ' buffers ' + f.buf.map((b, d) => d + ':[' + b.map(x => 't' + x).join(' ') + ']').join(' '));
+  });
+  return out;
+}
+
+if(typeof window === 'undefined' && typeof module !== 'undefined'){
+  if(typeof process !== 'undefined' && process.argv.includes('facts')) for(const l of facts()) console.log(l);
+  for(const l of selfTest()) console.log(l);
+}
+</script>
+<script>
+const $=s=>document.querySelector(s);
+const TEXCOL={'#000001':'var(--blue)','#000002':'var(--yellow)','#000003':'var(--teal)','#000004':'var(--red)'};
+function renderTex(){
+  document.querySelectorAll('.tex').forEach(el=>{
+    const tex=el.dataset.src||el.textContent; el.dataset.src=tex;
+    if(window.katex){ try{ katex.render(tex,el,{output:'mathml',colorIsTextColor:true,displayMode:el.classList.contains('display'),throwOnError:false});
+      el.querySelectorAll('[mathcolor]').forEach(n=>{const c=TEXCOL[n.getAttribute('mathcolor').toLowerCase()]; if(c){n.removeAttribute('mathcolor'); n.style.color=c;}}); return; }catch(e){} }
+    el.textContent=tex;
+  });
+}
+$('#openAll').addEventListener('click',()=>document.querySelectorAll('details.more').forEach(d=>d.open=true));
+$('#closeAll').addEventListener('click',()=>document.querySelectorAll('details.more').forEach(d=>d.open=false));
+
+let T,k=0,start=0,Q=[],score={ok:0,n:0},answered=new Set(),flash=null,sel=new Set(),half=null,aggDone=false;
+const presetBox=$('#presets'), choiceBox=$('#choices');
+PRESETS.forEach((p,j)=>{const b=document.createElement('button');b.className='chip';b.type='button';b.textContent=p.name;b.dataset.p=j;b.addEventListener('click',()=>load(p.src));presetBox.append(b)});
+document.querySelectorAll('[data-load]').forEach(b=>b.addEventListener('click',()=>{load(PRESETS[+b.dataset.load].src);$('#lab').scrollIntoView({behavior:'smooth',block:'start'})}));
+$('#custom').addEventListener('submit',e=>{e.preventDefault();load($('#customInput').value)});
+
+const last=()=>T.states.length-1;
+const predicting=()=>$('#predict').checked&&k<last();
+const esc=t=>String(t).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+const I=()=>T.inp;
+const nodeOfR=r=>Math.floor(r/I().G), locOf=r=>r%I().G;
+const gname=r=>`GPU ${r}`;
+const gfull=r=>`GPU ${r}（节点 ${nodeOfR(r)} · #${locOf(r)}）`;
+const tname=id=>`t${id}`;
+const sameSet=(a,b)=>a.length===b.length&&a.every(x=>b.includes(x));
+
+// ---- question schedule: Q[j] = the phases actually asked at step j (one source of truth for render, guards, scoring) ----
+// rdma 'main': only for a (source, remote node set) not asked before -- later ones repeat an earlier answer.
+// nvl 'set': the first two hop-2 steps; 'fan' (8 GPUs per node): how many NVLink forwards the remote relay makes;
+// nvl 'slot': only when trace() chose a focus GPU (>= 2 empty slots there). comb 'main': first token of each
+// two-node (source, node set) shape, and the first token whose partial sums need no RDMA.
+const fanMode=()=>I().G>=8;
+const fanOf=o=>{ const home=nodeOfR(I().tokens[o.t].src); return o.fan.find(f=>f.node!==home)||null; };
+function schedule(){
+  const inp=I(), seenR=new Set(), seenC=new Set(); let nv=0, zeroC=false;
+  return T.states.map(s=>{ const o=s.out; if(!o) return [];
+    if(o.kind==='notify') return ['main'];
+    if(o.kind==='rdma'){ const key=inp.tokens[o.t].src+':'+o.relays.join(','); if(seenR.has(key)) return []; seenR.add(key); return ['main']; }
+    if(o.kind==='nvl'){ const a=[]; if(fanMode()){ if(fanOf(o)) a.push('fan'); } else if(nv<2) a.push('set'); nv++; if(o.focus) a.push('slot'); return a; }
+    if(o.kind==='comb'){ const key=o.home+':'+o.parts.map(p=>p.node).join(',');
+      if(o.parts.length>=2&&!seenC.has(key)){ seenC.add(key); return ['main']; }
+      if(o.ans===0&&!zeroC){ zeroC=true; return ['main']; } return []; }
+    return []; });
+}
+const has=(j,p)=>Q[j].includes(p);
+// a phase earns credit once, and only if it is answered before it is first shown by any route
+const credit=(key,ok)=>{ if(answered.has(key)) return; answered.add(key); score.n++; if(ok) score.ok++; };
+const consume=(from,to)=>{ for(let j=Math.max(0,from);j<to;j++) Q[j].forEach(p=>answered.add(j+':'+p)); if(to>0){ aggDone=true; answered.add('agg'); } };
+// aggregate question before step 1: total hop-1 RDMA copies of the batch (UI-only, does not add a trace state)
+const asking=()=>predicting()&&k===0&&!aggDone;
+const aggMax=()=>{ const i=I(); return i.tokens.length*Math.min(i.N,i.M===null?i.N:i.M,i.k); };
+// the question pending at k right now (null = this step is auto-played)
+function pending(){
+  if(!predicting()) return null; if(asking()) return 'agg';
+  const o=T.states[k].out;
+  if(o.kind==='nvl'){ if(half) return 'slot'; return has(k,'fan')?'fan':has(k,'set')?'set':null; }
+  return has(k,'main')?'main':null;
+}
+
+function reset(){
+  k=start; score={ok:0,n:0}; answered=new Set(); flash=null; half=null; sel=new Set();
+  aggDone=I().combine; consume(0,start);   // the combine preset starts after dispatch: those steps are shown, not asked
+}
+function load(src){
+  let inp; try{ inp=parseInput(src); }catch(err){ const e=$('#err'); e.textContent=err.message; e.hidden=false; return; }
+  $('#err').hidden=true; $('#customInput').value=src; T=trace(inp); Q=schedule();
+  start=inp.combine?T.states.findIndex(s=>s.out&&s.out.kind==='comb'):0;
+  reset();
+  presetBox.querySelectorAll('.chip').forEach(b=>b.setAttribute('aria-pressed',String(PRESETS[+b.dataset.p].src===src)));
+  render();
+}
+
+// what the cells should reveal right now: the step just taken, or the GPU set of a pending slot question
+function revealCtx(){
+  const s=T.states[k];
+  // an auto-revealed GPU set keeps the cells on the hop-1 answer just given; the set itself is listed in the calc pane
+  if(half&&!half.auto) return {out:s.out, pick:half.pick||[], relays:s.relays[s.out.t]||[]};
+  if(k>0){ const p=T.states[k-1].out; return {out:p, pick:flash?flash.pick:null, relays:(T.states[k].relays[p.t])||[]}; }
+  return null;
+}
+
+function describe(o, before){
+  const inp=I();
+  if(o.kind==='notify'){
+    const f=o.focus, hitBy=inp.tokens.map(t=>({t, ex:t.experts.filter(e=>rankOf(inp,e)===f)})).filter(x=>x.ex.length);
+    return [`${gname(f)} 上的专家：${hitBy.map(x=>tname(x.t.id)+' → e'+x.ex.join(' e')).join('，')||'无人选'}。命中 ${o.hits} 次，按 rank 去重后 ${o.size[f]} 个 token。`,
+      `各 GPU 接收缓冲：${o.size.map((n,d)=>d+':'+n).join(' ')}`,
+      `${gname(f)} 的区段起点 off[${f}][s]：`+o.off[f].map((v,s)=>o.cnt[s][f]?`源 ${s} → ${v}`:null).filter(Boolean).join('，')];
+  }
+  if(o.kind==='rdma'){
+    const t=inp.tokens[o.t];
+    return [`${tname(o.t)} 的节点集合 {${o.nodes.join(', ')}}，家在节点 ${o.home}。`,
+      o.relays.length?`第一跳 RDMA ${o.relays.length} 份：`+o.relays.map(gfull).join('，')+`，本地编号都是 #${locOf(t.src)}。`:'所有目标都在本节点：第一跳不经 RDMA。'];
+  }
+  if(o.kind==='nvl'){
+    const t=inp.tokens[o.t];
+    return o.dests.map(x=>{ const off=before.off[x.r][t.src];
+      return `${gname(x.r)} 第 ${x.slot} 格 = off ${off} + 同源已有 ${x.slot-off}；`+(x.nvl?`由 ${gname(x.via)} 经 NVLink 转发`:(x.via===t.src?'源 GPU 自己写':'relay 自己写（本地写）')); })
+      .concat(o.fan.map(f=>`节点 ${f.node}：${gname(f.relay)} 经 NVLink 转发 ${f.f} 份`))
+      .concat([`对照：按专家跨节点 ${o.naiveExpert} 份，按 rank ${o.naiveRank} 份。`]);
+  }
+  if(o.kind==='comb'){
+    return o.parts.map(p=>`节点 ${p.node}：${gname(p.relay)} 汇总 ${p.contrib.map(gname).join('、')}（NVLink ${p.nvl} 份）`+(p.rdma?`，经 RDMA 送回 ${gname(o.home)}`:'，就是源 GPU 本身'))
+      .concat([`${gname(o.home)} 最后加 ${o.terms} 项，其中 ${o.ans} 项经 RDMA 到达。`]);
+  }
+  return [];
+}
+
+function render(){
+  const s=T.states[k], o=s.out, pred=predicting(), inp=I();
+  // with 先预测 off the per-source counts and region tints of the whole layout are on screen: later answers count as seen
+  if(!$('#predict').checked&&s.buf) consume(k,last());
+  // a step whose GPU set is not asked but whose slot is: show the set, ask only the slot
+  if(pred&&!half&&o&&o.kind==='nvl'&&o.focus&&!has(k,'set')&&!has(k,'fan')) half={pick:[],ok:true,auto:true};
+  const q=pending(), rv=revealCtx();
+  $('#lab').classList.toggle('predicting',pred);
+  const curT=pred&&o&&o.t!==undefined?o.t:(rv&&rv.out.t!==undefined?rv.out.t:null);
+  // token list
+  $('#toks').innerHTML=inp.tokens.map(t=>`<div class="tok${t.id===curT?' cur':''}${s.done[t.id]&&t.id!==curT?' done':''}"><span class="id">${tname(t.id)}</span><span class="src">GPU ${t.src}</span><span>e${t.experts.join(' e')}</span>${s.done[t.id]?'<span class="ok">已送达</span>':''}</div>`).join('');
+  // nodes and GPUs
+  const view=$('#view'); view.innerHTML='';
+  const liveKind=q==='main'&&(o.kind==='rdma'||o.kind==='comb')||q==='set';
+  const srcR=curT!==null?inp.tokens[curT].src:-1;
+  const newSlots=new Set(); if(!half&&rv&&rv.out.kind==='nvl') rv.out.dests.forEach(x=>newSlots.add(x.r+':'+x.slot));
+  for(let b=0;b<inp.N;b++){
+    const nb=document.createElement('div'); nb.className='node';
+    nb.innerHTML=`<div class="nname">节点 ${b}</div>`;
+    const row=document.createElement('div'); row.className='gpus'; row.style.gridTemplateColumns=`repeat(${inp.G},70px)`;
+    for(let l=0;l<inp.G;l++){
+      const r=b*inp.G+l, c=document.createElement('button'); c.type='button'; c.className='cell'; c.dataset.r=r;
+      const ex=[]; for(let e=r*inp.perRank;e<(r+1)*inp.perRank;e++) ex.push('e'+e);
+      let html=`<span class="g">GPU ${r}</span><span class="ex">#${l} · ${ex.join(' ')}</span>`;
+      if(s.buf){
+        // per-source counts: needed for the slot question, but they would give away a GPU-set answer, so hidden until then
+        if(!pred||half){ const from=s.cnt.map((row,src)=>row[r]?`G${src}×${row[r]}`:null).filter(Boolean);
+          html+=`<span class="from">${from.length?'来自 '+from.join(' '):'不收'}</span>`; }
+        const regions=[]; for(let src=0,j=0;src<inp.R;src++) if(s.cnt[src][r]) regions.push({src,start:s.off[r][src],n:s.cnt[src][r],par:(j++)%2});
+        html+='<span class="slots">'+s.buf[r].map((v,i)=>{ const reg=regions.find(g=>i>=g.start&&i<g.start+g.n);
+          let cls='sl'+(v===null?' empty':''); if(!pred&&reg) cls+=' r'+reg.par; if(newSlots.has(r+':'+i)) cls+=' new';
+          return `<span class="${cls}" title="第 ${i} 格">${v===null?i:'t'+v}</span>`; }).join('')+'</span>';
+      } else html+='<span class="unk">接收缓冲：?</span>';
+      // reveal marks
+      let badge='';
+      if(rv){
+        const ro=rv.out, pick=rv.pick||[];
+        if(ro.kind==='rdma'){ if(ro.relays.includes(r)) c.classList.add('ansR'); else if(pick.includes(r)) c.classList.add('wrong'); }
+        if(ro.kind==='nvl'){ const d=ro.dests.find(x=>x.r===r);
+          if(d){ c.classList.add('ansN'); badge=d.nvl?`<span class="badge">←${d.via}</span>`:'<span class="badge">本地</span>'; }
+          else if(pick.includes(r)) c.classList.add('wrong');
+          if(!d&&rv.relays.includes(r)) badge='<span class="badge r">中转</span>'; }
+        if(ro.kind==='comb'){ const p=ro.parts.find(p=>p.relay===r); if(p) c.classList.add('ansN'); else if(pick.includes(r)) c.classList.add('wrong');
+          if(r===ro.home&&ro.ans>0&&!(!p&&pick.includes(r))) c.classList.add('ansR');
+          if(p) badge=`<span class="badge">Σ${p.contrib.length}</span>`; }
+      }
+      if(r===srcR) c.classList.add('srcg');
+      if(half&&r===o.focus.r) c.classList.add('askg');
+      if(liveKind){ c.classList.add('live'); c.tabIndex=0; if(sel.has(r)) c.classList.add('sel'); } else c.tabIndex=-1;
+      c.innerHTML=html+badge;
+      c.setAttribute('aria-label',`GPU ${r}，节点 ${b}`);
+      c.addEventListener('click',()=>toggle(r));
+      row.append(c);
+    }
+    nb.append(row); view.append(nb);
+  }
+  // tally
+  const t=s.tot;
+  $('#tally').innerHTML=`<span><span class="lbl">RDMA 拷贝</span> <span class="k-blue">${t.rdma}</span></span><span><span class="lbl">NVLink 转发</span> <span class="k-teal">${t.nvl}</span></span><span><span class="lbl">本地写</span> ${t.local}</span><span><span class="lbl">按专家</span> ${t.naiveExpert}</span><span><span class="lbl">按 rank</span> ${t.naiveRank}</span>`+
+    (inp.combine?`<span><span class="lbl">combine RDMA</span> <span class="k-blue">${t.combRdma}</span></span>`:'');
+  // choices
+  choiceBox.innerHTML=''; choiceBox.className='choices';
+  const mk=(label,fn)=>{ const b=document.createElement('button'); b.type='button'; b.className='choice'; b.textContent=label; b.tabIndex=pred?0:-1; b.addEventListener('click',fn); choiceBox.append(b); };
+  const confirmLabel=()=>sel.size?`确认：${[...sel].sort((a,b)=>a-b).map(gname).join('、')}`:null;
+  let title='刚才那一步', who='';
+  const stepNo=k+1;
+  if(pred){
+    const tk=o.t!==undefined?inp.tokens[o.t]:null;
+    if(q==='agg'){ title='整批'; who=`这 ${inp.tokens.length} 个 token 的 dispatch，第一跳一共要几份 RDMA 拷贝？`;
+      choiceBox.classList.add('num'); for(let v=0;v<=aggMax();v++) mk(String(v),()=>guessAgg(v)); }
+    else if(o.kind==='notify'){ title='计数交换之后'; who=`第 ${stepNo} 步：所有 GPU 交换 num_tokens_per_rank。<b>${gname(o.focus)}</b> 的接收缓冲有几格？`;
+      choiceBox.classList.add('num'); for(let v=0;v<=inp.tokens.length;v++) mk(String(v),()=>guessNum(v)); }
+    else if(o.kind==='rdma'){ title='第一跳';
+      if(q){ who=`第 ${stepNo} 步：<b>${tname(o.t)}</b> 在 ${gfull(tk.src)}。哪些 GPU 经 RDMA 收到它？（可多选）`; mk(confirmLabel()||'确认：不经 RDMA',confirmSet); }
+      else who=`第 ${stepNo} 步：<b>${tname(o.t)}</b> 在 ${gfull(tk.src)}。同一源、同一组远端节点的第一跳前面已经出现过，这一步直接给出。`; }
+    else if(o.kind==='nvl'&&q==='set'){ title='第二跳'; who=`第 ${stepNo} 步：<b>${tname(o.t)}</b> 最终落在哪些 GPU？（可多选，含本地写）`;
+      mk(confirmLabel()||'确认（尚未选择）',confirmSet); }
+    else if(o.kind==='nvl'&&q==='fan'){ const f=fanOf(o); title='第二跳';
+      who=`第 ${stepNo} 步：<b>${tname(o.t)}</b> 的这份 RDMA 拷贝到了 <b>${gname(f.relay)}</b>。它经 NVLink 转发几份？（不算它自己留的那份）`;
+      choiceBox.classList.add('num'); for(let v=0;v<inp.G;v++) mk(String(v),()=>guessFan(v)); }
+    else if(o.kind==='nvl'&&q==='slot'){ title='接收位置';
+      const head=half.auto?`第 ${stepNo} 步：<b>${tname(o.t)}</b> 的目标 GPU 已标出。`:half.fan?(half.ok?`<span class="k-green">对了，${gname(half.fan.relay)} 转发 ${half.fan.f} 份。</span>`:`<span class="k-red">不对：${gname(half.fan.relay)} 转发 ${half.fan.f} 份，目标已标出。</span>`):half.ok?'<span class="k-green">GPU 集合对了。</span>':'<span class="k-red">GPU 集合不对，答案已标出。</span>';
+      who=`${head} <b>${tname(o.t)}</b> 在 <b>${gname(o.focus.r)}</b> 的接收缓冲里是第几格？`;
+      choiceBox.classList.add('num'); for(let v=0;v<s.size[o.focus.r];v++) mk('第 '+v+' 格',()=>guessSlot(v)); }
+    else if(o.kind==='nvl'){ title='第二跳'; who=`第 ${stepNo} 步：<b>${tname(o.t)}</b> 的第二跳。目标 GPU 上都只剩一个空格，槽位不用算，这一步直接给出。`; }
+    else if(o.kind==='comb'){ title='combine';
+      if(q){ who=`第 ${stepNo} 步：各目标 GPU 交回 <b>${tname(o.t)}</b> 的输出。哪些 GPU 先在节点内汇总它的部分和？（可多选）`; mk(confirmLabel()||'确认（尚未选择）',confirmSet); }
+      else who=`第 ${stepNo} 步：各目标 GPU 交回 <b>${tname(o.t)}</b> 的输出，这一步直接给出。`; }
+  } else if(k>0){
+    const p=T.states[k-1].out; who=`第 ${k} 步：`+({notify:'布局与计数交换',rdma:`${tname(p.t)} 第一跳`,nvl:`${tname(p.t)} 第二跳`,comb:`${tname(p.t)} combine`})[p.kind];
+  } else who='尚未开始';
+  $('#choicesTitle').textContent=title; $('#who').innerHTML=who;
+  // calc: the step just taken, or the revealed set during a slot question
+  const calc=$('#calc');
+  let lines=[];
+  if(half) lines=(half.auto&&k>0?describe(T.states[k-1].out,T.states[k-1]):[]).concat([`${tname(o.t)} 的目标：`+o.dests.map(x=>gname(x.r)).join('、')]);
+  else if(k>0) lines=describe(T.states[k-1].out,T.states[k-1]);
+  calc.innerHTML=lines.map(l=>`<div class="row">${esc(l)}</div>`).join('');
+  $('#bBack').disabled=k===0&&!half; $('#bNext').disabled=k>=last(); $('#bEnd').disabled=k>=last();
+  $('#bNext').textContent=q?'跳过，直接看答案 →':'下一步 →';
+  const st=$('#status'), where=`已执行 ${k}/${last()} 步`;
+  if(flash) st.innerHTML=(flash.ok===null?'':(flash.ok?'<span class="good">✓ 对了</span>':'<span class="bad">✗ 不对</span>')+' · ')+esc(flash.msg)+' · '+where;
+  else if(k>=last()) st.textContent='走完了 · '+where;
+  else st.textContent=where;
+  $('#score').textContent=score.n?`预测 ${score.ok}/${score.n}`:'';
+  requestAnimationFrame(drawWire);
+}
+
+function drawWire(){
+  const svg=$('#wire'); svg.innerHTML=''; if(!T) return;
+  const rv=revealCtx(); if(!rv) return;
+  const o=rv.out, inp=I();
+  const box=$('#lab').getBoundingClientRect(), vb=$('#scroller').getBoundingClientRect();
+  const pt=r=>{ const el=document.querySelector(`.cell[data-r="${r}"]`); if(!el) return null; const q=el.getBoundingClientRect();
+    return {x:Math.min(Math.max(q.left+q.width/2,vb.left),vb.right)-box.left, y:q.top+q.height/2-box.top, h:q.height}; };
+  const paths=[];
+  const link=(a,b,cls)=>{ const A=pt(a),B=pt(b); if(!A||!B||a===b) return;
+    let d; if(Math.abs(A.y-B.y)<4){ const my=A.y-A.h/2-18; d=`M${A.x},${A.y-A.h/2} C${A.x},${my} ${B.x},${my} ${B.x},${B.y-B.h/2}`; }
+    else { const y1=A.y+(B.y>A.y?A.h/2:-A.h/2), y2=B.y+(B.y>A.y?-B.h/2:B.h/2), my=(y1+y2)/2; d=`M${A.x},${y1} C${A.x},${my} ${B.x},${my} ${B.x},${y2}`; }
+    const end=Math.abs(A.y-B.y)<4?{x:B.x,y:B.y-B.h/2}:{x:B.x,y:B.y+(B.y>A.y?-B.h/2:B.h/2)};
+    paths.push(`<path class="${cls}" d="${d}"/><circle class="${cls}" cx="${end.x}" cy="${end.y}" r="3.2"/>`); };
+  if(o.kind==='rdma'){ const src=inp.tokens[o.t].src; o.relays.forEach(r=>link(src,r,'r')); }
+  if(o.kind==='nvl'){ const src=inp.tokens[o.t].src; rv.relays.forEach(r=>link(src,r,'r')); o.dests.forEach(x=>{ if(x.nvl) link(x.via,x.r,'n'); }); }
+  if(o.kind==='comb'){ o.parts.forEach(p=>{ p.contrib.forEach(r=>link(r,p.relay,'n')); if(p.rdma) link(p.relay,o.home,'r'); }); }
+  svg.innerHTML=paths.join('');
+}
+
+function toggle(r){
+  const q=pending(); if(!(q==='set'||q==='main'&&(T.states[k].out.kind==='rdma'||T.states[k].out.kind==='comb'))) return;
+  sel.has(r)?sel.delete(r):sel.add(r); flash=null; render();
+}
+function aggMsg(){ const t=T.states[last()].tot; return `第一跳共 ${t.rdma} 份 RDMA 拷贝（按 rank 去重 ${t.naiveRank}，按专家 ${t.naiveExpert}）`; }
+function guessAgg(v){
+  if(pending()!=='agg') return; const ok=v===T.states[last()].tot.rdma; credit('agg',ok);
+  aggDone=true; flash={ok,pick:null,msg:aggMsg()}; render();
+}
+function guessNum(v){
+  if(pending()!=='main') return; const o=T.states[k].out; if(o.kind!=='notify') return;
+  const ans=o.size[o.focus], ok=v===ans; credit(k+':main',ok);
+  flash={ok,pick:null,msg:`${gname(o.focus)} 收 ${ans} 个 token`};
+  k++; render();
+}
+// after the set / fan phase: ask the slot if there is a slot question, else the step is complete
+function afterSetPhase(o,ok,pick,fan){
+  sel=new Set();
+  if(o.focus){ half={pick,ok,fan}; flash=null; render(); return; }
+  flash={ok,pick,msg:fan?`${gname(fan.relay)} 转发 ${fan.f} 份`:`目标 ${o.dests.map(x=>gname(x.r)).join('、')}`}; k++; render();
+}
+function confirmSet(){
+  const q=pending(), o=T.states[k].out, pick=[...sel].sort((a,b)=>a-b);
+  if(q==='main'&&o.kind==='rdma'){ const ok=sameSet(pick,o.relays); credit(k+':main',ok);
+    flash={ok,pick,msg:o.relays.length?`RDMA 到 ${o.relays.map(gname).join('、')}`:'不经 RDMA'}; sel=new Set(); k++; render(); return; }
+  if(q==='set'){ if(!pick.length) return; const ok=sameSet(pick,o.dests.map(x=>x.r)); credit(k+':set',ok); afterSetPhase(o,ok,pick,null); return; }
+  if(q==='main'&&o.kind==='comb'){ if(!pick.length) return; const ans=o.parts.map(p=>p.relay), ok=sameSet(pick,ans); credit(k+':main',ok);
+    flash={ok,pick,msg:`汇总点：${ans.map(gname).join('、')}；${o.ans} 份部分和经 RDMA 回到 ${gname(o.home)}`}; sel=new Set(); k++; render(); }
+}
+function guessFan(v){
+  if(pending()!=='fan') return; const o=T.states[k].out, f=fanOf(o), ok=v===f.f; credit(k+':fan',ok);
+  afterSetPhase(o,ok,null,{relay:f.relay,f:f.f});
+}
+function guessSlot(v){
+  if(pending()!=='slot') return; const o=T.states[k].out, ok=v===o.focus.slot; credit(k+':slot',ok);
+  flash={ok,pick:half.pick,msg:`${tname(o.t)} 在 ${gname(o.focus.r)} 的第 ${o.focus.slot} 格`}; half=null; k++; render();
+}
+function step(d){
+  flash=null; sel=new Set();
+  if(d>0&&asking()){ aggDone=true; answered.add('agg'); flash={ok:null,pick:null,msg:aggMsg()}; render(); return; }
+  if(half){ const auto=half.auto; half=null; if(d<0&&!auto){ render(); return; } }
+  if(d>0&&k<last()) consume(k,k+1);   // skipped or merely viewed: no credit later
+  k=Math.max(0,Math.min(last(),k+d)); render();
+}
+$('#bNext').addEventListener('click',()=>step(1));
+$('#bBack').addEventListener('click',()=>step(-1));
+$('#bReset').addEventListener('click',()=>{reset();render()});
+$('#bEnd').addEventListener('click',()=>{consume(k,last());flash=null;half=null;sel=new Set();k=last();render()});
+$('#predict').addEventListener('change',()=>{flash=null;half=null;sel=new Set();render()});
+document.addEventListener('keydown',e=>{ if(e.target.closest('input,textarea'))return; if(e.key==='ArrowRight')step(1); if(e.key==='ArrowLeft')step(-1); });
+window.addEventListener('resize',()=>requestAnimationFrame(drawWire));
+$('#scroller').addEventListener('scroll',()=>requestAnimationFrame(drawWire));
+document.querySelectorAll('details').forEach(d=>d.addEventListener('toggle',()=>requestAnimationFrame(drawWire)));
+renderTex();
+load(PRESETS[0].src);
+</script>
