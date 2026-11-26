@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 MANIFEST_FILE="${1:-$SCRIPT_DIR/skills-manifest.txt}"
 
 if [[ ! -f "$MANIFEST_FILE" ]]; then
@@ -13,7 +13,8 @@ fi
 
 echo "=== Installing curated Agent Skills globally via npx skills ==="
 
-while IFS= read -r line || [[ -n "$line" ]]; do
+# Read from FD 3 so npx commands inside the loop cannot consume stdin
+while IFS= read -r line <&3 || [[ -n "$line" ]]; do
   # Strip comments and leading/trailing whitespace
   line="${line%%#*}"
   line="$(echo "$line" | xargs)"
@@ -23,11 +24,11 @@ while IFS= read -r line || [[ -n "$line" ]]; do
   if [[ -n "${skills:-}" ]]; then
     echo "-> Installing from $repo: $skills"
     # shellcheck disable=SC2086
-    npx --yes skills add "$repo" --skill $skills -g -y
+    npx --yes skills add "$repo" --skill $skills -g -y </dev/null
   else
     echo "-> Installing all skills from $repo"
-    npx --yes skills add "$repo" -g -y
+    npx --yes skills add "$repo" -g -y </dev/null
   fi
-done <<< "$MANIFEST_CONTENT"
+done 3<<< "$MANIFEST_CONTENT"
 
 echo "=== All curated Agent Skills installed successfully! ==="
