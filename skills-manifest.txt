@@ -8,9 +8,6 @@ cervoliu/agent-skills de-entropy visual-lesson suggest-reviewers
 # Skill discovery
 vercel-labs/skills find-skills
 
-# Interactive diagrams & one-page explainers
-tt-a1i/archify archify
-
 # Writing & presentation
 op7418/humanizer-zh humanizer-zh
 Kiterlin/anti-defensive-writing anti-defensive-writing

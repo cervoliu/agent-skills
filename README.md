@@ -25,7 +25,6 @@ In addition to the self-authored skills above, [`skills-manifest.txt`](skills-ma
 | Source Repo | Selected Skills | Purpose |
 | :--- | :--- | :--- |
 | **[`vercel-labs/skills`](https://github.com/vercel-labs/skills)** | `find-skills` | Search and discover installable Agent Skills |
-| **[`tt-a1i/archify`](https://github.com/tt-a1i/archify)** | `archify` | Interactive HTML/SVG architecture diagrams, sequence/data-flow diagrams, and one-page explainers |
 | **[`op7418/humanizer-zh`](https://github.com/op7418/humanizer-zh)** | `humanizer-zh` | Remove AI-isms and template phrasing in Chinese writing |
 | **[`Kiterlin/anti-defensive-writing`](https://github.com/Kiterlin/anti-defensive-writing)** | `anti-defensive-writing` | Strip unnecessary caveats, hedges, and defensive framing in technical/academic writing |
 | **[`zarazhangrui/frontend-slides`](https://github.com/zarazhangrui/frontend-slides)** | `frontend-slides` | Create animation-rich HTML presentations or convert PPT/PPTX to web |
