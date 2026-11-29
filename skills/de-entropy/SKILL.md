@@ -1,12 +1,12 @@
 ---
 name: de-entropy
-description: Run an automated First-Principles Entropy-Reduction Loop (第一性原理降熵闭环) over a given codebase, module, directory, or branch diff. Use whenever the user asks to "降熵", "从第一性原理降熵", "第一性原理降熵闭环", "按第一性原理精简/去冗余", "重构降熵直到收敛", "de-entropy", "entropy reduction loop", or wants an automated multi-round code quality / architecture simplification loop with fresh-context exploration, atomic commits, and Codex adversarial review until convergence.
-argument-hint: "[scope: directory, module, or base..HEAD diff]"
+description: Run a Pareto-first First-Principles Entropy-Reduction pass (第一性原理降熵) over a given codebase, module, directory, or branch diff. Defaults to a single high-ROI pass (20% effort for 80% entropy reduction, top-5 Strong fixes, correctness-only Codex gate) to clear agent engineering debt without rabbit holes; supports explicit multi-round convergence mode (`--converge`). Use whenever the user asks to "降熵", "从第一性原理降熵", "第一性原理降熵闭环", "按第一性原理精简/去冗余", "清 debt", "de-entropy", or "重构降熵直到收敛".
+argument-hint: "[scope: directory, module, or base..HEAD diff] [--converge]"
 ---
 
-# First-Principles Entropy-Reduction Loop（第一性原理降熵闭环）
+# First-Principles Entropy-Reduction（第一性原理降熵）
 
-从第一性原理（First Principles）与奥卡姆剃刀（「如无必要，勿增实体」）出发，对给定范围的代码执行**全自动、可追溯、带独立对抗审查的多轮降熵闭环**，持续迭代直到找不出新的实质改进点（收敛）。
+从第一性原理（First Principles）与奥卡姆剃刀（「如无必要，勿增实体」）出发，按**二八原则（Pareto-first）**清理给定范围的偶发复杂度与 agent engineering debt：默认用**单轮高 ROI 清理**吃掉 80% 真正碍事的熵，并配以只管正确性的独立对抗审查，避免陷入低收益打磨；仅当用户显式要求时开启多轮收敛闭环（`--converge`）。
 
 本技能融合 `/codebase-design` 的深模块词汇表（**module**、**interface**、**depth**、**seam**、**adapter**、**leverage**、**locality**）；若当前上下文尚未加载该词汇表，可在首轮调用 Skill 工具加载 `codebase-design`。
 
@@ -42,25 +42,30 @@ argument-hint: "[scope: directory, module, or base..HEAD diff]"
 
 ---
 
-## 二、全自动闭环执行协议（The Loop Protocol）
+## 二、执行协议（Execution Protocol）
 
-除非用户另有要求，一旦启动本技能，**全程自动推进多轮迭代直至收敛，无需每轮停下来等待用户确认**。
+### 运行模式（Modes）
+- **`pareto`（默认，二八模式）**：里程碑后的常规清债模式。严格执行 **1 轮**探索与高杠杆实施（仅做 `Strong` 项，单轮封顶 **Top 5**）+ 最多 **1 轮** Codex 正确性守门复审。完成后直接收口，不自动开启下一轮。
+- **`converge`（显式触发）**：仅当用户明确要求“直到收敛 / 多轮 / `--converge`”时启用，持续迭代直至找不出新的实质冗余（`NO FURTHER REDUNDANCY`）。
+
+一旦启动，按所选模式自动推进，无需在步骤间停下来等待用户确认。
 
 ### Phase 0：定界、立锚与基线（Scope, Anchor & Baseline）
 1. **确定范围（Scope）**：
    - 若用户指定了目录/模块或分支增量（如 `git diff <base>..HEAD`），严格锁定在该范围内；
-   - 若待处理改动包含「底层架构拆分」与「上层新特性接入」两个可解耦阶段，可拆成两个递进分支（先在第一阶段分支跑完降熵闭环至收敛，再将第二阶段 rebase 上去跑闭环）。
-   - 若用户未指定范围，查看 `git status`、近期 `git log --oneline` 热点及目录结构，聚焦改动密集或耦合度最高的模块。
+   - 若用户未指定范围，默认优先锁定**当前分支相对主干的里程碑增量（`base..HEAD`）**或近期改动最密集的 1–2 个模块，避免无边界全仓扫荡；
+   - 若待处理改动包含「底层架构拆分」与「上层新特性接入」两个可解耦阶段，可拆成两个递进分支分别执行。
 2. **阅读项目约束**：读取仓库内的 `CLAUDE.md` / `AGENTS.md`、领域词汇表（`GLOSSARY.md`）、相关 `docs/adr/`，提炼：
    - 目标范围的**第一性原理职责模型**（1–3 句话）；
    - **不可违背的项目约束**（正确性不变量、依赖边界、文档与提交规范等）。
 3. **分支保护与基线门禁**：
-   - 确保在独立工作分支或独立 worktree 上工作，**不在循环中途合并回主分支或擅自 `git push`**。
+   - 确保在独立工作分支或独立 worktree 上工作，**不在中途合并回主分支或擅自 `git push`**。
    - 运行项目的快速测试与 lint 门禁，确认基线全绿。
    - 打下起始标签：`<prefix>/iteration-0`（或 `iteration-0`）。
 4. **初始化去重账本（De-Entropy Ledger）**：
-   在会话中维护三张清单：
+   在会话中维护四张清单：
    - `Done`：已落地的精简 commit 及理由；
+   - `Deferred (Low ROI)`：收益不足、非阻塞或超出本轮 Top 5 预算而**有意跳过**的项；
    - `Rejected / Deliberately Kept`：经核实前提不成立、或有充分理由刻意保留的项（附具体原因）；
    - `Judged Fine`：已审视确认干净、后续轮次可跳过的模块/路径。
 
@@ -71,22 +76,24 @@ argument-hint: "[scope: directory, module, or base..HEAD diff]"
 
 向探索子代理传递的 Brief 包含：
 1. **只读纪律**：严禁修改文件、严禁 commit、严禁运行耗时的重型端到端基准套件（可运行快速定向单测验证假设）。
-2. **审查范围与第一性原理模型**：明确审查哪些文件或 `git diff <base>..HEAD`，以及该范围的第一性原理职责定义。
-3. **六大降熵维度与 `/codebase-design` 词汇表**：要求对每个发现执行 Deletion Test，并同时检查是否存在正确性回归。
-4. **去重账本（Do-Not-Repropose）**：传入前 $N-1$ 轮的 `Done`、`Rejected / Deliberately Kept`、`Judged Fine` 完整清单，禁止重复提议。
+2. **审查范围、运行模式与第一性原理模型**：明确审查哪些文件或 `git diff <base>..HEAD`、当前是 `pareto` 还是 `converge` 模式，以及该范围的第一性原理职责定义。
+3. **六大降熵维度与 `/codebase-design` 词汇表**：要求对每个发现执行 Deletion Test，按 **ROI / 杠杆从高到低排序**，并同时检查是否存在正确性回归。
+4. **去重账本（Do-Not-Repropose）**：传入前 $N-1$ 轮的 `Done`、`Deferred`、`Rejected / Deliberately Kept`、`Judged Fine` 完整清单，禁止重复提议。
 5. **输出格式**：
-   - 编号候选列表：每项含「标题、`file:line`、问题本质、拟议改法、Deletion Test 结论、收益、风险、推荐强度（`Strong` / `Worth exploring` / `Speculative`）」；
+   - 按 ROI 降序编号的候选列表：每项含「标题、`file:line`、问题本质、拟议改法、Deletion Test 结论、收益、风险、推荐强度（`Strong` / `Worth exploring` / `Speculative`）」；
+   - `Strong` 仅授予**高杠杆项**（真正挡路、消除双重表示/坏 seam、拔除大块废弃脚手架、或修复误导性的过期契约/文档）；局部微缩或顺手整理一律归为 `Worth exploring`；
    - 本轮审视过且判定干净无须改动的部分（并入 `Judged Fine`）；
    - 若确实没有值得改的实质项，直接声明 `NO FURTHER REDUNDANCY`。
 
 ---
 
-### Phase 2：事实核实与原子化实现（Verify, Implement & Atomic Commit）
+### Phase 2：ROI 闸门、事实核实与原子化实现（ROI Gate, Verify & Atomic Commit）
 收到探索报告后，按以下步骤处理：
-1. **过滤与事实核实（Fact-Check First）**：
+1. **ROI 闸门与事实核实（ROI Gate & Fact-Check First）**：
    - 直接丢弃 `Speculative` 和纯措辞/排版级微调（nit）；
-   - 对每个 `Strong` / `Worth exploring` 候选，**先在源码中核实其前提是否 100% 成立**（如核对所有调用点、上游校验逻辑、持久化兼容性）。
-   - 若前提不成立，或改动会破坏外部契约/可读性/性能，**跳过该项**并将原因记入 `Rejected / Deliberately Kept` 账本。
+   - **`pareto` 模式（默认）**：仅实施 `Strong` 项，且按杠杆排序**封顶 Top 5**；所有 `Worth exploring` 以及超出 Top 5 的项**不写代码**，直接记入 `Deferred (Low ROI)` 账本；
+   - **`converge` 模式**：可处理 `Strong` 与 `Worth exploring` 项；
+   - 对每个拟实施候选，**先在源码中核实其前提是否 100% 成立**（核对所有调用点、上游校验逻辑、持久化兼容性）。若前提不成立，或改动会破坏外部契约/可读性/性能，**跳过该项**并将原因记入 `Rejected / Deliberately Kept` 账本。
 2. **一件事一个 Commit（Atomic Commits）**：
    - 按独立候选项或内聚模块逐个修改；
    - 每改完一项，立即运行快速验证门禁（单测 + lint）确保全绿；
@@ -94,41 +101,47 @@ argument-hint: "[scope: directory, module, or base..HEAD diff]"
 3. **慢速测试节流（Heavy Suite Throttling）**：
    - **不在每个 commit 后全量重跑耗时漫长的端到端语料或重型集成测试**；
    - 日常原子提交依靠快速单测 + lint + 独立代码审查把关；
-   - 仅当修改可能影响核心语义输出时针对受影响子集做定向验证，将全量回归留到轮次末尾或闭环收敛点运行一次。
+   - 仅当修改可能影响核心语义输出时针对受影响子集做定向验证，将全量回归留到收口终验时运行一次。
 
 ---
 
-### Phase 3：Codex 对抗式独立审查（Adversarial Review Loop）
+### Phase 3：Codex 正确性守门审查（Correctness Gatekeeper Review）
 当本轮所有通过核实的候选均已 commit 并通过快速门禁后，启动 **Codex 独立对抗审查**：
 - 调用方式（按环境可用性择优）：
   1. 使用 `Agent` 工具调用 `codex:codex-rescue` 子代理（Review-only 模式）；
   2. 或运行 `codex-companion.mjs adversarial-review --wait --base <prev-tag> --scope branch "..."`；
   3. 或运行 `codex exec -s read-only "..."`。
-- **审查重点**（Prompt 模板见 [references/prompts.md](references/prompts.md)）：
-  1. **正确性与契约回归（Correctness & Contracts First）**：本轮 `git log <prev-tag>..HEAD` 是否意外削弱了必要条件？是否改变了公开 API / CLI / 持久化格式契约？是否有未捕获异常逃逸或缓存不一致？
-  2. **降熵彻底性**：修改后是否留下了新的死代码、未使用的变量/参数、未同步更新的调用方或文档漂移？
-- **审查修复小闭环**：
-  - 若 Codex 找出真实问题，立即修复 → 跑快速门禁 → 新增或修正 commit → **再次送交 Codex 复审**；
-  - 若某条意见经核实属于误报或违背已定架构决策（ADR），记录反驳理由并记入 `Deliberately Kept`；
-  - 持续复审直到 Codex 对本轮给出通过结论（无实质问题）。
+- **分级审查纪律（防止被审查意见牵着鼻子走）**（Prompt 模板见 [references/prompts.md](references/prompts.md)）：
+  - **Blocking（必须修）**：
+    1. **正确性与契约回归**：意外削弱必要条件、破坏公开 API / CLI / 持久化格式或缓存键契约、未捕获异常逃逸、缓存不一致；
+    2. **本轮改动遗留的明显断口**：修改后新留下的死代码、未同步更新的调用方/测试、或被本轮 commit 改错的文档声明。
+  - **Non-blocking（默认不修，直接记入 `Deferred (Low ROI)`）**：
+    - 进一步的微缩/抽 helper 建议、命名或风格洁癖、超出本轮范围的顺手重构点子。在 `pareto` 模式下，**Codex 只有正确性否决权，没有“继续降熵”的否决权**。
+- **有界修复小闭环**：
+  - 若 Codex 找出真实 **Blocking** 问题，立即修复 → 跑快速门禁 → 新增或修正 commit → 送交 Codex 复审；
+  - **`pareto` 模式最多复审 1 轮**：只要复审确认无 Blocking 问题即放行，不因 Non-blocking 意见反复拉锯；
+  - 若某条意见经核实属于误报或违背已定架构决策（ADR），记录反驳理由并记入 `Deliberately Kept`。
 
 ---
 
-### Phase 4：打标与收敛判定（Tag & Convergence Gate）
+### Phase 4：打标与收口/收敛判定（Tag & Stopping Gate）
 1. **打轮次 Tag**：本轮 Codex 审查通过后，在当前 HEAD 打下轻量标签：`iteration-N`（或 `<prefix>/iteration-N`）。
-2. **收敛判定（Stopping Condition）**：
-   - **情况 A（收敛）**：当新一轮 Fresh-Context 探索子代理与 Codex 简化审计均未发现任何新的实质候选（仅剩措辞级微调或直接返回 `"NO FURTHER REDUNDANCY"`）时，闭环在最新 Tag 处**正式收敛**。
-   - **情况 B（继续迭代）**：若本轮有实质改动落地，更新账本后**自动开启 Round $N+1$（回到 Phase 1）**，直到触发情况 A。
+2. **停止条件（Stopping Condition）**：
+   - **`pareto` 模式（默认）**：完成 Round 1 即直接进入 Phase 5 收口汇报，**不开启 Round 2**。
+   - **`converge` 模式**：
+     - **情况 A（收敛）**：当新一轮 Fresh-Context 探索子代理与 Codex 简化审计均未发现任何新的实质候选（仅剩措辞级微调或直接返回 `"NO FURTHER REDUNDANCY"`）时，在最新 Tag 处正式收敛。
+     - **情况 B（继续迭代）**：若本轮有实质改动落地，更新账本后自动开启 Round $N+1$（回到 Phase 1），直到触发情况 A。
 
 ---
 
-### Phase 5：收敛终验与结构化汇报（Final Verification & Report）
-当闭环宣告收敛后：
+### Phase 5：终验与结构化汇报（Final Verification & Report）
+当流程收口或收敛后：
 1. **全量终验**：
    - 确认全量单测与 lint 100% 通过；
-   - 若项目配有慢速回归套件或基准测试，在收敛点运行一次并与基线比对。
-2. **输出收敛报告**：
-   - **收敛概览**：工作分支、收敛 Tag、迭代轮数、commit 数量、净代码行数变化（`+X / -Y`）、门禁验证结论，并注明是否已合入主分支或推送。
+   - 若项目配有慢速回归套件或基准测试，在收口点运行一次并与基线比对。
+2. **输出结构化报告**：
+   - **执行概览**：运行模式（`pareto` / `converge`）、工作分支、收口 Tag、迭代轮数、commit 数量、净代码行数变化（`+X / -Y`）、门禁验证结论，并注明是否已合入主分支或推送。
    - **第一性原理模型**：概括该范围的核心职责模型。
-   - **降熵清单（「删/改了什么，以及凭什么能删」）**：按类别或按提交列出核心精简点及其安全性依据。
+   - **已落地降熵清单（Done）**：按类别或按提交列出核心精简点（「删/改了什么，以及凭什么安全」）。
+   - **有意延后清单（Deferred / Low ROI）**：明确列出本轮跳过的中低 ROI 候选及 Codex 的 Non-blocking 建议，让“省下来的时间”同样可见。
    - **有据保留清单（Deliberately Kept）**：列出审视过但因边界契约、兼容性、性能或架构决策而刻意保留的设计。

@@ -9,7 +9,8 @@
 每轮开始时，用 `Agent` 工具（`subagent_type: "general-purpose"` 或 `"Explore"`）启动一个全新上下文的只读探索代理：
 
 ```text
-You are the fresh-context explorer for round <N> of a First-Principles Entropy-Reduction (第一性原理降熵) loop on <PROJECT_NAME> (<ONE_LINE_PROJECT_DESCRIPTION>).
+You are the fresh-context explorer for round <N> of a First-Principles Entropy-Reduction (第一性原理降熵) pass on <PROJECT_NAME> (<ONE_LINE_PROJECT_DESCRIPTION>).
+Mode: <pareto | converge> (in `pareto` mode, prioritize the top-5 highest-ROI items that remove ~80% of the entropy; reserve `Strong` strictly for high-leverage debt).
 Work READ-ONLY in <WORKDIR_PATH> (branch <BRANCH_NAME>). Do not edit files, do not commit, and do not run slow end-to-end benchmark suites (<HEAVY_SUITE_NOTE>). You may run fast targeted tests (<FAST_TEST_CMD>) to verify hypotheses.
 
 SCOPE:
@@ -36,20 +37,21 @@ PROJECT RULES & INVARIANTS:
 
 DO NOT RE-PROPOSE (Ledger from rounds 1..<N-1>):
 - Already done: <LIST_DONE_ITEMS>
+- Deferred (low ROI): <LIST_DEFERRED_ITEMS>
 - Deliberately kept / rejected (with reasons): <LIST_REJECTED_AND_KEPT_ITEMS>
 - Already examined and judged fine: <LIST_JUDGED_FINE_MODULES>
 
 OUTPUT (your final message is the report):
-1. A numbered list of candidates. For each:
+1. A numbered list of candidates, **ranked strictly by ROI / leverage descending**. For each:
    - Title
    - Files with 1-indexed line numbers
-   - The problem (which entropy category & why it hurts human comprehension or locality)
+   - The problem (which entropy category & why it hurts human comprehension, soundness clarity, or extensibility)
    - Proposed change in plain words (and what upstream guarantee it relies on, if removing a check)
    - Deletion-test verdict
    - Benefit & risk
-   - Strength: `Strong` | `Worth exploring` | `Speculative`
+   - Strength: `Strong` (high-leverage structural/debt win; in `pareto` mode, aim for at most the top 5) | `Worth exploring` (moderate/low ROI; will be deferred in `pareto` mode) | `Speculative`
 2. A list of files/areas you examined this round and judged fine (so later rounds can skip them).
-3. If you find no substantive candidate worth changing (only wording nits or nothing at all), state `NO FURTHER REDUNDANCY` plainly — that is a valid, expected convergence result.
+3. If you find no substantive candidate worth changing (only wording nits or nothing at all), state `NO FURTHER REDUNDANCY` plainly — that is a valid, expected result.
 ```
 
 ---
@@ -77,27 +79,30 @@ Return a concise summary of: (a) each commit created (hash + title + net lines),
 
 ---
 
-## 3. Codex Adversarial Review Prompt（Phase 3 对抗式审查）
+## 3. Codex Correctness Gatekeeper Review Prompt（Phase 3 正确性守门审查）
 
 每轮提交完成后，调用 `codex:codex-rescue` 子代理、`codex-companion.mjs adversarial-review` 或 `codex exec -s read-only`（注：在非交互式子 shell 中调用 `codex` 时，确保 `$HOME/.local/bin` 在 `PATH` 中）：
 
 ```text
 Review-only: do not edit files and do not commit.
 Repository / worktree: <WORKDIR_PATH>, branch <BRANCH_NAME>.
-Review the commits in `git log <PREV_TAG>..HEAD` (round <N> of a first-principles entropy-reduction loop on <PROJECT_NAME>). Read CLAUDE.md / AGENTS.md for project rules and non-negotiable invariants.
+Mode: <pareto | converge>.
+Review the commits in `git log <PREV_TAG>..HEAD` (round <N> of a first-principles entropy-reduction pass on <PROJECT_NAME>). Read CLAUDE.md / AGENTS.md for project rules and non-negotiable invariants.
 
-Check rigorously for:
-1. Correctness or contract regressions: any necessary condition dropped or weakened, any public API / CLI / persisted-schema / cache-key compatibility broken, any raw exception escaping a public boundary, or any cache/metadata race introduced by the simplification.
-2. Incomplete cleanup: leftover dead helpers, unused parameters/fields, callers or tests left out of sync, or docstrings/docs statements rendered false by these commits.
-3. Focus areas for this round's commits:
+Your role is **Correctness & Contract Gatekeeper**, not a micro-simplification perfectionist. Classify every finding strictly as `[Blocking]` or `[Non-blocking]`:
+
+1. `[Blocking]` — Correctness or contract regressions: any necessary condition dropped or weakened, any public API / CLI / persisted-schema / cache-key compatibility broken, any raw exception escaping a public boundary, or any cache/metadata race introduced by the simplification.
+2. `[Blocking]` — Broken aftermath of this round's commits: newly orphaned dead helpers, unused parameters/fields, callers or tests left out of sync, or docstrings/docs statements rendered false by these commits.
+3. `[Non-blocking]` — Optional follow-ups: further micro-simplifications, extra helper extraction, naming/wording polish, or out-of-scope refactoring ideas. Do NOT block approval on these in `pareto` mode; list them briefly so the caller can record them as deferred.
+4. Focus areas for this round's commits:
    <BULLET_LIST_OF_THIS_ROUNDS_KEY_CHANGES_AND_SPECIFIC_QUESTIONS>
 
-Give per-item reasoning with `file:line`. If everything is sound and clean, state clearly that no substantive issues were found.
+Give per-item reasoning with `file:line` and an explicit `[Blocking]` / `[Non-blocking]` tag. If there are no `[Blocking]` issues, state clearly: `NO BLOCKING ISSUES`.
 ```
 
 ---
 
-## 4. Codex First-Principles Simplification Audit Prompt（用于独立发现或终轮收敛确认）
+## 4. Codex First-Principles Simplification Audit Prompt（仅用于 `--converge` 模式或显式深度审计）
 
 当希望让 Codex 直接作为独立视角扫描某模块或全仓残留冗余时使用：
 

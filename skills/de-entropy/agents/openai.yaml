@@ -1,5 +1,5 @@
 interface:
-  display_name: "第一性原理降熵闭环 (De-Entropy Loop)"
-  short_description: "Automated first-principles entropy reduction loop until convergence"
+  display_name: "第一性原理降熵 (De-Entropy)"
+  short_description: "Pareto-first entropy reduction pass (top-5 high-ROI fixes + correctness-only Codex gate; optional --converge)"
 policy:
   allow_implicit_invocation: true
