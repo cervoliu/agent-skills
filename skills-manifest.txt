@@ -3,7 +3,7 @@
 # If no specific skill names are listed, all skills in the repository are installed.
 
 # Personal self-authored skills
-cervoliu/agent-skills de-entropy visual-lesson suggest-reviewers
+cervoliu/agent-skills de-entropy visual-lesson suggest-reviewers unasked-question
 
 # Skill discovery
 vercel-labs/skills find-skills

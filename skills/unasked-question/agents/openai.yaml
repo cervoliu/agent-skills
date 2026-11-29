@@ -1,0 +1,5 @@
+interface:
+  display_name: "未问出口的深层问题 (Unasked Question)"
+  short_description: "Surface the single deeper, unasked question behind recurring discussions"
+policy:
+  allow_implicit_invocation: true

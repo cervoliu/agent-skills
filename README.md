@@ -9,6 +9,7 @@ Personal collection of Agent Skills and curated third-party skills manifest for 
 | **[`de-entropy`](skills/de-entropy/SKILL.md)** | Automated First-Principles Entropy-Reduction Loop (第一性原理降熵闭环) — multi-round code/architecture simplification with fresh-context exploration, atomic commits, and Codex adversarial review until convergence. |
 | **[`visual-lesson`](skills/visual-lesson/SKILL.md)** | Interactive HTML technical lesson builder with a reversible predict-then-reveal stepper, expandable content tree nodes, 3Blue1Brown-like visuals, and prerequisite DAG per course. |
 | **[`suggest-reviewers`](skills/suggest-reviewers/SKILL.md)** | Suggest a priority-ranked list of reviewers for a GitLab MR or Git branch based on `git log` recency, `git blame` ownership, and historical MR approvals. |
+| **[`unasked-question`](skills/unasked-question/SKILL.md)** | Surface the single deeper, unasked question behind recurring discussions, sessions, or memory — grounded in concrete evidence, orbit-signal analysis, and a collapse test. |
 
 ### Install self-authored skills only
 
