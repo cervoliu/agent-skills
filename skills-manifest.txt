@@ -12,6 +12,7 @@ vercel-labs/skills find-skills
 op7418/humanizer-zh humanizer-zh
 Kiterlin/anti-defensive-writing anti-defensive-writing
 zarazhangrui/frontend-slides frontend-slides
+affaan-m/ecc manim-video
 
 # Frontend design, UI taste & craft
 leonxlnx/taste-skill design-taste-frontend

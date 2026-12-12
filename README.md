@@ -29,6 +29,7 @@ In addition to the self-authored skills above, [`skills-manifest.txt`](skills-ma
 | **[`op7418/humanizer-zh`](https://github.com/op7418/humanizer-zh)** | `humanizer-zh` | Remove AI-isms and template phrasing in Chinese writing |
 | **[`Kiterlin/anti-defensive-writing`](https://github.com/Kiterlin/anti-defensive-writing)** | `anti-defensive-writing` | Strip unnecessary caveats, hedges, and defensive framing in technical/academic writing |
 | **[`zarazhangrui/frontend-slides`](https://github.com/zarazhangrui/frontend-slides)** | `frontend-slides` | Create animation-rich HTML presentations or convert PPT/PPTX to web |
+| **[`affaan-m/ecc`](https://github.com/affaan-m/ecc)** | `manim-video` | Produce 3Blue1Brown-style Manim educational animations with structured visual storytelling |
 | **[`leonxlnx/taste-skill`](https://github.com/leonxlnx/taste-skill)** | `design-taste-frontend` | Anti-slop frontend design system with curated layouts, typography, palettes, and browser pre-flight checks |
 | **[`pbakaus/impeccable`](https://github.com/pbakaus/impeccable)** | `impeccable` | Production-grade UI craft floor, design critique, typography/color refinement, and anti-clutter polish |
 | **[`emilkowalski/skills`](https://github.com/emilkowalski/skills)** | `apple-design` | Apple WWDC fluid interfaces, physical spring motion, optical typography, and restraint on the web |
