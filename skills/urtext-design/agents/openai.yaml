@@ -1,0 +1,5 @@
+interface:
+  display_name: "原典纸墨风 (Urtext Design)"
+  short_description: "Warm archival paper, Prussian blue & museum-pigment editorial design system"
+policy:
+  allow_implicit_invocation: true

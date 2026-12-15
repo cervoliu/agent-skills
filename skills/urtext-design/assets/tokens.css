@@ -1,0 +1,221 @@
+/**
+ * Urtext Design System — Core Visual Tokens & Base Primitives
+ * Warm archival cotton paper, slate ink, hairline engraving, Prussian blue & museum pigments.
+ *
+ * Fonts to include in HTML <head>:
+ * <link rel="preconnect" href="https://fonts.googleapis.com" />
+ * <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+ * <link
+ *   href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;0,500;0,600;1,400&family=JetBrains+Mono:wght@400;500&family=Noto+Sans+SC:wght@300;400;500&family=Noto+Serif+SC:wght@400;500;600&display=swap"
+ *   rel="stylesheet"
+ * />
+ */
+
+:root {
+  /* Archival paper surface ladder (light canonical default) */
+  --ut-paper: #f7f5f0;
+  --ut-paper-subtle: #f1eee7;
+  --ut-paper-elevated: #fbfaf7;
+  --ut-track: #dddad0;
+
+  /* Neutral slate ink hierarchy */
+  --ut-ink: #1e2024;
+  --ut-ink-secondary: #545861;
+  --ut-ink-muted: #848890;
+
+  /* Hairline engraving rules */
+  --ut-hairline: #e2dfd5;
+  --ut-hairline-strong: #cfcbb9;
+
+  /* Prussian blue primary accent */
+  --ut-accent: #2b7a9b;
+  --ut-accent-soft: rgba(43, 122, 155, 0.11);
+  --ut-accent-ink: #ffffff;
+
+  /* 5-color museum-pigment categorical palette */
+  --ut-pigment-1: #2b7a9b; /* Prussian Blue */
+  --ut-pigment-2: #b6543d; /* Terracotta / Venetian Red */
+  --ut-pigment-3: #5d7b61; /* Sage / Celadon */
+  --ut-pigment-4: #a87b2d; /* Ochre / Antique Bronze */
+  --ut-pigment-5: #7c5278; /* Muted Plum */
+
+  /* Scrollbar tones */
+  --ut-scroll-thumb: #d5d1c6;
+  --ut-scroll-thumb-hover: #bdb8aa;
+
+  /* Three-voice typography */
+  --ut-font-serif: "Cormorant Garamond", "Noto Serif SC", "Songti SC", Georgia, serif;
+  --ut-font-sans: "Noto Sans SC", "PingFang SC", -apple-system, BlinkMacSystemFont, sans-serif;
+  --ut-font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  /* Engraved geometry & quiet motion */
+  --ut-radius: 4px;
+  --ut-radius-xs: 1.5px;
+  --ut-transition-fast: 150ms ease;
+}
+
+/* Optional warm-charcoal dark variant — use ONLY when dark mode is explicitly requested */
+[data-theme="dark"] {
+  --ut-paper: #18191c;
+  --ut-paper-subtle: #131417;
+  --ut-paper-elevated: #202226;
+  --ut-track: #2e3137;
+
+  --ut-ink: #e9e6de;
+  --ut-ink-secondary: #b1afa6;
+  --ut-ink-muted: #7c7b74;
+
+  --ut-hairline: #2a2c31;
+  --ut-hairline-strong: #3c3f46;
+
+  --ut-accent: #5aa3c2;
+  --ut-accent-soft: rgba(90, 163, 194, 0.14);
+  --ut-accent-ink: #121417;
+
+  --ut-pigment-1: #5aa3c2;
+  --ut-pigment-2: #d47a63;
+  --ut-pigment-3: #83a387;
+  --ut-pigment-4: #caa052;
+  --ut-pigment-5: #a87da4;
+
+  --ut-scroll-thumb: #363940;
+  --ut-scroll-thumb-hover: #4a4e57;
+}
+
+/*
+ * Optional Tailwind CSS v4 mapping — uncomment inside your main CSS after `@import "tailwindcss";`
+ *
+ * @theme inline {
+ *   --color-paper: var(--ut-paper);
+ *   --color-paper-subtle: var(--ut-paper-subtle);
+ *   --color-paper-elevated: var(--ut-paper-elevated);
+ *   --color-ink: var(--ut-ink);
+ *   --color-ink-secondary: var(--ut-ink-secondary);
+ *   --color-ink-muted: var(--ut-ink-muted);
+ *   --color-hairline: var(--ut-hairline);
+ *   --color-hairline-strong: var(--ut-hairline-strong);
+ *   --color-accent: var(--ut-accent);
+ *   --color-accent-soft: var(--ut-accent-soft);
+ *   --font-serif-editorial: var(--ut-font-serif);
+ *   --font-sans: var(--ut-font-sans);
+ *   --font-mono: var(--ut-font-mono);
+ * }
+ */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background: var(--ut-paper);
+  color: var(--ut-ink);
+  font-family: var(--ut-font-sans);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* Typographic voice utilities */
+.font-serif-editorial {
+  font-family: var(--ut-font-serif);
+}
+
+.font-mono-tabular {
+  font-family: var(--ut-font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Core Urtext UI primitives (for plain HTML/CSS projects without Tailwind) */
+.ut-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  cursor: pointer;
+  border-radius: var(--ut-radius);
+  border: 1px solid var(--ut-hairline-strong);
+  background: var(--ut-paper);
+  padding: 0.25rem 0.625rem;
+  font-family: var(--ut-font-sans);
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--ut-ink);
+  transition:
+    border-color var(--ut-transition-fast),
+    color var(--ut-transition-fast),
+    background-color var(--ut-transition-fast);
+}
+
+.ut-btn:hover {
+  border-color: var(--ut-accent);
+  color: var(--ut-accent);
+}
+
+.ut-btn[aria-pressed="true"],
+.ut-btn--active {
+  border-color: var(--ut-accent);
+  background: var(--ut-accent-soft);
+  color: var(--ut-accent);
+}
+
+.ut-btn--primary {
+  border-color: var(--ut-accent);
+  background: var(--ut-accent);
+  color: var(--ut-accent-ink);
+}
+
+.ut-btn--primary:hover {
+  color: var(--ut-accent-ink);
+  opacity: 0.9;
+}
+
+.ut-kbd {
+  font-family: var(--ut-font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+  border-radius: var(--ut-radius);
+  border: 1px solid var(--ut-hairline-strong);
+  padding: 0 0.25rem;
+  color: var(--ut-ink-secondary);
+}
+
+.ut-divider {
+  border: 0;
+  border-top: 1px solid var(--ut-hairline);
+}
+
+.ut-track {
+  position: relative;
+  height: 3px;
+  width: 100%;
+  background: var(--ut-track);
+}
+
+.ut-track__fill {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: var(--ut-accent);
+}
+
+/* Quiet custom scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--ut-scroll-thumb);
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--ut-scroll-thumb-hover);
+}

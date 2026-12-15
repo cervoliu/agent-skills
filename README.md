@@ -10,6 +10,7 @@ Personal collection of Agent Skills and curated third-party skills manifest for 
 | **[`visual-lesson`](skills/visual-lesson/SKILL.md)** | Interactive HTML technical lesson builder with a reversible predict-then-reveal stepper, expandable content tree nodes, 3Blue1Brown-like visuals, and prerequisite DAG per course. |
 | **[`suggest-reviewers`](skills/suggest-reviewers/SKILL.md)** | Suggest a priority-ranked list of reviewers for a GitLab MR or Git branch based on `git log` recency, `git blame` ownership, and historical MR approvals. |
 | **[`unasked-question`](skills/unasked-question/SKILL.md)** | Surface the single deeper, unasked question behind recurring discussions, sessions, or memory — grounded in concrete evidence, orbit-signal analysis, and a collapse test. |
+| **[`urtext-design`](skills/urtext-design/SKILL.md)** | Urtext（原典纸墨风）visual design system distilled from Fermata — warm archival paper, slate ink, hairline engraving, Prussian blue + 5-color museum pigment palette, three-voice typography, and drop-in `tokens.css`. |
 
 ### Install self-authored skills only
 
