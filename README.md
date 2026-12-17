@@ -11,6 +11,7 @@ Personal collection of Agent Skills and curated third-party skills manifest for 
 | **[`suggest-reviewers`](skills/suggest-reviewers/SKILL.md)** | Suggest a priority-ranked list of reviewers for a GitLab MR or Git branch based on `git log` recency, `git blame` ownership, and historical MR approvals. |
 | **[`unasked-question`](skills/unasked-question/SKILL.md)** | Surface the single deeper, unasked question behind recurring discussions, sessions, or memory — grounded in concrete evidence, orbit-signal analysis, and a collapse test. |
 | **[`urtext-design`](skills/urtext-design/SKILL.md)** | Urtext（原典纸墨风）visual design system distilled from Fermata — warm archival paper, slate ink, hairline engraving, Prussian blue + 5-color museum pigment palette, three-voice typography, and drop-in `tokens.css`. |
+| **[`guided-mr-review`](skills/guided-mr-review/SKILL.md)** | Top-down, risk-first guided review for large or complex MRs/branches — glossary first, global ASCII map, mechanical vs core-invariant triage, clickable paged hotspot walkthrough widget (`show_widget`), and concrete counterexample/simplification callouts. |
 
 ### Install self-authored skills only
 
