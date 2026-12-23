@@ -21,6 +21,7 @@ emilkowalski/skills apple-design
 
 # Concise communication & review
 juliusbrussee/caveman caveman cavecrew caveman-commit caveman-compress caveman-discover caveman-review safe-refactor
+DietrichGebert/ponytail ponytail ponytail-audit ponytail-debt ponytail-gain ponytail-help ponytail-review ponytail-task-to-pr
 
 # Software architecture, domain modeling & Socratic thinking
 mattpocock/skills codebase-design domain-modeling improve-codebase-architecture grill-me grill-with-docs grilling teach tdd diagnosing-bugs code-review
